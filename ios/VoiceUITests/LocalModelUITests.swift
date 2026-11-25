@@ -2,7 +2,7 @@ import XCTest
 
 /// On this iPhone, driven by hand: get a model, cancel it, let it finish, switch back, remove it.
 final class LocalModelUITests: XCTestCase {
-    @MainActor private func open(_ state: String? = nil, large: Bool = false, dark: Bool = false) -> XCUIApplication {
+    @MainActor private func open(_ state: String? = nil, large: Bool = false) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "dev.audiocompanion.app.dev")
         app.launchArguments = ["-demo-data", "-onboarding.skip", "-route", "settings/transcription"]
         if let state { app.launchArguments += ["-localmodel.state", state] }
@@ -11,7 +11,7 @@ final class LocalModelUITests: XCTestCase {
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
             ]
         }
-        XCUIDevice.shared.appearance = dark ? .dark : .light
+        XCUIDevice.shared.appearance = .light
         app.launch()
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "On this iPhone")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15))
@@ -37,36 +37,36 @@ final class LocalModelUITests: XCTestCase {
     @MainActor func testGetCancelFinishSwitchAndRemove() throws {
         continueAfterFailure = false
         let app = open()
-        let pebble = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pebble,")).firstMatch
+        let fineTune = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Parakeet Fine-Tune,")).firstMatch
         let apple = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Apple Speech,")).firstMatch
         XCTAssertTrue(apple.isSelected)
-        capture(app, "two-choices")
+        capture(app, "choices")
 
-        app.buttons["Get Pebble"].tap()
+        app.buttons["Get Parakeet Fine-Tune"].tap()
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 4))
         XCTAssertTrue(apple.isSelected, "Apple Speech stays in use while the model downloads")
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["Get Pebble"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Get Parakeet Fine-Tune"].waitForExistence(timeout: 4))
 
-        app.buttons["Get Pebble"].tap()
-        waitSelected(pebble, timeout: 30)
+        app.buttons["Get Parakeet Fine-Tune"].tap()
+        waitSelected(fineTune, timeout: 30)
         XCTAssertFalse(apple.isSelected)
         capture(app, "installed")
 
         apple.tap()
         waitSelected(apple)
-        pebble.tap()
-        waitSelected(pebble)
+        fineTune.tap()
+        waitSelected(fineTune)
 
-        pebble.press(forDuration: 1.2)
+        fineTune.press(forDuration: 1.2)
         let remove = app.buttons["Remove"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 6))
         capture(app, "menu")
         remove.tap()
-        XCTAssertTrue(app.staticTexts["Remove Pebble?"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Remove Parakeet Fine-Tune?"].waitForExistence(timeout: 4))
         capture(app, "remove")
         app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last?.tap()
-        XCTAssertTrue(app.buttons["Get Pebble"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Get Parakeet Fine-Tune"].waitForExistence(timeout: 4))
         XCTAssertTrue(apple.isSelected, "removing the engine in use leaves Apple Speech")
     }
 
@@ -75,8 +75,12 @@ final class LocalModelUITests: XCTestCase {
             capture(open(state), "state-\(state)")
         }
         capture(open("space", large: true), "large-space")
-        capture(open(large: true), "large-two-choices")
-        capture(open(dark: true), "dark-two-choices")
+        capture(open(large: true), "large-choices")
+        // Set with the app running: set before launch, the app still came up light.
+        let darkApp = open()
+        XCUIDevice.shared.appearance = .dark
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        capture(darkApp, "dark-choices")
         XCUIDevice.shared.appearance = .light
     }
 }

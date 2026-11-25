@@ -89,8 +89,8 @@ import Testing
         // so it only ever arrives through `Documents/models-inbox`.
         Row(
             id: "parakeet-watch",
-            displayName: "Pebble",
-            shortLabel: "Best for the watch",
+            displayName: "Parakeet Fine-Tune",
+            shortLabel: "Tuned for the watch",
             repository: "pebble-audio-companion/parakeet-watch-UNPUBLISHED",
             revision: "v1",
             archivePath: "parakeet-watch.zip",
@@ -98,6 +98,34 @@ import Testing
             modelName: "parakeet-watch",
             modelVersion: "v1",
             downloadBytes: 631_823_041,
+            recommended: false,
+            runtime: .coreML
+        ),
+        Row(
+            id: "parakeet-v3",
+            displayName: "Parakeet",
+            shortLabel: "Original",
+            repository: "pebble-audio-companion/parakeet-v3-UNPUBLISHED",
+            revision: "v1",
+            archivePath: "parakeet-v3.zip",
+            installDirectoryName: "parakeet-v3",
+            modelName: "parakeet-v3",
+            modelVersion: "v1",
+            downloadBytes: 483_085_268,
+            recommended: false,
+            runtime: .coreML
+        ),
+        Row(
+            id: "parakeet-ultra",
+            displayName: "Parakeet Ultra",
+            shortLabel: "Other languages",
+            repository: "pebble-audio-companion/parakeet-ultra-UNPUBLISHED",
+            revision: "v1",
+            archivePath: "parakeet-ultra.zip",
+            installDirectoryName: "parakeet-ultra",
+            modelName: "parakeet-ultra",
+            modelVersion: "v1",
+            downloadBytes: 632_149_200,
             recommended: false,
             runtime: .coreML
         ),
@@ -123,9 +151,13 @@ import Testing
         }
     }
 
-    /// Only the Core ML model is offered; the older ones stay for phones that have them.
-    @Test func onlyTheCoreMLModelIsOffered() {
-        #expect(ParakeetModelCatalog.all.filter(\.offered).map(\.id) == [ParakeetModelCatalog.watchModelId])
+    /// Only the Core ML models are offered; the older ones stay for phones that have them.
+    @Test func onlyTheCoreMLModelsAreOffered() {
+        #expect(
+            ParakeetModelCatalog.all.filter(\.offered).map(\.id) == [
+                ParakeetModelCatalog.watchModelId, ParakeetModelCatalog.originalModelId,
+                ParakeetModelCatalog.ultraModelId,
+            ])
     }
 
     /// The runtime decides the on-disk contract; both halves are pinned because a rename would

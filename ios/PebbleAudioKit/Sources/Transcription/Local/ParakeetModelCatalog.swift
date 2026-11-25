@@ -156,6 +156,9 @@ public enum ParakeetModelCatalog {
 
     /// Parakeet with its encoder adapted to the watch's audio, on Core ML.
     public static let watchModelId = "parakeet-watch"
+    /// NVIDIA's v3 as released, and Moondream's post-training of it, on the same engine.
+    public static let originalModelId = "parakeet-v3"
+    public static let ultraModelId = "parakeet-ultra"
 
     /// App Group defaults key prefix for a per-model download URL override; see
     /// `ParakeetModelSpec.downloadURL`.
@@ -250,9 +253,9 @@ public enum ParakeetModelCatalog {
         // third of them 24.7%, 30.3% and (leveled) 38.4%.
         ParakeetModelSpec(
             id: watchModelId,
-            displayName: "Pebble",
-            shortLabel: "Best for the watch",
-            modelDescription: "English and 24 other European languages",
+            displayName: "Parakeet Fine-Tune",
+            shortLabel: "Tuned for the watch",
+            modelDescription: "Made by us, from NVIDIA Parakeet",
             repository: "pebble-audio-companion/parakeet-watch-UNPUBLISHED",
             revision: "v1",
             archivePath: "parakeet-watch.zip",
@@ -260,6 +263,40 @@ public enum ParakeetModelCatalog {
             modelNameForProvenance: "parakeet-watch",
             modelVersionForProvenance: "v1",
             downloadBytes: 631_823_041,
+            runtime: .coreML,
+            published: false
+        ),
+        // The two open checkpoints the fine-tune is measured against, in the same bundle layout, both
+        // CC BY 4.0. On the same 60 segments through this engine: caught 36.5% and 37.8% of the words
+        // (fine-tune 44.9%, Apple Speech 27.6%), and 70.1% and 62.5% of their own words were right
+        // (61.6%, 76.5%). Not hosted yet: `Documents/models-inbox/<id>.zip`.
+        ParakeetModelSpec(
+            id: originalModelId,
+            displayName: "Parakeet",
+            shortLabel: "Original",
+            modelDescription: "NVIDIA’s original",
+            repository: "pebble-audio-companion/parakeet-v3-UNPUBLISHED",
+            revision: "v1",
+            archivePath: "parakeet-v3.zip",
+            installDirectoryName: "parakeet-v3",
+            modelNameForProvenance: "parakeet-v3",
+            modelVersionForProvenance: "v1",
+            downloadBytes: 483_085_268,
+            runtime: .coreML,
+            published: false
+        ),
+        ParakeetModelSpec(
+            id: ultraModelId,
+            displayName: "Parakeet Ultra",
+            shortLabel: "Other languages",
+            modelDescription: "Moondream’s version of Parakeet",
+            repository: "pebble-audio-companion/parakeet-ultra-UNPUBLISHED",
+            revision: "v1",
+            archivePath: "parakeet-ultra.zip",
+            installDirectoryName: "parakeet-ultra",
+            modelNameForProvenance: "parakeet-ultra",
+            modelVersionForProvenance: "v1",
+            downloadBytes: 632_149_200,
             runtime: .coreML,
             published: false
         ),

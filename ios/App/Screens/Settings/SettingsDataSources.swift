@@ -394,14 +394,20 @@ struct LocalModelOption: Identifiable, Hashable {
     /// entry on iOS 26 or a simulator, where the row shows "needs iOS 27" and cannot be chosen.
     var canRunHere: Bool { !isDownloadable || ParakeetEngineFactory.isSupported(runtime) }
 
-    /// How accurate this engine is next to the other one offered; nil for an older model. Measured
-    /// on 60 held-out watch recordings (2026-11-25): 57.7% word errors for Pebble, 72.7% for Apple
-    /// Speech.
-    var accuracy: LocalModelAccuracy? {
+    /// What this engine is good at and what it costs; empty for an older model kept by a phone.
+    var tradeoffs: LocalModelTradeoffs {
+        typealias C = Copy.OnThisIPhone
         switch id {
-        case ParakeetModelCatalog.watchModelId: return .most
-        case LocalModelCatalog.appleSpeechId: return .less
-        default: return nil
+        case ParakeetModelCatalog.watchModelId:
+            return .init(good: [C.catchesMost], costs: [C.moreWrong, C.tunedForEnglish])
+        case ParakeetModelCatalog.originalModelId:
+            return .init(good: [C.fewerWrongSmaller], costs: [C.missesMore])
+        case ParakeetModelCatalog.ultraModelId:
+            return .init(good: [C.otherLanguages], costs: [C.sameInEnglish])
+        case LocalModelCatalog.appleSpeechId:
+            return .init(good: [C.noDownloadFewestWrong], costs: [C.missesMost])
+        default:
+            return .init(good: [], costs: [])
         }
     }
     /// False for a model kept only for phones that already have it.
@@ -428,16 +434,9 @@ struct LocalModelOption: Identifiable, Hashable {
     }
 }
 
-enum LocalModelAccuracy: Equatable {
-    case most
-    case less
-
-    var title: String {
-        switch self {
-        case .most: return Copy.OnThisIPhone.mostAccurate
-        case .less: return Copy.OnThisIPhone.lessAccurate
-        }
-    }
+struct LocalModelTradeoffs: Hashable {
+    var good: [String]
+    var costs: [String]
 }
 
 extension LocalModelOption {
@@ -585,7 +584,7 @@ final class MockLocalModelManager: LocalModelManaging {
     private var states: [String: LocalModelState] = {
         var states: [String: LocalModelState] = [LocalModelCatalog.appleSpeechId: .installed]
         #if DEBUG
-            // `-localmodel.state <name>` puts the Pebble row in one state, for screenshots.
+            // `-localmodel.state <name>` puts the Parakeet Fine-Tune row in one state, for screenshots.
             let demo: [String: LocalModelState] = [
                 "downloading": .downloading(progress: 0.42), "preparing": .preparing,
                 "installed": .installed, "wifi": .waitingForWiFi, "failed": .failed,
