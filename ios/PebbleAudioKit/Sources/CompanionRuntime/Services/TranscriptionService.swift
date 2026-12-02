@@ -197,6 +197,22 @@ public actor TranscriptionService {
             closed.filter { !$0.isFullyTranscribed }.map(\.segmentId))
     }
 
+    /// The background pass's half of `enqueueClosedSegments`: only closed segments that have no
+    /// task yet. It reads the store's in-memory index and one row per segment still waiting, and
+    /// writes nothing unless a segment is new, so asking it every background minute costs next to
+    /// nothing. The repairs in the full version (re-announcing lost bookkeeping, the one-time
+    /// requeue of unattributed "no speech" verdicts) stay with the full pass.
+    @discardableResult
+    func enqueueNewlyClosedSegments() async throws -> Int {
+        let fresh = try await store.listSegments()
+            .filter { !$0.isOpen && $0.frameCount > 0 && !$0.isFullyTranscribed }
+            .map(\.segmentId)
+            .filter { try queue.load($0) == nil }
+        guard !fresh.isEmpty else { return 0 }
+        try processor.enqueueClosedSegments(fresh)
+        return fresh.count
+    }
+
     /// Drains under the processing mutex, optionally yielding after `maximumTasks`. Returns true
     /// when at least one task advanced. `onAdvance` fires per task so diagnostics stay live during a long drain,
     /// and `shouldContinue` is asked before each task after the first: a drain that was allowed
@@ -323,6 +339,11 @@ public actor TranscriptionService {
         await probeHeldCloudAccountIfDue(foreground: false)
         guard let uploader, settings.cloudIsPrimaryTranscription else { return }
         do {
+            // The background pass does not run `enqueueClosedSegments`, and the uploader only
+            // sends tasks that exist, so until 12-02 a segment that closed in the background on
+            // battery waited for the next foreground visit or charger pass to be queued at all —
+            // up to six hours (cc0b5a09 meant to send them as they close).
+            try await enqueueNewlyClosedSegments()
             try await uploader.submitPending()
         } catch is CancellationError {
         } catch {

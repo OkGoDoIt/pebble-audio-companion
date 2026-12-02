@@ -41,6 +41,55 @@ import Transcription
         #expect(try fixture.queue.load(segmentId)?.state == .uploading)
     }
 
+    /// A segment that closes while the app is backgrounded on battery. The background pass's
+    /// hand-off used to send only segments that already had a task, and tasks were made only by
+    /// the full pass, so until 12-02 such a segment waited for the next foreground visit or
+    /// charger pass before anything happened (up to six hours on 11-28/29).
+    @Test func aSegmentThatClosesInTheBackgroundIsHandedOverWithoutAForegroundVisit() async throws {
+        let fixture = try RuntimeFixture(
+            settings: RuntimeSettingsSnapshot(captureIntent: .active, transcriptionMode: .remoteFirst),
+            withBackgroundUploads: true
+        )
+        await fixture.runtime.setForeground(false)
+        #expect(fixture.uploads.enqueued.isEmpty)
+
+        let closed = try await Fixture.writeSegment(into: fixture.store, streamId: 0x5EED_0002)
+        // What the deferring background pass calls every minute.
+        await fixture.transcription.submitPendingToUploader()
+
+        #expect(fixture.uploads.uploadedSegmentIds == [closed])
+        #expect(try fixture.queue.load(closed)?.state == .uploading)
+
+        // Nothing new: the next minute asks again and hands over nothing twice.
+        await fixture.transcription.submitPendingToUploader()
+        #expect(fixture.uploads.uploadedSegmentIds == [closed])
+    }
+
+    /// The segment still being recorded is never queued, and on-device modes queue nothing from
+    /// the background hand-off at all.
+    @Test(arguments: [TranscriptionMode.remoteFirst, .localFirst])
+    func theOpenSegmentAndOnDeviceModesAreNotQueuedFromTheBackground(
+        mode: TranscriptionMode
+    ) async throws {
+        let fixture = try RuntimeFixture(
+            settings: RuntimeSettingsSnapshot(captureIntent: .active, transcriptionMode: mode),
+            withBackgroundUploads: true
+        )
+        await fixture.runtime.setForeground(false)
+        let closed = try await Fixture.writeSegment(into: fixture.store, streamId: 0x5EED_0003)
+        let open = try await Fixture.writeSegment(
+            into: fixture.store, streamId: 0x5EED_0004, close: false)
+        await fixture.transcription.submitPendingToUploader()
+
+        #expect(try fixture.queue.load(open) == nil)
+        if mode == .localFirst {
+            #expect(try fixture.queue.load(closed) == nil)
+            #expect(fixture.uploads.enqueued.isEmpty)
+        } else {
+            #expect(fixture.uploads.uploadedSegmentIds == [closed])
+        }
+    }
+
     @Test(arguments: [TranscriptionMode.localOnly, .localFirst])
     func localPrimaryModesNeverUploadAudioInTheBackground(mode: TranscriptionMode) async throws {
         let fixture = try RuntimeFixture(

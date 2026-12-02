@@ -241,7 +241,19 @@ public final class TranscriptionQueue: Sendable {
 
     /// Segment ids currently handed to the upload transport.
     public func uploadingSegmentIds() throws -> [String] {
-        try all().filter { $0.state == .uploading }.map(\.segmentId)
+        try segmentIds(in: .uploading)
+    }
+
+    /// Segment ids of the tasks in `state`, oldest first. Filtered in SQL: the background pass asks
+    /// this every minute, and decoding all of a long history's tasks to keep a handful was the
+    /// larger part of what that minute cost.
+    public func segmentIds(in state: TaskState) throws -> [String] {
+        try database.reader.read { db in
+            try Self.orderedQuery
+                .filter(Column("state") == state.rawValue)
+                .select(Column("segmentId"), as: String.self)
+                .fetchAll(db)
+        }
     }
 
     /// Returns Uploading tasks whose id is not in `inFlight` to Pending (the transport forgot

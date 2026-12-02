@@ -9,6 +9,17 @@ import Foundation
 /// The request body is uploaded from a file (background sessions require file bodies). Each
 /// task's `taskDescription` carries the job id so outcomes correlate back to the segment across
 /// relaunches.
+///
+/// **Two routes.** A background session task created while the app is in the background is
+/// discretionary: iOS starts it when it judges conditions good, which on battery mostly meant
+/// "when the phone is next plugged in" — 2 to 3 hours after hand-off on 11-28..12-01, four
+/// segments at a time. This app is awake in the background all day anyway (the watch streams
+/// several notifications a second), so when the phone is neither in Low Power Mode nor hot, a
+/// segment goes out at once on an ordinary in-process session instead (`immediateSession`). The
+/// body is the watch's own Speex in Ogg, about 0.8 MB per 15 minutes, so that costs a short radio
+/// burst and no encoding. If that attempt fails in transport (offline, the app suspended mid-
+/// transfer, a network the policy refuses), the same file goes to the background session, which
+/// waits for a usable network on its own. An HTTP answer, good or bad, is an outcome either way.
 public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @unchecked Sendable {
     /// One background session per app (the system allows a single live session per identifier).
     ///
@@ -24,7 +35,12 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     private let outcomeContinuation: AsyncStream<CloudUploadOutcome>.Continuation
 
     private let lock = NSLock()
-    private var responseData: [Int: Data] = [:]
+    /// Keyed by task object, not `taskIdentifier`: identifiers are only unique within a session,
+    /// and this uploader runs two.
+    private var responseData: [ObjectIdentifier: Data] = [:]
+    /// Requests running on the in-process session, kept so a transport failure can be handed to
+    /// the background session with the same body file.
+    private var immediateRequests: [String: CloudUploadRequest] = [:]
     /// Registered by the app from `handleEventsForBackgroundURLSession`; called when events drain
     /// so the system can snapshot and re-suspend the app.
     private var backgroundEventsCompletions: [@Sendable () -> Void] = []
@@ -33,6 +49,17 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     /// What networks uploads may use, re-read per request. See `CloudUploadNetworkPolicy` for why
     /// this is per-request state and not part of the session configuration.
     private var networkPolicy: @Sendable () -> CloudUploadNetwork
+    /// Whether a hand-off may go out now on the in-process session; nil reason means yes.
+    private var immediateRefusal: @Sendable () -> ImmediateRefusal?
+    private var log: @Sendable (String) -> Void = { _ in }
+    private lazy var immediateSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = false  // no network: fall back now, do not hold the turn
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 10 * 60
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: sessionDelegate, delegateQueue: nil)
+    }()
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: sessionIdentifierValue)
         // The session retains its delegate (self) — intentional for this app-lifetime singleton.
@@ -44,10 +71,14 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
         sessionIdentifier: String = URLSessionBackgroundUploader.sessionIdentifier,
         networkPolicy: @escaping @Sendable () -> CloudUploadNetwork = {
             CloudUploadNetworkPolicy.default
+        },
+        immediateRefusal: @escaping @Sendable () -> ImmediateRefusal? = {
+            URLSessionBackgroundUploader.deviceRefusal()
         }
     ) {
         self.sessionIdentifierValue = sessionIdentifier
         self.networkPolicy = networkPolicy
+        self.immediateRefusal = immediateRefusal
         (self.outcomes, self.outcomeContinuation) =
             AsyncStream<CloudUploadOutcome>.makeStream(bufferingPolicy: .unbounded)
         super.init()
@@ -61,6 +92,29 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     /// which a background session could not do anyway.
     public func setNetworkPolicy(_ policy: @escaping @Sendable () -> CloudUploadNetwork) {
         lock.withLock { networkPolicy = policy }
+    }
+
+    /// Where the uploader writes its one line per hand-off (and per fallback).
+    public func setLog(_ write: @escaping @Sendable (String) -> Void) {
+        lock.withLock { log = write }
+    }
+
+    /// Why a hand-off would wait for iOS instead of going out now.
+    public enum ImmediateRefusal: String, Sendable, Equatable {
+        case lowPowerMode = "Low Power Mode"
+        case hot = "the phone is hot"
+    }
+
+    /// The device half of the decision: never spend a radio burst in Low Power Mode, and never
+    /// add work while the phone is already throttling (the pipeline holds model work at the same
+    /// threshold).
+    public static func deviceRefusal(
+        lowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+        thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> ImmediateRefusal? {
+        if lowPowerMode { return .lowPowerMode }
+        if thermal == .serious || thermal == .critical { return .hot }
+        return nil
     }
 
     /// The policy the next request would be stamped with. Exposed for tests and diagnostics.
@@ -95,11 +149,58 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
             )
             return
         }
+        let refusal = lock.withLock { immediateRefusal }()
+        let size = Self.kilobytes(atPath: request.bodyFilePath)
+        if let refusal {
+            write("cloud upload: \(request.jobId) handed to iOS to send when it allows (\(size) KB, "
+                + "\(refusal.rawValue))")
+            start(urlRequest, request, on: session)
+        } else {
+            write("cloud upload: \(request.jobId) sending now (\(size) KB)")
+            // The fallback starts on the background session from URLSession's callback queue;
+            // create it here, on the caller's serial context, so that never initialises a lazy
+            // property from two threads at once.
+            _ = session
+            lock.withLock { immediateRequests[request.jobId] = request }
+            start(urlRequest, request, on: immediateSession)
+        }
+    }
+
+    private func start(_ urlRequest: URLRequest, _ request: CloudUploadRequest, on session: URLSession) {
         let task = session.uploadTask(
             with: urlRequest, fromFile: URL(fileURLWithPath: request.bodyFilePath)
         )
         task.taskDescription = request.jobId
         task.resume()
+    }
+
+    private func write(_ line: String) { lock.withLock { log }(line) }
+
+    private static func kilobytes(atPath path: String) -> Int {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+        return (bytes + 512) / 1024
+    }
+
+    /// What a finished task means. Split out so the fallback rule is testable without sessions.
+    enum Completion: Equatable {
+        case outcome(CloudUploadOutcome)
+        /// The in-process attempt never got an HTTP answer; send the same body the slow way.
+        case retryInBackground(CloudUploadRequest, reason: String)
+    }
+
+    static func completion(
+        jobId: String, immediateRequest: CloudUploadRequest?, httpStatus: Int?, body: String,
+        transportError: String?, bodyStillThere: Bool
+    ) -> Completion {
+        if let transportError {
+            // Only the in-process route falls back, and only while its body file survives: a
+            // missing file is a failure the coordinator must see, not a second attempt.
+            if let immediateRequest, bodyStillThere {
+                return .retryInBackground(immediateRequest, reason: transportError)
+            }
+            return .outcome(CloudUploadOutcome(jobId: jobId, httpStatus: 0, error: transportError))
+        }
+        return .outcome(CloudUploadOutcome(jobId: jobId, httpStatus: httpStatus ?? 0, responseBody: body))
     }
 
     /// The `URLRequest` for one job, network policy included.
@@ -125,7 +226,9 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     }
 
     public func inFlightJobIds() async -> Set<String> {
-        let tasks = await allTasks()
+        // Both sessions: an in-process upload the coordinator did not count as in flight would be
+        // reset to Pending by the reconcile and sent a second time.
+        let tasks = await allTasks() + allTasks(of: immediateSession)
         return Set(
             tasks
                 .filter { $0.state == .running || $0.state == .suspended }
@@ -133,7 +236,9 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
         )
     }
 
-    private func allTasks() async -> [URLSessionTask] {
+    private func allTasks() async -> [URLSessionTask] { await allTasks(of: session) }
+
+    private func allTasks(of session: URLSession) async -> [URLSessionTask] {
         await withCheckedContinuation { continuation in
             session.getAllTasks { continuation.resume(returning: $0) }
         }
@@ -141,24 +246,43 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
 
     // MARK: - URLSession delegate plumbing
 
-    fileprivate func didReceive(data: Data, taskIdentifier: Int) {
-        lock.withLock { responseData[taskIdentifier, default: Data()].append(data) }
+    fileprivate func didReceive(data: Data, task: URLSessionTask) {
+        lock.withLock { responseData[ObjectIdentifier(task), default: Data()].append(data) }
     }
 
-    fileprivate func didComplete(task: URLSessionTask, error: Error?) {
+    fileprivate func didComplete(task: URLSessionTask, session: URLSession, error: Error?) {
         guard let jobId = task.taskDescription else { return }
-        let body = lock.withLock { responseData.removeValue(forKey: task.taskIdentifier) }
+        let body = lock.withLock { responseData.removeValue(forKey: ObjectIdentifier(task)) }
             .map { String(decoding: $0, as: UTF8.self) } ?? ""
-        let outcome: CloudUploadOutcome
-        if let error {
-            outcome = CloudUploadOutcome(
-                jobId: jobId, httpStatus: 0, error: (error as NSError).localizedDescription
-            )
-        } else {
-            let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-            outcome = CloudUploadOutcome(jobId: jobId, httpStatus: status, responseBody: body)
+        // Background sessions carry an identifier and the in-process one does not; asking that
+        // avoids touching the lazy session from the delegate's queue.
+        let isImmediate = session.configuration.identifier == nil
+        let immediateRequest: CloudUploadRequest? = lock.withLock {
+            isImmediate ? immediateRequests.removeValue(forKey: jobId) : nil
         }
-        outcomeContinuation.yield(outcome)
+        let completion = Self.completion(
+            jobId: jobId,
+            immediateRequest: immediateRequest,
+            httpStatus: (task.response as? HTTPURLResponse)?.statusCode,
+            body: body,
+            transportError: error.map { ($0 as NSError).localizedDescription },
+            bodyStillThere: immediateRequest.map {
+                FileManager.default.isReadableFile(atPath: $0.bodyFilePath)
+            } ?? false
+        )
+        switch completion {
+        case .outcome(let outcome):
+            outcomeContinuation.yield(outcome)
+        case .retryInBackground(let request, let reason):
+            guard let urlRequest = uploadRequest(for: request) else {
+                outcomeContinuation.yield(
+                    CloudUploadOutcome(jobId: jobId, httpStatus: 0, error: reason))
+                return
+            }
+            write("cloud upload: \(jobId) could not send now (\(reason)); handed to iOS to send "
+                + "when it allows")
+            start(urlRequest, request, on: self.session)
+        }
     }
 
     /// Internal (not fileprivate) so the completion-handler contract is testable without a real
@@ -184,13 +308,13 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
         func urlSession(
             _ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data
         ) {
-            owner?.didReceive(data: data, taskIdentifier: dataTask.taskIdentifier)
+            owner?.didReceive(data: data, task: dataTask)
         }
 
         func urlSession(
             _ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?
         ) {
-            owner?.didComplete(task: task, error: error)
+            owner?.didComplete(task: task, session: session, error: error)
         }
 
         #if os(iOS)

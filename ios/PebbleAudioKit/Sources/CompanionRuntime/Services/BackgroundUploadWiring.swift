@@ -157,10 +157,9 @@ public enum BackgroundUploadWiring {
         }
         return BackgroundCloudUploadCoordinator.QueueHooks(
             pendingSegmentIds: {
-                let tasks = (try? queue.all()) ?? []
                 // Newest first, matching `TranscriptionQueue.nextRunnable`: the conversation the
                 // user just had is the one they will look for first.
-                return tasks.filter { $0.state == .pending }.reversed().map(\.segmentId)
+                ((try? queue.segmentIds(in: .pending)) ?? []).reversed()
             },
             uploadingSegmentIds: { Set((try? queue.uploadingSegmentIds()) ?? []) },
             isUploading: { segmentId in

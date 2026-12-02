@@ -579,6 +579,7 @@ final class AppComposition {
         // is never uploaded from the background.
         let backgroundUploader = URLSessionBackgroundUploader.shared
         self.backgroundUploader = backgroundUploader
+        backgroundUploader.setLog { AppRuntimeLog.runtimeLog.write($0) }
         let uploadCoordinator = BackgroundUploadWiring.makeCoordinator(
             uploader: backgroundUploader,
             cloudProvider: batchCloud,

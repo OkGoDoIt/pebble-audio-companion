@@ -510,8 +510,16 @@ public actor BackgroundCloudUploadCoordinator {
         // are always cloud-primary, so provenance is honest RemoteOnly.
         await queue.saveTranscript(job.jobId, result, .remoteOnly)
         await queue.markComplete(job.jobId, result, .remoteOnly)
+        // The other end of the uploader's hand-off line: together they say how long a segment
+        // waited, which is the number the in-process route exists to shorten.
+        let seconds = max(0, (nowMs() - job.createdAtMs) / 1000)
+        log("cloud upload: \(job.jobId) transcribed \(Self.waited(seconds)) after hand-off")
         cleanup(job)
         cloudProvider.noteSuccess(provider: job.provider)
+    }
+
+    static func waited(_ seconds: Int64) -> String {
+        seconds < 120 ? "\(seconds) s" : "\(seconds / 60) min"
     }
 
     private func fail(_ job: CloudUploadJob, _ message: String) async {
