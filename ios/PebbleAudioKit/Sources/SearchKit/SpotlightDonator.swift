@@ -483,6 +483,37 @@ extension String {
         private let gateStore: any SpotlightIndexGateStore
         private var loadedGate: SpotlightIndexGate?
         private let log: @Sendable (String) -> Void
+        /// After a call Spotlight never answered, the next calls fail at once until this time
+        /// instead of each waiting out its own limit (a library rebuild is dozens of batches).
+        private var restingUntil: Date?
+        private let callSeconds: Double
+
+        /// How long to leave Spotlight alone after it failed to answer.
+        public static let restAfterTimeout: TimeInterval = 5 * 60
+
+        /// Thrown while resting; the donation stays owed, as for any other failure.
+        public struct Resting: Error, CustomStringConvertible {
+            public var description: String { "Core Spotlight is not answering; trying again shortly" }
+        }
+
+        /// Runs one Core Spotlight call under `SpotlightCallBound`. Takes the handle as an
+        /// argument so the body does not capture the actor.
+        private func bounded(
+            _ operation: String,
+            _ call: @escaping @Sendable (CSSearchableIndex) async throws -> Void
+        ) async throws {
+            if let restingUntil, restingUntil > Date() { throw Resting() }
+            nonisolated(unsafe) let index = self.index
+            do {
+                try await SpotlightCallBound.run(operation, seconds: callSeconds) {
+                    try await call(index)
+                }
+            } catch let timedOut as SpotlightCallBound.TimedOut {
+                restingUntil = Date().addingTimeInterval(Self.restAfterTimeout)
+                log("spotlight  \(timedOut); leaving it alone for 5 min")
+                throw timedOut
+            }
+        }
 
         /// Items per `indexSearchableItems` call. A rebuild hands over the whole library at once;
         /// Core Spotlight takes it in pieces, and a failure costs one piece rather than all.
@@ -491,10 +522,12 @@ extension String {
         public init(
             index: CSSearchableIndex = .default(),
             gateStore: any SpotlightIndexGateStore = EphemeralSpotlightIndexGateStore(),
+            callSeconds: Double = SpotlightCallBound.defaultSeconds,
             log: @escaping @Sendable (String) -> Void = { _ in }
         ) {
             self.index = index
             self.gateStore = gateStore
+            self.callSeconds = callSeconds
             self.log = log
         }
 
@@ -552,7 +585,8 @@ extension String {
             // system index holds nothing of ours, not merely that we stopped adding to it. The
             // gate drops removals of documents it knows are already gone.
             if !plan.remove.isEmpty {
-                try await index.deleteSearchableItems(withIdentifiers: plan.remove)
+                let removals = plan.remove
+                try await bounded("a removal") { try await $0.deleteSearchableItems(withIdentifiers: removals) }
                 gate.didRemove(plan.remove)
             }
 
@@ -560,9 +594,9 @@ extension String {
             while start < plan.index.count {
                 let chunk = Array(plan.index[start..<min(start + Self.batchSize, plan.index.count)])
                 start += chunk.count
-                let items = chunk.map { Self.item(for: $0, associate: associate) }
+                nonisolated(unsafe) let items = chunk.map { Self.item(for: $0, associate: associate) }
                 do {
-                    try await index.indexSearchableItems(items)
+                    try await bounded("an index batch") { try await $0.indexSearchableItems(items) }
                 } catch {
                     // Whether any of these landed is unknown; the next donation sends them again.
                     gate.didFail(chunk.map(\.uniqueIdentifier))
@@ -624,7 +658,9 @@ extension String {
             guard CSSearchableIndex.isIndexingAvailable(), !uniqueIdentifiers.isEmpty else {
                 return
             }
-            try await index.deleteSearchableItems(withIdentifiers: uniqueIdentifiers)
+            try await bounded("a removal") {
+                try await $0.deleteSearchableItems(withIdentifiers: uniqueIdentifiers)
+            }
             var gate = self.gate
             gate.didRemove(uniqueIdentifiers)
             self.gate = gate
@@ -633,9 +669,9 @@ extension String {
 
         public func removeAll() async throws {
             guard CSSearchableIndex.isIndexingAvailable() else { return }
-            try await index.deleteSearchableItems(
-                withDomainIdentifiers: [Self.domainIdentifier]
-            )
+            try await bounded("emptying the index") {
+                try await $0.deleteSearchableItems(withDomainIdentifiers: [Self.domainIdentifier])
+            }
             var gate = self.gate
             gate.didRemoveAll()
             self.gate = gate
