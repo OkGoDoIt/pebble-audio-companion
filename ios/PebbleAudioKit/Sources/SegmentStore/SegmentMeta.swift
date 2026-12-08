@@ -260,6 +260,14 @@ public struct SegmentMeta: Equatable, Sendable {
     /// True for audio restored from `quarantine/` by the migration importer.
     public var isRecovered: Bool { recoveredAtMs != nil }
 
+    /// Bytes counted as audio on this phone. While a cold copy is uploading, its recorded size
+    /// is the local size too. An open recording is counted when it closes.
+    public var closedAudioOnPhoneBytes: Int64 {
+        guard !isOpen else { return 0 }
+        if let coldStorage { return coldStorage.isEvicted ? 0 : coldStorage.bytes }
+        return logBytes
+    }
+
     /// Terminal-success transcription states only. Disabled is deliberately NOT terminal: a
     /// segment that could not be transcribed because no provider was usable becomes eligible
     /// again once one is (model downloaded, key added, mode changed).

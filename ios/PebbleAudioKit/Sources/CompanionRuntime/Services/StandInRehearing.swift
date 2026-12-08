@@ -337,22 +337,7 @@ extension BackgroundUploadWiring {
                 let plan = await capable.uploadPlan(
                     audio: audio.body(for: format), sampleRateHz: audio.sampleRateHz)
             else { throw TranscriptionError.providerUnavailable(providerId: provider.rawValue) }
-            let (body, contentType) = MultipartBody.encode(
-                boundary: "PebbleAudioBoundary-\(segmentId)", textFields: plan.textFields,
-                file: plan.file)
-            var headers = plan.headers
-            headers["Content-Type"] = contentType
-            let response = try await transport.execute(
-                HttpTransportRequest(
-                    method: "POST", url: plan.url, headers: headers, body: body,
-                    carriesAudio: true))
-            switch try await capable.onUploadResponse(
-                httpStatus: response.status, body: response.text)
-            {
-            case .done(let result): return result
-            case .needsControlPlane(let state):
-                return try await capable.completeControlPlane(controlState: state)
-            }
+            return try await send(plan, provider: capable, transport: transport)
         }
     }
 }

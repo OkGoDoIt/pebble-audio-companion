@@ -546,6 +546,8 @@ final class AppComposition {
         let router = TranscriptionModeRouter(
             local: localBatch,
             remote: batchCloud,
+            transcribeStoredInCloud: BackgroundUploadWiring.storedCloudAttempt(
+                cloud: batchCloud, files: files, transport: transport),
             onRemoteOutcome: classifiedCloudOutcomeSink(cloudHealth),
             mode: routedTranscriptionMode,
             // The durable router only: a fallback on a live 5 s chunk is too weak a signal to
@@ -1309,8 +1311,8 @@ final class AppComposition {
         self.archiveSync = archiveSync
 
         // The device status reads only what is already in memory — the receiver's published
-        // state, the settings mirror, the widget's last snapshot — and lists the segments only
-        // for a reading it is about to write.
+        // state, the settings mirror, the widget's last snapshot, and the segment store's
+        // cached audio byte count.
         let phoneBattery = OSAllocatedUnfairLock<Int?>(initialState: nil)
         self.phoneBatteryPercent = phoneBattery
         let deviceStatus = ArchiveDeviceStatusReporter(
@@ -1331,11 +1333,7 @@ final class AppComposition {
                         phoneBatteryPercent: phoneBattery.withLock { $0 })
                 },
                 // The recordings on the phone, counted as Settings → Storage counts them.
-                storageUsedBytes: {
-                    StoragePlanner.overview(
-                        metas: await store.listSegments(), footprint: nil, cold: nil
-                    ).audioOnPhoneBytes
-                },
+                storageUsedBytes: { await store.closedAudioBytesOnPhone() },
                 clock: clock,
                 log: AppRuntimeLog.runtimeLog
             )
@@ -1462,6 +1460,9 @@ final class AppComposition {
                 return last != aiNow
             }
             if aiChanged { runtime.notifyAiConfigurationChanged() }
+        }
+        NetworkReachability.shared.setOnChange { [weak runtime] in
+            runtime?.notifyConfigChanged(reviveFailures: false)
         }
         settings.onApiKeyChanged = {
             runtime.notifyConfigChanged(reviveFailures: true)

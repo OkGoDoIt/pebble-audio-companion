@@ -98,6 +98,7 @@ struct ArchiveSyncServiceTests {
         var uploads: ArchiveFakeUploads
         var service: ArchiveSyncService
         var directory: URL
+        var clock: TestClock
     }
 
     /// `before` runs on the database and the service's directory before the service starts:
@@ -137,7 +138,7 @@ struct ArchiveSyncServiceTests {
         if starts { await service.start() }
         return World(
             db: db, outbox: outbox, http: http, uploads: uploads, service: service,
-            directory: directory)
+            directory: directory, clock: clock)
     }
 
     @Test func aChangeIsSentOnceAndItsAnswerClearsIt() async throws {
@@ -323,6 +324,50 @@ struct ArchiveSyncServiceTests {
         await w.service.pass(.userAsked)
         await w.service.idle()
         #expect(w.uploads.bodies.count == 1)
+    }
+
+    @Test func routineStatusRidesWithArchiveChangesAndStillHasADeadline() async throws {
+        let w = try await world()
+
+        func record(_ minutes: Int, routine: Bool = true) async throws {
+            let status = ArchiveDeviceStatusPayload(
+                updatedAtMs: w.clock.nowMs, capture: routine ? .active : .paused,
+                link: .streaming, recording: routine, todayRecordedMinutes: minutes)
+            try await w.outbox.recordDeviceStatus(
+                deviceId: "dev-1", payload: try ArchiveJSON.encoder().encode(status),
+                atMs: w.clock.nowMs, routine: routine)
+        }
+
+        try await record(0, routine: false)
+        await w.service.pass(.pipeline)
+        try await record(10)
+        await w.service.pass(.pipeline)
+        #expect(w.uploads.bodies.count == 1)
+        #expect(try await w.outbox.row(kind: .deviceStatus, id: "dev-1")?.pending == true)
+
+        try await record(20)
+        _ = try await FollowUpStore(db: w.db).add(text: "Water the tomatoes")
+        await w.service.pass(.pipeline)
+        #expect(w.uploads.bodies.count == 2)
+        let body = try #require(w.uploads.bodies.last)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let items = try #require(json["items"] as? [[String: Any]])
+        #expect(items.count == 2)
+        let reading = try #require(items.first { $0["kind"] as? String == "deviceStatus" })
+        #expect((reading["payload"] as? [String: Any])?["todayRecordedMinutes"] as? Int == 20)
+
+        try await record(30)
+        await w.clock.advance(by: ArchiveDeviceStatusGate.heartbeatMs - 1)
+        await w.service.pass(.pipeline)
+        #expect(w.uploads.bodies.count == 2)
+        await w.clock.advance(by: 1)
+        await w.service.pass(.pipeline)
+        #expect(w.uploads.bodies.count == 3)
+
+        try await record(40, routine: false)
+        try await record(50)
+        await w.service.pass(.pipeline)
+        #expect(w.uploads.bodies.count == 4)
     }
 
     @Test func aServerThatTakesTheDeviceStatusClearsIt() async throws {

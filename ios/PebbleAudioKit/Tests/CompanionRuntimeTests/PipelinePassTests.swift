@@ -512,6 +512,36 @@ final class Recorder: @unchecked Sendable {
         #expect(sleepMs == PipelinePacing.idleMs)
     }
 
+    @Test func aPowerChangeDuringTheDrainDefersLaterHeavyStagesUntilPowerReturns() async throws {
+        let clock = TestClock()
+        let calls = CallRecorder()
+        var steps = PipelineSteps()
+        steps.isForeground = { false }
+        steps.backgroundWorkDecision = {
+            calls.calls.contains("unplugged") && !calls.calls.contains("charging again")
+                ? .hold(reason: .onBattery) : .run
+        }
+        steps.drainQueue = {
+            calls.record("unplugged")
+            return true
+        }
+        steps.regroup = {
+            calls.record("regroup")
+            return calls.calls.filter { $0 == "regroup" }.count == 1
+        }
+        steps.enrich = { calls.record("enrich"); return [] }
+        steps.refreshRecap = { calls.record("recap"); return false }
+        steps.exportWavIfEnabled = { calls.record("export") }
+        let pass = PipelinePass(steps: steps, clock: clock)
+
+        _ = try await pass.run()
+        #expect(calls.calls == ["unplugged", "regroup"])
+
+        calls.record("charging again")
+        _ = try await pass.run()
+        #expect(calls.calls.suffix(3) == ["enrich", "recap", "export"])
+    }
+
     @Test func aCoolPhoneRunsModelWorkAsBefore() async throws {
         let clock = TestClock()
         let recorder = StageRecorder()

@@ -387,7 +387,8 @@ public actor ArchiveDeviceStatusReporter {
             let payload = try ArchiveJSON.encoder().encode(next)
             guard
                 try await deps.outbox.recordDeviceStatus(
-                    deviceId: deviceId, payload: payload, atMs: next.updatedAtMs)
+                    deviceId: deviceId, payload: payload, atMs: next.updatedAtMs,
+                    routine: reason == .todayMinutes || reason == .heartbeat)
             else { return }
             last = (deviceId, next)
             writes += 1

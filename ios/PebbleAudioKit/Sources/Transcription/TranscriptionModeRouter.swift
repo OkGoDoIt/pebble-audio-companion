@@ -46,9 +46,11 @@ public struct RoutedTranscription: Sendable, Equatable {
 /// a fresh stream per provider attempt — the fallback must not receive a half-consumed stream.
 public final class TranscriptionModeRouter: @unchecked Sendable {
     public typealias PcmChunksFactory = @Sendable () async throws -> AsyncThrowingStream<Data, Error>
+    public typealias StoredCloudAttempt = @Sendable (String) async throws -> TranscriptionResult?
 
     private let local: TranscriptionProvider?
     private let remote: TranscriptionProvider?
+    private let transcribeStoredInCloud: StoredCloudAttempt?
 
     /// Reports the outcome of every actual *remote* attempt so the app can surface cloud
     /// health (a silent local fallback otherwise hides that the cloud is failing).
@@ -80,12 +82,14 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
     public init(
         local: TranscriptionProvider?,
         remote: TranscriptionProvider?,
+        transcribeStoredInCloud: StoredCloudAttempt? = nil,
         onRemoteOutcome: @escaping @Sendable (CloudConnectivityResult) -> Void = { _ in },
         mode: @escaping @Sendable () -> TranscriptionMode,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.local = local
         self.remote = remote
+        self.transcribeStoredInCloud = transcribeStoredInCloud
         self.onRemoteOutcome = onRemoteOutcome
         self.mode = mode
         self.log = log
@@ -108,6 +112,7 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
     /// the account: a phone that is offline, or off Wi-Fi by choice, is not an outage.
     public func transcribe(
         pcmChunks: @escaping PcmChunksFactory, sampleRateHz: Int,
+        storedSegmentId: String? = nil,
         onStandIn: @Sendable (String) -> Void = { _ in }
     ) async throws -> RoutedTranscription {
         let result: RoutedTranscription
@@ -125,7 +130,7 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
             result = try await reportingRemote {
                 try await self.runProvider(
                     self.remote, role: "remote", pcmChunks: pcmChunks,
-                    sampleRateHz: sampleRateHz, modeUsed: .remoteOnly)
+                    sampleRateHz: sampleRateHz, modeUsed: .remoteOnly, storedSegmentId: storedSegmentId)
             }
 
         case .localFirst:
@@ -152,7 +157,7 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
                 result = try await reportingRemote {
                     try await self.runProvider(
                         self.remote, role: "remote", pcmChunks: pcmChunks,
-                        sampleRateHz: sampleRateHz, modeUsed: .remoteOnly, suppressed: error,
+                        sampleRateHz: sampleRateHz, modeUsed: .remoteOnly, storedSegmentId: storedSegmentId, suppressed: error,
                         primaryRole: "on-device", fallbackRole: "cloud")
                 }
                 // `storedFailureMessage`, not `transcriptionErrorMessage`: it is the exact string
@@ -168,7 +173,7 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
                 result = try await reportingRemote {
                     try await self.runProvider(
                         self.remote, role: "remote", pcmChunks: pcmChunks,
-                        sampleRateHz: sampleRateHz, modeUsed: .remoteFirst)
+                        sampleRateHz: sampleRateHz, modeUsed: .remoteFirst, storedSegmentId: storedSegmentId)
                 }
             } catch let error where error is CancellationError || error.isNoSpeechDetected {
                 throw error
@@ -225,6 +230,7 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
         pcmChunks: PcmChunksFactory,
         sampleRateHz: Int,
         modeUsed: TranscriptionMode,
+        storedSegmentId: String? = nil,
         suppressed: Error? = nil,
         primaryRole: String = "",
         fallbackRole: String = ""
@@ -239,8 +245,15 @@ public final class TranscriptionModeRouter: @unchecked Sendable {
             throw TranscriptionError.providerUnavailable(providerId: provider?.id ?? role)
         }
         do {
-            let result = try await provider.transcribe(
-                pcmChunks: pcmChunks(), sampleRateHz: sampleRateHz)
+            let result: TranscriptionResult
+            if let storedSegmentId, let transcribeStoredInCloud,
+                let encoded = try await transcribeStoredInCloud(storedSegmentId)
+            {
+                result = encoded
+            } else {
+                result = try await provider.transcribe(
+                    pcmChunks: pcmChunks(), sampleRateHz: sampleRateHz)
+            }
             return RoutedTranscription(
                 text: result.text,
                 modeUsed: modeUsed,

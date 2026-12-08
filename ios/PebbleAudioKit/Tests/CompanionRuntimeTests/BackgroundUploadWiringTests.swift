@@ -1,4 +1,4 @@
-import CompanionRuntime
+@testable import CompanionRuntime
 import Foundation
 import SegmentStore
 import Testing
@@ -63,6 +63,80 @@ import Transcription
         // Nothing new: the next minute asks again and hands over nothing twice.
         await fixture.transcription.submitPendingToUploader()
         #expect(fixture.uploads.uploadedSegmentIds == [closed])
+    }
+
+    @Test(arguments: [CloudProvider.soniox, .openAi])
+    func storedCloudUploadUsesTheOriginalFramesAndSkipsAnOpenSegment(
+        selected: CloudProvider
+    ) async throws {
+        let fixture = try RuntimeFixture()
+        let id = try await Fixture.writeSegment(into: fixture.store, streamId: 7, close: false)
+        let transport = StoredAudioTestTransport()
+        let openAi = OpenAiTranscriptionProvider(
+            transport: transport, apiKey: { "synthetic-key" }, cloudConsent: { true })
+        let soniox = SonioxTranscriptionProvider(
+            transport: transport, apiKey: { "synthetic-key" }, cloudConsent: { true })
+        let cloud = SelectableCloudTranscriptionProvider(
+            selected: { selected }, openAi: openAi, soniox: soniox)
+        let send = BackgroundUploadWiring.storedCloudAttempt(
+            cloud: cloud, files: SegmentFileReader(root: fixture.store.rootURL), transport: transport)
+        #expect(try await send(id) == nil)
+
+        try await fixture.store.closeSegment(reason: .interrupted)
+        let result = try await send(id)
+        #expect(result?.text == "Recorded on the watch.")
+        let requests = await transport.requests
+        let request = try #require(requests.first)
+        #expect(requests.filter(\.carriesAudio).count == 1)
+        #expect(request.carriesAudio)
+        if selected == .soniox {
+            #expect(requests.filter { $0.method == "DELETE" }.count == 2)
+            #expect(result?.words.first?.startMs == 120)
+        }
+        let body = try #require(request.body)
+        #expect(body.range(of: Data("OggS".utf8)) != nil)
+        #expect(body.range(of: Data("Speex   ".utf8)) != nil)
+    }
+
+    @Test func startupReconciliationCatchesMissedClosuresAndTheNextCloseNeedsNoSweep() async throws {
+        let fixture = try RuntimeFixture(
+            settings: RuntimeSettingsSnapshot(captureIntent: .active, transcriptionMode: .remoteFirst),
+            withBackgroundUploads: true)
+        let missed = try await Fixture.writeSegment(into: fixture.store, streamId: 42)
+        _ = await fixture.store.takeNewlyClosedSegments()
+        #expect(try await fixture.transcription.enqueueNewlyClosedSegments() == 1)
+        #expect(try fixture.queue.load(missed)?.state == .pending)
+
+        let new = try await Fixture.writeSegment(into: fixture.store, streamId: 43)
+        #expect(try await fixture.transcription.enqueueNewlyClosedSegments() == 1)
+        #expect(try fixture.queue.load(new)?.state == .pending)
+        #expect(try await fixture.transcription.enqueueNewlyClosedSegments() == 0)
+
+        let missedWhileRunning = try await Fixture.writeSegment(into: fixture.store, streamId: 44)
+        _ = await fixture.store.takeNewlyClosedSegments()
+        #expect(try await fixture.transcription.enqueueNewlyClosedSegments() == 0)
+        await fixture.clock.advance(by: 15 * 60_000)
+        #expect(try await fixture.transcription.enqueueNewlyClosedSegments() == 1)
+        #expect(try fixture.queue.load(missedWhileRunning)?.state == .pending)
+    }
+
+    @Test func cachedAudioBytesFollowCloseCloudEvictionAndDeletion() async throws {
+        let fixture = try RuntimeFixture()
+        #expect(await fixture.store.closedAudioBytesOnPhone() == 0)
+        let id = try await Fixture.writeSegment(into: fixture.store, streamId: 42, close: false)
+        #expect(await fixture.store.closedAudioBytesOnPhone() == 0)
+        try await fixture.store.closeSegment(reason: .interrupted)
+        let bytes = try #require(await fixture.store.readMeta(id)?.logBytes)
+        #expect(bytes > 0)
+        #expect(await fixture.store.closedAudioBytesOnPhone() == bytes)
+
+        try await fixture.store.setColdStorage(
+            id, ColdStorageMeta(movedAtMs: 1, bytes: bytes, state: ColdStorageMeta.stateEvicted))
+        #expect(await fixture.store.closedAudioBytesOnPhone() == 0)
+        try await fixture.store.setColdStorage(id, nil)
+        #expect(await fixture.store.closedAudioBytesOnPhone() == bytes)
+        try await fixture.store.deleteSegment(id)
+        #expect(await fixture.store.closedAudioBytesOnPhone() == 0)
     }
 
     /// The segment still being recorded is never queued, and on-device modes queue nothing from
@@ -321,4 +395,33 @@ final class LogRecorder: @unchecked Sendable {
 
     var lines: [String] { lock.withLock { _lines } }
     func record(_ line: String) { lock.withLock { _lines.append(line) } }
+}
+
+private actor StoredAudioTestTransport: HttpTransport {
+    private(set) var requests: [HttpTransportRequest] = []
+
+    func execute(_ request: HttpTransportRequest) async throws -> HttpTransportResponse {
+        requests.append(request)
+        let path = URL(string: request.url)?.path
+        switch (request.method, path) {
+        case ("POST", "/v1/audio/transcriptions"):
+            return HttpTransportResponse(status: 200, text: #"{"text":"Recorded on the watch."}"#)
+        case ("POST", "/v1/files"):
+            return HttpTransportResponse(status: 200, text: #"{"id":"file-1"}"#)
+        case ("POST", "/v1/transcriptions"):
+            return HttpTransportResponse(status: 200, text: #"{"id":"tr-1","status":"queued"}"#)
+        case ("GET", "/v1/transcriptions/tr-1"):
+            return HttpTransportResponse(status: 200, text: #"{"id":"tr-1","status":"completed"}"#)
+        case ("GET", "/v1/transcriptions/tr-1/transcript"):
+            return HttpTransportResponse(status: 200, text: """
+                {"id":"tr-1","text":"Recorded on the watch.",
+                 "tokens":[{"text":"Recorded on the watch.","start_ms":120,"end_ms":640}]}
+                """)
+        case ("DELETE", "/v1/transcriptions/tr-1"), ("DELETE", "/v1/files/file-1"):
+            return HttpTransportResponse(status: 204, text: "")
+        default:
+            Issue.record("Unexpected stored-audio request: \(request.method) \(path ?? "")")
+            return HttpTransportResponse(status: 500, text: "unexpected test request")
+        }
+    }
 }

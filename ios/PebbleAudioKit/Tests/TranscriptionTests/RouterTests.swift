@@ -55,6 +55,48 @@ private final class OutcomeBox: @unchecked Sendable {
         TranscriptionModeRouter(local: local, remote: remote, mode: { mode })
     }
 
+    @Test func storedCloudAudioPreservesModeAndFallbackOrder() async throws {
+        let local = FakeProvider("local")
+        let remote = FakeProvider("remote")
+        let remoteFirst = TranscriptionModeRouter(
+            local: local, remote: remote, transcribeStoredInCloud: { id in
+                #expect(id == "closed-segment")
+                return TranscriptionResult(text: "from Ogg", providerId: "remote", modelUsed: nil)
+            }, mode: { .remoteFirst })
+        let encoded = try await remoteFirst.transcribe(
+            pcmChunks: { throw CancellationError() }, sampleRateHz: 16000,
+            storedSegmentId: "closed-segment")
+        #expect(encoded.text == "from Ogg")
+        #expect(encoded.modeUsed == .remoteFirst)
+        #expect(remote.calls == 0 && local.calls == 0)
+
+        let declined = TranscriptionModeRouter(
+            local: local, remote: remote, transcribeStoredInCloud: { _ in nil },
+            mode: { .remoteOnly })
+        let pcmResult = try await declined.transcribe(
+            pcmChunks: pcm, sampleRateHz: 16000, storedSegmentId: "closed-segment")
+        #expect(pcmResult.providerId == "remote")
+        #expect(remote.calls == 1)
+
+        let failed = TranscriptionModeRouter(
+            local: local, remote: remote, transcribeStoredInCloud: { _ in
+                throw TranscriptionError.transcriptionFailed("connection lost")
+            }, mode: { .remoteFirst })
+        let localResult = try await failed.transcribe(
+            pcmChunks: pcm, sampleRateHz: 16000, storedSegmentId: "closed-segment")
+        #expect(localResult.modeUsed == .localOnly)
+        #expect(remote.calls == 1)
+
+        let localFirst = TranscriptionModeRouter(
+            local: local, remote: remote, transcribeStoredInCloud: { _ in
+                Issue.record("A successful local transcription must never open the cloud route")
+                return nil
+            }, mode: { .localFirst })
+        let localFirstResult = try await localFirst.transcribe(
+            pcmChunks: pcm, sampleRateHz: 16000, storedSegmentId: "closed-segment")
+        #expect(localFirstResult.modeUsed == .localFirst)
+    }
+
     @Test func remoteFirst_reportsOkOnRemoteSuccess() async throws {
         let outcomes = OutcomeBox()
         let router = TranscriptionModeRouter(

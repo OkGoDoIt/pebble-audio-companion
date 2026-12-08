@@ -88,9 +88,7 @@ public enum BackgroundUploadWiring {
             let payloads = files.readFrames(segmentId).map { Data($0.payload) }
 
             if format == .oggSpeex,
-                let packaged = try? CloudAudioBody.passthrough(
-                    speexFrames: payloads, sampleRateHz: sampleRateHz,
-                    frameSamples: meta.frameSamples, bitRateBps: Int(meta.bitRateBps)),
+                let packaged = packSpeex(meta, payloads: payloads),
                 // Decoded ONLY to answer the silence gate: bounded chunks in, RMS out, PCM
                 // dropped on the floor as it goes. Nothing is accumulated.
                 let energy = streamedEnergy(decoder: decoder, frames: payloads, sampleRateHz: sampleRateHz)
@@ -116,6 +114,12 @@ public enum BackgroundUploadWiring {
         }
     }
 
+    private static func packSpeex(_ meta: SegmentMeta, payloads: [Data]) -> CloudAudioBody? {
+        try? CloudAudioBody.passthrough(
+            speexFrames: payloads, sampleRateHz: Int(meta.sampleRateHz),
+            frameSamples: meta.frameSamples, bitRateBps: Int(meta.bitRateBps))
+    }
+
     /// Loudness profile of a segment, measured without ever holding its PCM. Nil when nothing
     /// decoded, which the caller treats as "fall back to the PCM path" rather than as silence —
     /// an undecodable segment is a bookkeeping problem, not a quiet room.
@@ -134,6 +138,44 @@ public enum BackgroundUploadWiring {
         }
         guard decodedAnything else { return nil }
         return meter.finish()
+    }
+
+    /// The full pipeline has already run the silence gate. Only package and send here, so the
+    /// locally recorded frames need no second decode or FLAC encode for the cloud attempt.
+    public static func storedCloudAttempt(
+        cloud: SelectableCloudTranscriptionProvider,
+        files: SegmentFileReader,
+        transport: any HttpTransport
+    ) -> TranscriptionModeRouter.StoredCloudAttempt {
+        { segmentId in
+            try await cloud.transcribeStored { provider in
+                guard provider.uploadFormat == .oggSpeex,
+                    let meta = files.readMeta(segmentId), !meta.isOpen,
+                    let body = packSpeex(meta, payloads: files.readFrames(segmentId).map { Data($0.payload) }),
+                    let plan = await provider.uploadPlan(audio: body, sampleRateHz: Int(meta.sampleRateHz))
+                else { return nil }
+                try Task.checkCancellation()
+                return try await send(plan, provider: provider, transport: transport)
+            }
+        }
+    }
+
+    static func send(
+        _ plan: CloudUploadPlan, provider: any CloudUploadCapable, transport: any HttpTransport
+    ) async throws -> TranscriptionResult {
+        let (body, contentType) = MultipartBody.encode(
+            boundary: "PebbleAudioBoundary-\(UUID().uuidString)", textFields: plan.textFields,
+            file: plan.file)
+        var headers = plan.headers
+        headers["Content-Type"] = contentType
+        let response = try await transport.execute(
+            HttpTransportRequest(
+                method: "POST", url: plan.url, headers: headers, body: body, carriesAudio: true))
+        switch try await provider.onUploadResponse(httpStatus: response.status, body: response.text) {
+        case .done(let result): return result
+        case .needsControlPlane(let state):
+            return try await provider.completeControlPlane(controlState: state)
+        }
     }
 
     /// The queue/transcript-store seam, adapted onto the real `TranscriptionQueue`,

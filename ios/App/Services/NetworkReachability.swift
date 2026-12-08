@@ -13,13 +13,15 @@ final class NetworkReachability: @unchecked Sendable {
 
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
+    private var cachedReachable = true
     private var cachedUnmetered = true
     private var cachedUnconstrained = true
+    private var onChange: (@Sendable () -> Void)?
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             self?.store(
-                unmetered: path.status == .satisfied && !path.isExpensive,
+                reachable: path.status == .satisfied, expensive: path.isExpensive,
                 unconstrained: !path.isConstrained)
         }
         monitor.start(queue: DispatchQueue(label: "dev.audiocompanion.reachability"))
@@ -40,10 +42,20 @@ final class NetworkReachability: @unchecked Sendable {
         return cachedUnmetered && cachedUnconstrained
     }
 
-    private func store(unmetered: Bool, unconstrained: Bool) {
-        lock.lock()
-        cachedUnmetered = unmetered
-        cachedUnconstrained = unconstrained
-        lock.unlock()
+    func setOnChange(_ handler: @escaping @Sendable () -> Void) {
+        lock.withLock { onChange = handler }
+    }
+
+    private func store(reachable: Bool, expensive: Bool, unconstrained: Bool) {
+        let unmetered = reachable && !expensive
+        let handler = lock.withLock {
+            let changed = cachedReachable != reachable || cachedUnmetered != unmetered
+                || cachedUnconstrained != unconstrained
+            cachedReachable = reachable
+            cachedUnmetered = unmetered
+            cachedUnconstrained = unconstrained
+            return changed ? onChange : nil
+        }
+        handler?()
     }
 }

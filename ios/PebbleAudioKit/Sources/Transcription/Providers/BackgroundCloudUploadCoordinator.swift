@@ -216,12 +216,13 @@ public actor BackgroundCloudUploadCoordinator {
     }
 
     /// Starts consuming upload outcomes (including ones delivered after a relaunch).
-    public func start() -> Task<Void, Never> {
+    public func start(onOutcome: @escaping @Sendable () -> Void = {}) -> Task<Void, Never> {
         let outcomes = uploader.outcomes
         return Task { [weak self] in
             for await outcome in outcomes {
                 guard let self else { return }
                 await self.onOutcome(outcome)
+                onOutcome()
             }
         }
     }

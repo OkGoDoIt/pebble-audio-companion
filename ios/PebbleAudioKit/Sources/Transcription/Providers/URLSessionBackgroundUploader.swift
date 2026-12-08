@@ -50,7 +50,8 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     /// this is per-request state and not part of the session configuration.
     private var networkPolicy: @Sendable () -> CloudUploadNetwork
     /// Whether a hand-off may go out now on the in-process session; nil reason means yes.
-    private var immediateRefusal: @Sendable () -> ImmediateRefusal?
+    private let immediateRefusal: @Sendable () -> ImmediateRefusal?
+    private var wifiAvailable: @Sendable () -> Bool = { true }
     private var log: @Sendable (String) -> Void = { _ in }
     private lazy var immediateSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -90,8 +91,14 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     /// singleton, created before any settings object exists. `AppSettings` installs a closure over
     /// its runtime box, so the next enqueued segment sees the current choice — no session rebuild,
     /// which a background session could not do anyway.
-    public func setNetworkPolicy(_ policy: @escaping @Sendable () -> CloudUploadNetwork) {
-        lock.withLock { networkPolicy = policy }
+    public func setNetworkPolicy(
+        _ policy: @escaping @Sendable () -> CloudUploadNetwork,
+        wifiAvailable: @escaping @Sendable () -> Bool = { true }
+    ) {
+        lock.withLock {
+            networkPolicy = policy
+            self.wifiAvailable = wifiAvailable
+        }
     }
 
     /// Where the uploader writes its one line per hand-off (and per fallback).
@@ -103,6 +110,7 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     public enum ImmediateRefusal: String, Sendable, Equatable {
         case lowPowerMode = "Low Power Mode"
         case hot = "the phone is hot"
+        case waitingForWiFi = "waiting for Wi-Fi"
     }
 
     /// The device half of the decision: never spend a radio burst in Low Power Mode, and never
@@ -149,7 +157,7 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
             )
             return
         }
-        let refusal = lock.withLock { immediateRefusal }()
+        let refusal = refusalForImmediateUpload(urlRequest)
         let size = Self.kilobytes(atPath: request.bodyFilePath)
         if let refusal {
             write("cloud upload: \(request.jobId) handed to iOS to send when it allows (\(size) KB, "
@@ -164,6 +172,14 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
             lock.withLock { immediateRequests[request.jobId] = request }
             start(urlRequest, request, on: immediateSession)
         }
+    }
+
+    func refusalForImmediateUpload(_ request: URLRequest) -> ImmediateRefusal? {
+        if let refusal = immediateRefusal() { return refusal }
+        if !request.allowsCellularAccess, !lock.withLock({ wifiAvailable })() {
+            return .waitingForWiFi
+        }
+        return nil
     }
 
     private func start(_ urlRequest: URLRequest, _ request: CloudUploadRequest, on session: URLSession) {

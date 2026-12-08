@@ -148,6 +148,7 @@ public final class TranscriptionProcessor: Sendable {
             let result = try await router.transcribe(
                 pcmChunks: { [pcmSource] in try await pcmSource(segmentId) },
                 sampleRateHz: sampleRateHz,
+                storedSegmentId: segmentId,
                 onStandIn: { standIn.note($0) }
             )
             if await isSegmentOpen(segmentId) {

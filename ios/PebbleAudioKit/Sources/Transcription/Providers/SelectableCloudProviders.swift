@@ -70,14 +70,36 @@ public final class SelectableCloudTranscriptionProvider: TranscriptionProvider, 
         pcmChunks: AsyncThrowingStream<Data, Error>,
         sampleRateHz: Int
     ) async throws -> TranscriptionResult {
+        guard let result = try await transcribeSelected({ provider in
+            try await self.backend(provider).transcribe(pcmChunks: pcmChunks, sampleRateHz: sampleRateHz)
+        }) else { throw TranscriptionError.providerUnavailable(providerId: id) }
+        return result
+    }
+
+    /// Runs a stored-audio attempt against one provider selection and updates its account hold.
+    /// A nil result means the attempt sent nothing, so the caller can use the existing PCM path.
+    public func transcribeStored(
+        _ attempt: (any CloudUploadCapable) async throws -> TranscriptionResult?
+    ) async throws -> TranscriptionResult? {
+        guard uploadAllowedNow() else {
+            throw TranscriptionError.providerUnavailable(providerId: id)
+        }
+        return try await transcribeSelected { provider in
+            guard let capable = self.capable(provider) else { return nil }
+            return try await attempt(capable)
+        }
+    }
+
+    private func transcribeSelected(
+        _ run: (CloudProvider) async throws -> TranscriptionResult?
+    ) async throws -> TranscriptionResult? {
         let provider = selected()
         if let held = hold?.active(for: provider) {
             throw TranscriptionError.transcriptionFailed(CloudAccountHold.pausedMessage(held))
         }
         do {
-            let result = try await backend(provider).transcribe(
-                pcmChunks: pcmChunks, sampleRateHz: sampleRateHz)
-            hold?.noteSuccess(provider: provider)
+            let result = try await run(provider)
+            if result != nil { hold?.noteSuccess(provider: provider) }
             return result
         } catch let error where error is CancellationError {
             throw error

@@ -173,6 +173,8 @@ public actor SegmentStore: SegmentSink {
     /// continuation lookups), which makes launch and steady-state O(library)-file-reads and
     /// starves the app. Nil until first built (lazily on first read, or by `recover()`).
     private var metaIndex: [String: SegmentMeta]?
+    private var audioOnPhoneBytes: Int64?
+    private var newlyClosedIds: Set<String> = []
 
     public init(
         root: URL,
@@ -721,7 +723,7 @@ public actor SegmentStore: SegmentSink {
             // tail would be appended a second time. The sidecar catches up on the next write
             // that succeeds (a reattach rewrites it); a relaunch reconciles it from the log.
             _ = ensureIndex()
-            metaIndex?[segment.meta.segmentId] = segment.meta
+            updateIndexedMeta(segment.meta)
             throw error
         }
     }
@@ -764,7 +766,41 @@ public actor SegmentStore: SegmentSink {
         // still full. Only a successful frame-log append clears it.
         // Keep the in-memory index coherent. No-op until the index is built (recover() rebuilds it
         // at the end, so reconcile-writes during recovery don't each trigger a disk scan).
-        if metaIndex != nil { metaIndex![meta.segmentId] = meta }
+        updateIndexedMeta(meta)
+    }
+
+    private func updateIndexedMeta(_ meta: SegmentMeta) {
+        let previous = metaIndex?[meta.segmentId]
+        metaIndex?[meta.segmentId] = meta
+        if let total = audioOnPhoneBytes {
+            audioOnPhoneBytes = total - (previous?.closedAudioOnPhoneBytes ?? 0)
+                + meta.closedAudioOnPhoneBytes
+        }
+        if !meta.isOpen, meta.frameCount > 0, !meta.isFullyTranscribed,
+            previous == nil || previous?.isOpen == true || previous?.isFullyTranscribed == true
+        {
+            newlyClosedIds.insert(meta.segmentId)
+        }
+    }
+
+    /// Cheap after the first request. Index updates adjust the total by the changed segment.
+    public func closedAudioBytesOnPhone() -> Int64 {
+        if let audioOnPhoneBytes { return audioOnPhoneBytes }
+        let total = ensureIndex().values.reduce(Int64(0)) { $0 + $1.closedAudioOnPhoneBytes }
+        audioOnPhoneBytes = total
+        return total
+    }
+
+    /// Recent close events are a hint. The caller also reconciles from the durable index after
+    /// launch and periodically so missed events cannot strand a recording.
+    public func takeNewlyClosedSegments() -> [SegmentMeta] {
+        let ids = newlyClosedIds
+        newlyClosedIds.removeAll(keepingCapacity: true)
+        return ids.compactMap { metaIndex?[$0] ?? readMetaFromDisk($0) }.sorted(by: Self.receivedBefore)
+    }
+
+    public func restoreNewlyClosedSegments(_ ids: [String]) {
+        newlyClosedIds.formUnion(ids)
     }
 
     /// Marks transcription progress for a closed segment (used by the transcription queue).
@@ -785,10 +821,12 @@ public actor SegmentStore: SegmentSink {
     public func readMeta(_ segmentId: String) -> SegmentMeta? { ensureIndex()[segmentId] }
 
     public func listSegments() -> [SegmentMeta] {
-        ensureIndex().values.sorted { a, b in
-            if a.receivedAtMs != b.receivedAtMs { return a.receivedAtMs < b.receivedAtMs }
-            return a.segmentId < b.segmentId
-        }
+        ensureIndex().values.sorted(by: Self.receivedBefore)
+    }
+
+    private static func receivedBefore(_ a: SegmentMeta, _ b: SegmentMeta) -> Bool {
+        if a.receivedAtMs != b.receivedAtMs { return a.receivedAtMs < b.receivedAtMs }
+        return a.segmentId < b.segmentId
     }
 
     /// Lazily builds the metadata index from disk on first read (recover() rebuilds it explicitly).
@@ -878,7 +916,11 @@ public actor SegmentStore: SegmentSink {
             }
         }
         try removeIfExists(metaURL(segmentId))
+        if let total = audioOnPhoneBytes, let meta = metaIndex?[segmentId] {
+            audioOnPhoneBytes = total - meta.closedAudioOnPhoneBytes
+        }
         metaIndex?[segmentId] = nil
+        newlyClosedIds.remove(segmentId)
     }
 
     // --- cold storage ---------------------------------------------------------------------------
@@ -1301,6 +1343,7 @@ public actor SegmentStore: SegmentSink {
         }
 
         metaIndex = index
+        audioOnPhoneBytes = nil
         log("recover: \(index.count) segment(s), \(trusted) from the index, \(index.count - trusted) read")
         saveRecoveryIndex(RecoveryIndex(entries: entries))
     }

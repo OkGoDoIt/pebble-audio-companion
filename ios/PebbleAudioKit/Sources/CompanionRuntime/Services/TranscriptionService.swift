@@ -32,11 +32,15 @@ public actor TranscriptionService {
     private let log: RuntimeLog
     private var probingCloudAccount = false
 
-    /// Serializes queue processing so the foreground loop and a triggered catch-up burst never
-    /// run `processNext` concurrently on the shared (process-singleton) runtime.
+    /// A drain and an upload hand-off must not select the same Pending task during an actor
+    /// suspension. Once handed off, its durable Uploading state keeps it out of future drains.
     private var draining = false
 
     private var uploaderTask: Task<Void, Never>?
+    private var submittingUploads = false
+    private var lastClosedReconciliationMs: Int64?
+    private var lastFullClosedReconciliationMs: Int64?
+    static let closedReconciliationIntervalMs: Int64 = 15 * 60_000
 
     public init(
         queue: TranscriptionQueue,
@@ -75,6 +79,8 @@ public actor TranscriptionService {
     // --- startup ------------------------------------------------------------------------------
 
     public func recoverOnStart() throws {
+        lastClosedReconciliationMs = nil
+        lastFullClosedReconciliationMs = nil
         try queue.recoverOnStart()
         let swept = ScratchFileSweep.run()
         if swept.files > 0 {
@@ -92,9 +98,9 @@ public actor TranscriptionService {
 
     /// Starts the background-upload coordinator and re-attaches to uploads that may have finished
     /// while the process was suspended or terminated. Idempotent.
-    public func startUploader() {
+    public func startUploader(onOutcome: @escaping @Sendable () -> Void = {}) {
         guard let uploader, uploaderTask == nil else { return }
-        uploaderTask = Task { await uploader.start().value }
+        uploaderTask = Task { await uploader.start(onOutcome: onOutcome).value }
         // Re-attach to uploads that may have completed while we were suspended or terminated.
         Task { await uploader.reconcile() }
     }
@@ -195,22 +201,44 @@ public actor TranscriptionService {
         }
         try processor.enqueueClosedSegments(
             closed.filter { !$0.isFullyTranscribed }.map(\.segmentId))
+        lastFullClosedReconciliationMs = clock.nowMs
+        lastClosedReconciliationMs = lastFullClosedReconciliationMs
     }
 
-    /// The background pass's half of `enqueueClosedSegments`: only closed segments that have no
-    /// task yet. It reads the store's in-memory index and one row per segment still waiting, and
-    /// writes nothing unless a segment is new, so asking it every background minute costs next to
-    /// nothing. The repairs in the full version (re-announcing lost bookkeeping, the one-time
-    /// requeue of unattributed "no speech" verdicts) stay with the full pass.
+    /// Ordinary full passes handle new closures first. The more expensive repairs still run at
+    /// startup and periodically, including the legacy unattributed "no speech" repair.
+    func enqueueClosedSegmentsIfDue() async throws {
+        try await enqueueNewlyClosedSegments()
+        if reconciliationDue(lastFullClosedReconciliationMs) {
+            try await enqueueClosedSegments()
+        }
+    }
+
+    private func reconciliationDue(_ last: Int64?) -> Bool {
+        guard let last else { return true }
+        let elapsed = clock.nowMs - last
+        return elapsed < 0 || elapsed >= Self.closedReconciliationIntervalMs
+    }
+
+    /// In the background, new closures mark themselves. Only reconciliation needs to look
+    /// through the durable index, and only missing tasks belong to this inexpensive pass.
     @discardableResult
     func enqueueNewlyClosedSegments() async throws -> Int {
-        let fresh = try await store.listSegments()
-            .filter { !$0.isOpen && $0.frameCount > 0 && !$0.isFullyTranscribed }
-            .map(\.segmentId)
-            .filter { try queue.load($0) == nil }
-        guard !fresh.isEmpty else { return 0 }
-        try processor.enqueueClosedSegments(fresh)
-        return fresh.count
+        let recent = await store.takeNewlyClosedSegments()
+        let reconcile = reconciliationDue(lastClosedReconciliationMs)
+        let candidates = reconcile ? await store.listSegments() : recent
+        do {
+            let fresh = try candidates
+                .filter { !$0.isOpen && $0.frameCount > 0 && !$0.isFullyTranscribed }
+                .map(\.segmentId)
+                .filter { try queue.load($0) == nil }
+            try processor.enqueueClosedSegments(fresh)
+            if reconcile { lastClosedReconciliationMs = clock.nowMs }
+            return fresh.count
+        } catch {
+            await store.restoreNewlyClosedSegments(recent.map(\.segmentId))
+            throw error
+        }
     }
 
     /// Drains under the processing mutex, optionally yielding after `maximumTasks`. Returns true
@@ -223,22 +251,23 @@ public actor TranscriptionService {
     @discardableResult
     public func drainQueue(
         maximumTasks: Int? = nil,
+        shouldStart: @Sendable () -> Bool = { true },
         shouldContinue: @Sendable () async -> Bool = { true },
         isForeground: @Sendable () -> Bool = { false },
         onAdvance: @Sendable () async -> Void = {}
     ) async throws -> Bool {
-        guard !draining else { return false }
+        guard !draining, !submittingUploads else { return false }
         draining = true
         defer { draining = false }
         resetOrphanedRunningTasks()
         var processed = 0
-        while processed < max(0, maximumTasks ?? Int.max) {
+        while processed < max(0, maximumTasks ?? Int.max), shouldStart() {
+            if processed > 0, !(await shouldContinue()) { break }
             guard try await nextTaskAfterCheckingTheHold(foreground: isForeground()) != nil else { break }
             processed += 1
             await onAdvance()
-            guard await shouldContinue() else { break }
         }
-        if processed == 0, try await rehearStandIns() {
+        if processed == 0, shouldStart(), try await rehearStandIns() {
             processed += 1
             await onAdvance()
         }
@@ -248,20 +277,21 @@ public actor TranscriptionService {
     /// Advances at most `maxSegments` tasks (the BGProcessing / WorkManager catch-up shape).
     /// Cancellable; the caller owns model release.
     public func drainQueue(
-        maxSegments: Int, onAdvance: @Sendable () async -> Void = {}
+        maxSegments: Int, shouldContinue: @Sendable () -> Bool = { true },
+        onAdvance: @Sendable () async -> Void = {}
     ) async throws -> Int {
-        guard !draining else { return 0 }
+        guard !draining, !submittingUploads else { return 0 }
         draining = true
         defer { draining = false }
         resetOrphanedRunningTasks()
         var processed = 0
-        while processed < maxSegments {
+        while processed < maxSegments, shouldContinue() {
             try Task.checkCancellation()
             guard try await nextTaskAfterCheckingTheHold(foreground: false) != nil else { break }
             processed += 1
             await onAdvance()
         }
-        while processed < maxSegments, try await rehearStandIns() {
+        while processed < maxSegments, shouldContinue(), try await rehearStandIns() {
             try Task.checkCancellation()
             processed += 1
             await onAdvance()
@@ -330,14 +360,16 @@ public actor TranscriptionService {
 
     // --- background hand-off --------------------------------------------------------------------
 
-    /// Hands pending cloud-primary segments to the suspension-proof upload transport so they keep
-    /// transcribing while the app is suspended. Called on background entry (app still alive) and
-    /// in the BGProcessing window — never during a short Bluetooth wake.
+    /// Hands off pending cloud-primary segments from the lightweight background pass or a
+    /// lifecycle window, without running local transcription or AI catch-up.
     public func submitPendingToUploader() async {
         // The receive-only background pass is the only pass a phone off the charger runs, so a
         // held account is checked here too (on its schedule — normally a no-op).
         await probeHeldCloudAccountIfDue(foreground: false)
-        guard let uploader, settings.cloudIsPrimaryTranscription else { return }
+        guard let uploader, settings.cloudIsPrimaryTranscription, !submittingUploads, !draining
+        else { return }
+        submittingUploads = true
+        defer { submittingUploads = false }
         do {
             // The background pass does not run `enqueueClosedSegments`, and the uploader only
             // sends tasks that exist, so until 12-02 a segment that closed in the background on

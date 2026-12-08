@@ -71,7 +71,7 @@ public struct ArchiveOutboxRow: Equatable, Sendable {
     /// Rejections of the current version. Reset by every new change.
     public var attempts: Int
     public var lastError: String?
-    /// For a conversation: whether it was provisional when it was last marked ("p1"/"p0").
+    /// For a conversation: provisional state ("p1"/"p0"). For device status: send priority.
     public var hint: String?
     /// What the server accepted last: the payload's hash (a transcript's `sourceHash`).
     public var sentHash: String?
@@ -668,16 +668,30 @@ public struct ArchiveOutbox: Sendable {
     // MARK: - Draining
 
     /// The next pending rows, oldest change first, without the ones that ran out of attempts.
-    public func pending(limit: Int) async throws -> [ArchiveOutboxRow] {
+    public func pending(
+        limit: Int, prioritizeOtherItems: Bool = false
+    ) async throws -> [ArchiveOutboxRow] {
         try await db.reader.read { d in
-            try Row.fetchAll(
+            let excludeRoutine = prioritizeOtherItems
+                ? "AND NOT (kind = 'deviceStatus' AND COALESCE(hint, '') = 'routine')" : ""
+            var rows = try Row.fetchAll(
                 d,
                 sql: """
                     SELECT * FROM sync_outbox WHERE pending = 1 AND attempts < ?
+                    \(excludeRoutine)
                     ORDER BY changedAtMs, kind, entityId LIMIT ?
                     """,
                 arguments: [Self.maxAttempts, limit]
-            ).compactMap(ArchiveOutboxRow.from)
+            )
+            if prioritizeOtherItems, rows.count < limit {
+                rows += try Row.fetchAll(
+                    d, sql: """
+                        SELECT * FROM sync_outbox WHERE kind = 'deviceStatus' AND hint = 'routine'
+                          AND pending = 1 AND attempts < ?
+                        ORDER BY changedAtMs, entityId LIMIT ?
+                        """, arguments: [Self.maxAttempts, limit - rows.count])
+            }
+            return rows.compactMap(ArchiveOutboxRow.from)
         }
     }
 
@@ -980,9 +994,20 @@ public struct ArchiveOutbox: Sendable {
     /// has sent yet is replaced, never queued behind as a history. False (nothing written) while
     /// no server is linked.
     @discardableResult
-    public func recordDeviceStatus(deviceId: String, payload: Data, atMs: Int64) async throws -> Bool {
+    public func recordDeviceStatus(
+        deviceId: String, payload: Data, atMs: Int64, routine: Bool = false
+    ) async throws -> Bool {
         try await db.writer.write { d in
             guard try Self.isActive(d) else { return false }
+            // A newer routine reading contains the earlier transition. Preserve its priority
+            // until it is delivered, even if a newer reading replaces an in-flight payload.
+            let carryUrgency = try routine && (Bool.fetchOne(
+                d, sql: """
+                    SELECT EXISTS(SELECT 1 FROM sync_outbox
+                        WHERE kind = 'deviceStatus' AND entityId = ? AND pending = 1
+                          AND COALESCE(hint, 'urgent') != 'routine')
+                    """, arguments: [deviceId]
+            ) == true)
             try d.execute(
                 sql: """
                     INSERT INTO sync_device_status (id, deviceId, payload, updatedAtMs)
@@ -991,7 +1016,8 @@ public struct ArchiveOutbox: Sendable {
                         payload = excluded.payload, updatedAtMs = excluded.updatedAtMs
                     """,
                 arguments: [deviceId, payload, atMs])
-            try Self.enqueue(d, kind: .deviceStatus, id: deviceId, op: .upsert)
+            try Self.enqueue(d, kind: .deviceStatus, id: deviceId, op: .upsert,
+                             hint: routine && !carryUrgency ? "routine" : "urgent")
             // An earlier link's status is nothing this server should hear about.
             try d.execute(
                 sql: "DELETE FROM sync_outbox WHERE kind = 'deviceStatus' AND entityId != ?",

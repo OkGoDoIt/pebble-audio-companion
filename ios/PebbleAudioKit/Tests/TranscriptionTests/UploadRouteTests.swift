@@ -10,6 +10,17 @@ import Testing
 // the slow route with the same body instead of becoming a failure.
 
 @Suite struct UploadRouteTests {
+    @Test func wifiOnlyHandsOffToTheSystemWhenWiFiIsUnavailable() {
+        let uploader = URLSessionBackgroundUploader(
+            sessionIdentifier: "test.\(UUID().uuidString)", immediateRefusal: { nil })
+        uploader.setNetworkPolicy({ .wifiOnly }, wifiAvailable: { false })
+        var request = URLRequest(url: URL(string: "https://example.invalid")!)
+        request.allowsCellularAccess = false
+        #expect(uploader.refusalForImmediateUpload(request) == .waitingForWiFi)
+        request.allowsCellularAccess = true
+        #expect(uploader.refusalForImmediateUpload(request) == nil)
+    }
+
     @Test func anOrdinaryPhoneSendsNow() {
         #expect(URLSessionBackgroundUploader.deviceRefusal(lowPowerMode: false, thermal: .nominal) == nil)
         #expect(URLSessionBackgroundUploader.deviceRefusal(lowPowerMode: false, thermal: .fair) == nil)

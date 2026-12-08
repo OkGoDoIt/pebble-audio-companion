@@ -773,7 +773,9 @@ final class AppSettings {
         // the runtime is assembled, and a background `URLSession` cannot be reconfigured once it
         // exists — so the policy has to be read per request, from a box that outlives both.
         let box = runtimeSettings
-        URLSessionBackgroundUploader.shared.setNetworkPolicy { box.cloudUploadNetwork }
+        URLSessionBackgroundUploader.shared.setNetworkPolicy(
+            { box.cloudUploadNetwork },
+            wifiAvailable: { NetworkReachability.shared.allowsWifiOnlyUploads })
     }
 
     /// Re-reads every key from defaults.

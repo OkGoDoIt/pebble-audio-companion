@@ -158,6 +158,8 @@ public actor ArchiveSyncService {
         var nextAttemptAtMs: Int64?
         var inFlightBatchId: String?
         var inFlightSinceMs: Int64?
+        var inFlightHasDeviceStatus: Bool?
+        var lastDeviceStatusSentAtMs: Int64?
         /// Clip request ids being uploaded, and since when.
         var clipsInFlight: [String: Int64] = [:]
         /// The preferences the server last confirmed. Sent again until it has the current ones.
@@ -190,6 +192,7 @@ public actor ArchiveSyncService {
     private var queuedTrigger: ArchiveSyncTrigger?
     private var requestsDue = true
     private var lastRequestPullMs: Int64?
+    private var lastRoutineStatusPollMs: Int64?
     private var foregroundTask: Task<Void, Never>?
     private var outcomeTask: Task<Void, Never>?
     private var waiters: [String: CheckedContinuation<Bool, Never>] = [:]
@@ -198,6 +201,9 @@ public actor ArchiveSyncService {
     static let requestPullIntervalMs: Int64 = 30_000
     /// The contract's request poll while the app is on screen.
     static let foregroundTickMs: Int64 = 30_000
+    /// Give routine status time to ride on an archive upload. The bounded fallback keeps the
+    /// watch's status current even when there have been no archive changes.
+    static let routineStatusPollMs: Int64 = 5 * 60_000
     /// How long a pass waits for a batch's answer before leaving it to arrive on its own.
     static let answerWaitMs: Int64 = 45_000
     /// A batch with no answer and no task after this long is presumed lost and sent again.
@@ -280,8 +286,24 @@ public actor ArchiveSyncService {
     /// server's answer, and the loop that called this has a live preview to keep up.
     public func pipelinePassFinished(changed: Bool) {
         let outboxChanged = signal.take()
-        guard changed || outboxChanged || requestsPulledDue() else { return }
+        guard changed || outboxChanged || requestsPulledDue() || routineStatusPollDue() else { return }
         Task { await self.pass(.pipeline) }
+    }
+
+    private func routineStatusMaySendAlone() -> Bool {
+        guard let last = state.lastDeviceStatusSentAtMs else { return true }
+        let elapsed = deps.clock.nowMs - last
+        return elapsed < 0 || elapsed >= ArchiveDeviceStatusGate.heartbeatMs
+    }
+
+    private func routineStatusPollDue() -> Bool {
+        guard deps.settings().isSyncing, routineStatusMaySendAlone() else { return false }
+        let now = deps.clock.nowMs
+        if let last = lastRoutineStatusPollMs, now >= last, now - last < Self.routineStatusPollMs {
+            return false
+        }
+        lastRoutineStatusPollMs = now
+        return true
     }
 
     private func requestsPulledDue() -> Bool {
@@ -603,7 +625,7 @@ public actor ArchiveSyncService {
         while sent < maxBatches, pages < maxBatches * 4 {
             pages += 1
             let batch: Batch?
-            do { batch = try await buildBatch(endpoint) } catch {
+            do { batch = try await buildBatch(endpoint, allowRoutineStatusAlone: asked || routineStatusMaySendAlone()) } catch {
                 note(error: "Could not prepare changes: \(error)")
                 break
             }
@@ -633,9 +655,15 @@ public actor ArchiveSyncService {
 
     /// The next page of pending rows as a batch: nil when nothing is pending, empty when every
     /// row on the page turned out to need nothing sent (each is cleared on the way).
-    private func buildBatch(_ endpoint: ArchiveEndpoint) async throws -> Batch? {
-        let rows = try await deps.outbox.pending(limit: state.maxItems)
-        guard !rows.isEmpty else { return nil }
+    private func buildBatch(
+        _ endpoint: ArchiveEndpoint, allowRoutineStatusAlone: Bool
+    ) async throws -> Batch? {
+        let rows = try await deps.outbox.pending(
+            limit: state.maxItems, prioritizeOtherItems: !allowRoutineStatusAlone)
+        guard let first = rows.first else { return nil }
+        if !allowRoutineStatusAlone, first.kind == .deviceStatus, first.hint == "routine" {
+            return nil
+        }
         // The phone's own half of the sharing scope: nothing dated before it is sent, whatever
         // the server would do with it. Deletes and expiries carry no text and still go.
         let gate = try await ArchiveScopeGate.make(
@@ -645,6 +673,11 @@ public actor ArchiveSyncService {
         var sent: [ArchiveSentItem] = []
         var bytes = 512
         for row in rows {
+            // Routine status is sorted last while deferred. Rows before it can all turn out to
+            // be unchanged, in which case there is no batch for the status to ride on.
+            if !allowRoutineStatusAlone, items.isEmpty, row.kind == .deviceStatus, row.hint == "routine" {
+                return nil
+            }
             let key = ArchiveItemKey(kind: row.kind, entityId: row.entityId, version: row.version)
             var item: ArchiveBatchItem
             switch row.op {
@@ -719,6 +752,7 @@ public actor ArchiveSyncService {
         }
         state.inFlightBatchId = batch.id
         state.inFlightSinceMs = deps.clock.nowMs
+        state.inFlightHasDeviceStatus = batch.sent.contains { $0.key.kind == .deviceStatus }
         save()
         var status = self.status.value
         status.sending = true
@@ -751,6 +785,7 @@ public actor ArchiveSyncService {
         if state.inFlightBatchId == id {
             state.inFlightBatchId = nil
             state.inFlightSinceMs = nil
+            state.inFlightHasDeviceStatus = nil
             save()
         }
     }
@@ -825,7 +860,14 @@ public actor ArchiveSyncService {
                         parked += 1
                     }
                 }
-                try await deps.outbox.settleDeviceStatus()
+                if state.inFlightBatchId == id, state.inFlightHasDeviceStatus != false {
+                    try await deps.outbox.settleDeviceStatus()
+                }
+                if (state.inFlightBatchId == id && state.inFlightHasDeviceStatus == true)
+                    || response.stored.contains(where: { $0.kind == .deviceStatus })
+                {
+                    state.lastDeviceStatusSentAtMs = now
+                }
                 deps.log.write(
                     "archive sync: batch \(id.prefix(8)) — \(response.accepted.count) accepted, "
                         + "\(response.ignored.count) already held, \(response.rejected.count) rejected, "

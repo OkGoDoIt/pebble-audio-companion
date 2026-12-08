@@ -333,6 +333,10 @@ public struct PipelinePass: Sendable {
         self.onStage = onStage
     }
 
+    private func allowsHeavyWork() -> Bool {
+        (steps.isForeground() || steps.backgroundWorkDecision().isRun) && !steps.isThermallyThrottled()
+    }
+
     /// Runs one stage inside its failure boundary.
     ///
     /// Returns `fallback` when the stage is skipped (inside its backoff) or when it threw, so
@@ -352,10 +356,9 @@ public struct PipelinePass: Sendable {
         // Nothing for this stage to look at has changed since it last found nothing. Announced
         // like every other skip; not a failure, because nothing failed.
         if !due { return fallback }
-        // Model work waits for the phone to cool down. Announced like every other skip, so the
-        // stage order the tests assert on is unchanged; not recorded as a failure, because
-        // nothing failed.
-        if heavy, steps.isThermallyThrottled() { return fallback }
+        // The cable, app state, Low Power Mode or thermal state can change during any awaited
+        // stage. Leave already-started work to finish safely and gate each new heavy stage.
+        if heavy, !allowsHeavyWork() { return fallback }
         do {
             let value = try await body()
             health?.succeeded(stage)
@@ -400,12 +403,9 @@ public struct PipelinePass: Sendable {
             await steps.refreshCoverageSnapshot()
             // ...and worth handing finished segments to the background URLSession.
             //
-            // This is the one kind of transcription that is genuinely cheap to start while
-            // backgrounded, because WE DO NOT DO THE WORK: the bytes go to `nsurlsessiond`, which
-            // transfers them on its own schedule and can do it while this app is suspended or not
-            // running at all. What it costs us is bounded — `submitPending` stops at
-            // `maxConcurrentUploads` and returns immediately when nothing is pending — and it is
-            // once per closed segment, which is every 15 minutes or 16 MB.
+            // Cloud work here is bounded by maxConcurrentUploads. It sends the compressed
+            // recording on an allowed connection or hands it to iOS to transfer when conditions
+            // permit, even if this app is suspended.
             //
             // Without it, uploads were submitted only on background ENTRY and in the rare
             // BGProcessing window, so a night of recording closed a dozen segments that nobody
@@ -535,7 +535,7 @@ public struct PipelinePass: Sendable {
             await steps.onDiagnosticsDirty()
         }
         if scanDue {
-            memory.aiStagesLeftWork = !enriched.isEmpty || followUpsWrote || judged
+            memory.aiStagesLeftWork = !allowsHeavyWork() || !enriched.isEmpty || followUpsWrote || judged
         }
         if !enriched.isEmpty || followUpsWrote || judged { archiveChanged = true }
 
@@ -552,9 +552,10 @@ public struct PipelinePass: Sendable {
                     clock.nowMs - $0 >= PipelinePacing.backgroundRecapIntervalMs
                 } ?? true
         }
-        let recapWrote = try await stage(
-            .recap, fallback: false, heavy: true, when: recapDue, steps.refreshRecap)
-        if recapDue, !foreground { memory.lastBackgroundRecapAtMs = clock.nowMs }
+        let recapWrote = try await stage(.recap, fallback: false, heavy: true, when: recapDue) {
+            if !steps.isForeground() { memory.lastBackgroundRecapAtMs = clock.nowMs }
+            return try await steps.refreshRecap()
+        }
         if recapWrote {
             memory.noteBriefsOwed(atMs: clock.nowMs)
             archiveChanged = true
@@ -600,7 +601,7 @@ public struct PipelinePass: Sendable {
         try await stage(.liveCloudPrune, fallback: (), steps.liveCloudPrune)
 
         // 13. Mirror closed segments to WAV when the user asked for it.
-        try await stage(.wavExport, fallback: (), steps.exportWavIfEnabled)
+        try await stage(.wavExport, fallback: (), heavy: true, steps.exportWavIfEnabled)
 
         // 14. Shrink the foreground footprint between bursts: release the resident model once it
         //     has been idle. It reloads lazily on the next segment, which is also how a

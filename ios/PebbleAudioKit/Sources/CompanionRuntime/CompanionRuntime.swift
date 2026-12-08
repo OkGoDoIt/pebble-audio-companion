@@ -330,7 +330,7 @@ public actor CompanionRuntime {
         // The startup order already ran the identical sweep (`StartupStep.retentionEnforce`), so
         // the first pipeline pass must not immediately repeat it — this is bookkeeping, not work.
         await retention.noteSweptElsewhere()
-        await environment.transcription.startUploader()
+        await environment.transcription.startUploader { [wake] in wake.signal() }
         do { try await environment.voiceRecognition?.reconcileProfileProtection() }
         catch { log.failure("voice profile access", error) }
         // No `environment.recap.start()`: the recap engine's own 15-minute loop regenerated and
@@ -614,15 +614,20 @@ public actor CompanionRuntime {
             }
             return 0
         }
-        return await runCatchUpBurst()
+        return await runCatchUpBurst(shouldContinue: { [environment, foreground] in
+            !foreground.value && BackgroundWorkPolicy.decide(
+                environment.settings.backgroundCatchUp, foreground.devicePower).isRun
+        })
     }
 
     @discardableResult
     public func runCatchUpBurst(
-        maxSegments: Int = PipelinePacing.catchUpMaxSegments
+        maxSegments: Int = PipelinePacing.catchUpMaxSegments,
+        shouldContinue: @Sendable () -> Bool = { true }
     ) async -> Int {
-        guard !foreground.value else { return 0 }
+        guard !foreground.value, !foreground.catchUpActive, shouldContinue() else { return 0 }
         foreground.catchUpActive = true
+        defer { foreground.catchUpActive = false }
         var processed = 0
         do {
             await environment.startup.recoverIfNeeded()
@@ -630,7 +635,9 @@ public actor CompanionRuntime {
                 await environment.diagnostics.refresh()
             }
             try await environment.transcription.enqueueClosedSegments()
-            processed = try await environment.transcription.drainQueue(maxSegments: maxSegments) {
+            processed = try await environment.transcription.drainQueue(
+                maxSegments: maxSegments, shouldContinue: shouldContinue
+            ) {
                 await self.environment.diagnostics.refresh()
             }
         } catch is CancellationError {
@@ -645,7 +652,6 @@ public actor CompanionRuntime {
             await transcription.releaseModel("background catch-up")
         }.value
         await noteReplacedTranscripts()
-        foreground.catchUpActive = false
         return processed
     }
 
@@ -808,7 +814,7 @@ public actor CompanionRuntime {
             reconsiderDisabled: {
                 try await env.transcription.reconsiderDisabled(foreground: foreground.value)
             },
-            enqueueClosedSegments: { try await env.transcription.enqueueClosedSegments() },
+            enqueueClosedSegments: { try await env.transcription.enqueueClosedSegmentsIfDue() },
             // Each drained task is progress for the loop watchdog: a backlog of a dozen
             // segments is one stage that legitimately runs for many minutes. Backgrounded, the
             // drain only carries on while the charger policy that admitted the pass still
@@ -822,6 +828,10 @@ public actor CompanionRuntime {
                 } else { voiceEnabled = false }
                 let advanced = try await env.transcription.drainQueue(
                     maximumTasks: voiceEnabled ? 1 : nil,
+                    shouldStart: {
+                        foreground.value || BackgroundWorkPolicy.decide(
+                            env.settings.backgroundCatchUp, foreground.devicePower).isRun
+                    },
                     shouldContinue: {
                         if foreground.value {
                             // A settings wake cannot interrupt a native ASR call. Re-read at

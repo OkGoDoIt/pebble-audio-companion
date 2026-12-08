@@ -168,6 +168,7 @@ enum StoragePlanner {
         var exportAll: Int64 = 0
         for meta in metas where !meta.isOpen {
             count += 1
+            onPhone += meta.closedAudioOnPhoneBytes
             if meta.coldStorage?.isEvicted != true {
                 exportAll += meta.frameCount * Int64(meta.frameSamples) * 2
             }
@@ -178,10 +179,7 @@ enum StoragePlanner {
                 } else {
                     uploading += coldStorage.bytes
                     uploadingCount += 1
-                    onPhone += coldStorage.bytes
                 }
-            } else {
-                onPhone += meta.logBytes
             }
         }
         let text = footprint.map {
