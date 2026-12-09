@@ -462,6 +462,7 @@ final class RuntimeFixture: @unchecked Sendable {
 
     init(
         settings: RuntimeSettingsSnapshot = RuntimeSettingsSnapshot(captureIntent: .active),
+        backgroundWake: BackgroundWake = .bluetooth,
         withLossNotifier: Bool = true,
         /// Wires the real `BackgroundUploadWiring` coordinator onto `uploads`. Off by default so
         /// the rest of the suite keeps its no-cloud runtime.
@@ -530,6 +531,7 @@ final class RuntimeFixture: @unchecked Sendable {
             pauseJournal: pauseJournal,
             lossEvaluator: withLossNotifier ? evaluator : nil,
             residency: residency,
+            backgroundWake: backgroundWake,
             onCoverageTrigger: { await coverageRelay.fire($0) },
             log: receiverLog.runtimeLog
         )

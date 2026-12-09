@@ -5,7 +5,15 @@ import Receiver
     import AVFoundation
 #endif
 
-/// Keeps the process resident while the user has capture turned on.
+/// Keeps the process resident by holding a silent audio session.
+///
+/// WHO HOLDS IT NOW. Since 2026-12-10 only the launch does, until recovery is done
+/// (`ReceiverService.holdResidencyThroughStartup`). A stream no longer takes it unless the app is
+/// built with `BackgroundWake.audioSession`: the firmware stopped needing it (the watch skips
+/// its liveness check while it has no audio to send, probes the phone itself once a minute, and
+/// keeps recording into its spool instead of stopping the microphone when the phone is slow to
+/// answer), and the phone's own power log showed what holding it costs — a phone that never
+/// sleeps. What follows is why it was built, and still describes `BackgroundWake.audioSession`.
 ///
 /// WHY THIS EXISTS — the single defect behind "it barely records anything unless I'm in the app".
 ///

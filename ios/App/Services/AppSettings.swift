@@ -62,6 +62,10 @@ final class AppSettings {
     nonisolated static let suiteName = "group.dev.audiocompanion"
 
     @ObservationIgnored private let defaults: UserDefaults
+
+    /// True while a pause is waiting to end by itself. The receiver reads it to stay awake until
+    /// then: a sleeping app fires no timer, and a pause that was promised to end has to end.
+    @ObservationIgnored nonisolated let timedResumeArmed = StateSubject<Bool>(false)
     /// This install's own preferences, NOT the App Group's. The archive sync's link lives here:
     /// its token is in this app's Keychain and its outbox in this app's database, so the
     /// side-by-side development build (same App Group) must not read the main app's link as
@@ -156,6 +160,7 @@ final class AppSettings {
     /// thing that can disagree.
     var capturePause: CapturePauseSchedule {
         didSet {
+            timedResumeArmed.value = capturePause.resumeAtMs > 0
             guard capturePause != oldValue else { return }
             defaults.set(NSNumber(value: capturePause.resumeAtMs), forKey: Keys.pauseResumeAtMs)
             defaults.set(NSNumber(value: capturePause.remindAtMs), forKey: Keys.pauseRemindAtMs)
@@ -689,7 +694,10 @@ final class AppSettings {
         onboardingCaptureRestore =
             defaults.string(forKey: Keys.onboardingCaptureRestore)
             .flatMap(CaptureIntent.init(settingValue:))
-        capturePause = AppSettings.storedPauseSchedule(defaults)
+        let storedPause = AppSettings.storedPauseSchedule(defaults)
+        capturePause = storedPause
+        // Property observers do not run during init.
+        timedResumeArmed.value = storedPause.resumeAtMs > 0
         backgroundCatchUp =
             defaults.string(forKey: Keys.backgroundCatchUp).flatMap(BackgroundCatchUp.init)
             ?? .whileCharging

@@ -76,12 +76,17 @@ import Testing
     }
 }
 
-// Background RESIDENCY: whether the process is allowed to keep running at all while backgrounded.
+// Background RESIDENCY: the silent audio session that keeps the process running while
+// backgrounded.
 //
-// Residency is what stops iOS suspending us, and a suspended app cannot answer the watch's 15 s
-// liveness watchdog — the watch then stops its microphone. But it is also the most expensive thing
-// this app can hold, so the rule is narrow: hold it while the watch is ACTUALLY STREAMING, and at
-// no other time.
+// By default (`BackgroundWake.bluetooth`) a stream holds none of it: the watch's notifications
+// are what keep the app awake while audio arrives, and the phone sleeps when the watch is quiet.
+// The audio session is the most expensive thing this app can hold — on 2026-12-10 the phone's
+// own power log showed it had not slept once in three days — so only the launch takes it, and
+// only until recovery is done.
+//
+// `BackgroundWake.audioSession` keeps the older rule, and the tests that pin it: hold residency
+// while the watch is ACTUALLY STREAMING, and at no other time.
 //
 // The first version keyed off the user's capture intent instead, and a night of real logs showed
 // what that costs — 152 consecutive minutes holding an audio session with `audio=never`, because
@@ -103,8 +108,40 @@ import Testing
         )
     }
 
-    @Test func aLiveStreamHoldsResidency() async throws {
+    @Test func aLiveStreamHoldsNoAudioSessionByDefault() async throws {
         let fixture = try RuntimeFixture()
+        try await fixture.beginStreaming()
+        #expect(await waitUntil({ fixture.receiver.state.value.isStreaming }))
+
+        // Long enough for the follower to have acted if it were going to.
+        await fixture.clock.advance(by: 5_000)
+        #expect(
+            fixture.residency.state.value == .notNeeded,
+            "streaming over Bluetooth alone must not hold the audio session"
+        )
+        await fixture.receiver.stop()
+    }
+
+    @Test func theLaunchHoldIsLetGoEvenWhenTheStreamArrivesByDefault() async throws {
+        // The launch hold is for recovery. Once the watch is streaming, its notifications keep
+        // the app awake; the audio session has nothing left to do and must not stay.
+        let fixture = try RuntimeFixture()
+        fixture.receiver.holdResidencyThroughStartup()
+        #expect(fixture.residency.state.value == .held)
+
+        await fixture.receiver.markStoreRecovered()
+        try await fixture.beginStreaming()
+        #expect(await waitUntil({ fixture.receiver.state.value.isStreaming }))
+        await fixture.clock.advance(by: 21_000)
+        #expect(
+            await waitUntil({ fixture.residency.state.value == .notNeeded }),
+            "a stream must not inherit the launch's audio session"
+        )
+        await fixture.receiver.stop()
+    }
+
+    @Test func aLiveStreamHoldsResidency() async throws {
+        let fixture = try RuntimeFixture(backgroundWake: .audioSession)
         try await fixture.beginStreaming()
 
         #expect(await waitUntil({ fixture.receiver.state.value.isStreaming }))
@@ -119,7 +156,7 @@ import Testing
         // The battery case from the overnight log: the watch stops sending (its own power-save
         // pause, a low battery, a policy pause) and the phone must stop holding an audio session
         // for it. Nothing about the user's intent changed — only the stream.
-        let fixture = try RuntimeFixture()
+        let fixture = try RuntimeFixture(backgroundWake: .audioSession)
         try await fixture.beginStreaming()
         #expect(await waitUntil({ fixture.residency.state.value == .held }))
 
@@ -140,7 +177,7 @@ import Testing
     }
 
     @Test func stoppingTheReceiverReleasesResidency() async throws {
-        let fixture = try RuntimeFixture()
+        let fixture = try RuntimeFixture(backgroundWake: .audioSession)
         try await fixture.beginStreaming()
         #expect(await waitUntil({ fixture.residency.state.value == .held }))
 
@@ -173,7 +210,7 @@ import Testing
     }
 
     @Test func theLaunchHoldIsKeptWhenTheStreamArrivesInsideTheGrace() async throws {
-        let fixture = try RuntimeFixture()
+        let fixture = try RuntimeFixture(backgroundWake: .audioSession)
         fixture.receiver.holdResidencyThroughStartup()
         #expect(fixture.residency.state.value == .held)
 

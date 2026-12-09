@@ -1052,6 +1052,11 @@ final class AppComposition {
             pauseJournal: pauseJournal,
             lossEvaluator: lossEvaluator,
             residency: residency,
+            // Awake on its own account only while on screen, or while a timed pause has to end;
+            // otherwise the watch's notifications are what wake it. See `BackgroundWake`.
+            stayAwake: { [timedResume = settings.timedResumeArmed] in
+                AppForegroundProbe.shared.isForeground || timedResume.value
+            },
             onStoreEvent: { wake.signal() },
             onCoverageTrigger: { await coverageTriggers.fire($0) },
             log: AppRuntimeLog.runtimeLog,

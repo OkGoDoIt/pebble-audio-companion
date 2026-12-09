@@ -77,6 +77,25 @@ final class LossObservingSink: SegmentSink, @unchecked Sendable {
     }
 }
 
+/// What keeps a backgrounded app able to receive from the watch.
+public enum BackgroundWake: Sendable, Equatable {
+    /// Bluetooth alone. Every notification from the watch wakes the app and buys it runtime, so
+    /// while audio arrives the app is awake, and while the watch has nothing to send the app —
+    /// and the phone — may sleep. The default since 2026-12-10.
+    ///
+    /// What that day's measurements showed: with the silent audio session held the phone never
+    /// slept at all (a battery sample every 20 s for three days, about half a watt with the
+    /// screen off), the audio codec alone cost 250–750 mWh a day, and `audiomxd` was the
+    /// largest CPU consumer on the phone — none of it visible to the app's own CPU meter. And
+    /// on 2026-12-06 another app held the audio session for 74 minutes while the watch
+    /// streamed: every minute arrived, nothing was lost.
+    case bluetooth
+    /// Also hold the silent audio session for as long as the watch streams, and ping the watch
+    /// on the timer in every state. What the app did before; kept so that going back is one
+    /// argument at the composition root if a field report ever calls for it.
+    case audioSession
+}
+
 /// Owns the receiver session and the user's capture intent.
 public actor ReceiverService {
     private let link: any AudioGattLink
@@ -90,10 +109,12 @@ public actor ReceiverService {
     private let intentBox: IntentBox
     private let enableRequestArmed: ArmedFlag
     private let onCoverageTrigger: @Sendable (CoverageSnapshotTrigger) async -> Void
-    /// Keeps the process out of iOS's suspended state while capture is on — see
-    /// `BackgroundResidency`. Optional so the host tests and command-line tools build without an
-    /// audio stack.
+    /// The silent audio session that keeps the process out of iOS's suspended state — see
+    /// `BackgroundResidency`. Held through startup always, and for the stream only under
+    /// `BackgroundWake.audioSession`. Optional so the host tests and command-line tools build
+    /// without an audio stack.
     private let residency: BackgroundResidency?
+    private let backgroundWake: BackgroundWake
 
     private var sessionTask: Task<Void, Never>?
     /// `start()` was asked for a session; it begins the moment the store is recovered.
@@ -132,6 +153,8 @@ public actor ReceiverService {
         pauseJournal: PauseJournal? = nil,
         lossEvaluator: LossEventEvaluator? = nil,
         residency: BackgroundResidency? = nil,
+        backgroundWake: BackgroundWake = .bluetooth,
+        stayAwake: @escaping @Sendable () -> Bool = { false },
         onStoreEvent: @escaping @Sendable () -> Void = {},
         onCoverageTrigger: @escaping @Sendable (CoverageSnapshotTrigger) async -> Void = { _ in },
         log: RuntimeLog = .silent,
@@ -154,6 +177,7 @@ public actor ReceiverService {
         self.enableRequestArmed = armed
         self.onCoverageTrigger = onCoverageTrigger
         self.residency = residency
+        self.backgroundWake = backgroundWake
 
         // Sink chain, innermost first.
         let durable: any SegmentSink
@@ -202,6 +226,7 @@ public actor ReceiverService {
             config: config,
             clock: clock,
             captureIntent: { intent.value },
+            stayAwake: { backgroundWake == .audioSession || stayAwake() },
             consumeEnableRequestPermission: { armed.consume() },
             phoneMediaProbe: { PhoneMediaProbe.read() },
             log: sessionLog
@@ -381,7 +406,9 @@ public actor ReceiverService {
         link.connect()
     }
 
-    /// Residency follows THE WATCH'S STREAM, not the user's intent.
+    /// Under `BackgroundWake.audioSession`, residency follows THE WATCH'S STREAM, not the user's
+    /// intent. (Under `.bluetooth`, the default, the stream holds no residency at all — see
+    /// `BackgroundWake` — and what follows is the history of the rule that mode keeps.)
     ///
     /// The first version keyed this off `intent == .active`, and a night of real logs showed what
     /// that costs: 152 consecutive minutes holding an audio session, keeping the process awake and
@@ -398,13 +425,19 @@ public actor ReceiverService {
     /// `bluetooth-central` app. We take residency inside that wake, before the watch's watchdog
     /// window has meaningfully elapsed.
     private func syncResidency() {
-        let wanted = intentBox.value == .active && session.state.value.isStreaming
-        if wanted {
+        if streamWantsResidency {
             residencyGeneration &+= 1
             residency?.setWanted(true)
         } else {
             scheduleResidencyRelease()
         }
+    }
+
+    /// Only under `BackgroundWake.audioSession`; with Bluetooth alone the stream never asks for
+    /// the audio session, and the startup hold is let go by the release below.
+    private var streamWantsResidency: Bool {
+        backgroundWake == .audioSession && intentBox.value == .active
+            && session.state.value.isStreaming
     }
 
     /// Lets go a little after the stream stops, not the instant it does.
@@ -428,7 +461,7 @@ public actor ReceiverService {
 
     private func releaseResidencyIfStillIdle(_ generation: UInt64) {
         guard generation == residencyGeneration else { return }
-        guard !(intentBox.value == .active && session.state.value.isStreaming) else { return }
+        guard !streamWantsResidency else { return }
         residency?.setWanted(false)
     }
 
