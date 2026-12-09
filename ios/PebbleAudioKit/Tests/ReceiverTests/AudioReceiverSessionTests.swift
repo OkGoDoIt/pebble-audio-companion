@@ -126,6 +126,7 @@ import WireProtocol
     private func startSession(
         infoBytes: [UInt8]? = nil,
         captureIntent: @escaping @Sendable () -> CaptureIntent = { .active },
+        stayAwake: @escaping @Sendable () -> Bool = { true },
         consumeEnableRequestPermission: (@Sendable () -> Bool)? = nil,
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil
     ) async -> Fixture {
@@ -150,6 +151,7 @@ import WireProtocol
             ),
             clock: clock,
             captureIntent: captureIntent,
+            stayAwake: stayAwake,
             consumeEnableRequestPermission: consumeEnableRequestPermission,
             phoneMediaProbe: phoneMediaProbe
         )
@@ -1302,6 +1304,104 @@ import WireProtocol
         await fx.clock.advance(by: 5_000 * 3)
         await fx.settle()
         #expect(fx.link.resyncCount >= 1, "a stale link must be force-reconnected")
+    }
+
+    // --- the keepalive rests so the phone can sleep ---------------------------------------------
+    //
+    // Every ping is answered by an ACK, and that notification keeps a backgrounded iOS app — and
+    // the phone's processor — awake for another ten seconds. A ping every five seconds therefore
+    // meant the phone never slept: not beside a paused watch, not with recording switched off.
+    // `stayAwake: false` is the app in the background with no timer of its own to keep.
+
+    private func healthPings(_ fx: Fixture) -> [ReceiverHealth] {
+        fx.writes().compactMap { $0 as? ReceiverHealth }
+    }
+
+    @Test func aBackgroundedAppBesideAQuietWatchStopsPinging() async {
+        let fx = await startSession(
+            infoBytes: FakeAudioGattLink.defaultInfo(
+                serviceStateRaw: ServiceState.streaming.rawValue
+            ).encode(),
+            stayAwake: { false })
+        await authorize(fx)
+        fx.link.pushData(streamStart())
+        await fx.settle()
+
+        // Half a minute with nothing to receive: at the old cadence, six pings.
+        for _ in 0..<30 {
+            await fx.clock.advance(by: 1_000)
+            await fx.settle()
+        }
+        #expect(healthPings(fx).isEmpty, "a quiet watch must not be pinged on the timer")
+        #expect(fx.link.resyncCount == 0)
+
+        // Left alone for a full idle interval, it still checks the link — once.
+        for _ in 0..<36 {
+            await fx.clock.advance(by: 1_000)
+            await fx.settle()
+        }
+        let pings = healthPings(fx)
+        #expect(pings.count == 1, "one ping per idle interval, so a stale link is still noticed")
+        fx.link.pushControl(Ack(requestToken: pings.first?.requestToken ?? -1, statusRaw: 0))
+        await fx.settle()
+        #expect(fx.link.resyncCount == 0)
+    }
+
+    @Test func aBackgroundedAppWithRecordingOffIsNotKeptAwake() async {
+        // Seventeen hours of `intent=off` with a heartbeat every minute, on 2026-12-09.
+        let fx = await startSession(
+            infoBytes: FakeAudioGattLink.defaultInfo(
+                serviceStateRaw: ServiceState.pausedPolicy.rawValue
+            ).encode(),
+            captureIntent: { .off }, stayAwake: { false })
+        await authorize(fx)
+        let before = fx.link.infoReads
+
+        for _ in 0..<45 {
+            await fx.clock.advance(by: 1_000)
+            await fx.settle()
+        }
+        #expect(healthPings(fx).isEmpty)
+        #expect(
+            fx.link.infoReads - before <= 1,
+            "a watch that just said it is not capturing must not be re-asked every cycle")
+    }
+
+    /// The wedged-checkpoint safety net must work in the background too: it is while audio is
+    /// arriving that a control channel gone silent loses audio.
+    @Test func whileAudioArrivesABackgroundedAppStillNoticesADeadControlChannel() async {
+        let fx = await startSession(stayAwake: { false })
+        await authorize(fx)
+        fx.link.pushData(streamStart())
+        await fx.settle()
+
+        fx.link.failControlWrites = true
+        for batch in 0..<14 {
+            await fx.clock.advance(by: 1_000)
+            fx.link.pushData(data(UInt32(batch), 1))
+            await fx.settle()
+        }
+        #expect(fx.link.resyncCount >= 1)
+    }
+
+    /// The timed ping used to be what revived a watch that had presumed us gone. With the ping
+    /// resting, the report that says so has to be what answers it.
+    @Test func aWatchThatGaveUpOnUsIsRevivedByItsOwnReport() async {
+        let fx = await startSession(
+            infoBytes: FakeAudioGattLink.defaultInfo(
+                serviceStateRaw: ServiceState.authorizedIdle.rawValue
+            ).encode(),
+            stayAwake: { false })
+        await authorize(fx)
+        fx.link.pushData(streamStart())
+        await fx.settle()
+        await fx.clock.advance(by: 10_000)
+        await fx.settle()
+        let before = healthPings(fx).count
+
+        await fx.session.verifyWatchState()
+        await fx.settle()
+        #expect(healthPings(fx).count == before + 1, "any control message revives the watch")
     }
 
     // --- the four-hour blackout: a wedged control channel ---------------------------------------

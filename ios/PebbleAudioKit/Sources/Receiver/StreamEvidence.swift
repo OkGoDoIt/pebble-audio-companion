@@ -74,8 +74,14 @@ public struct StreamEvidence: Sendable, Equatable {
     public static let audioMaxAgeMs: Int64 = 60_000
 
     /// How long the watch's own report of its state stands before it must be re-confirmed.
-    /// Three verify cycles: one missed read never flips the card.
-    public static let reportMaxAgeMs: Int64 = 60_000
+    ///
+    /// Two and a half minutes, because of how a backgrounded app now hears from a quiet watch:
+    /// it sleeps, and the watch's own probe wakes it once a minute. A report is therefore
+    /// routinely a minute old at the moment something reads the verdict (the widget snapshot,
+    /// the archive's device status), and one late probe must not flip "Recording" to "not
+    /// hearing anything". On screen the verify read still refreshes it every cycle, and a watch
+    /// that stops answering is caught by the failed reads long before this lapses.
+    public static let reportMaxAgeMs: Int64 = 150_000
 
     /// Weighs the evidence at `nowMs`. Pure — the caller supplies the clock.
     public func verdict(

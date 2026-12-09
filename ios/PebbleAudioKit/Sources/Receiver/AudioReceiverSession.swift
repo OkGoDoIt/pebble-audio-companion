@@ -92,6 +92,18 @@ public struct ReceiverConfig: Sendable {
     /// How often to re-ask the watch what it is doing while a stream we believe is open has sent
     /// no audio. See `AudioReceiverSession.runStreamVerify`.
     public let streamVerifyIntervalMs: Int64
+    /// How long after the last audio frame the timed keepalive keeps running by itself.
+    ///
+    /// Every ping is answered by an ACK notification, and a notification is what keeps a
+    /// backgrounded iOS app (and so the phone's processor) awake. While audio is arriving the
+    /// app is awake anyway and the ping is free; once the watch has gone quiet it is the only
+    /// thing keeping the phone from sleeping. See `AudioReceiverSession.runKeepalive`.
+    public let keepaliveAudioWindowMs: Int64
+    /// The slowest the timed checks run when nothing else asks for them: one ping, or one state
+    /// read, once this long has passed with no word in that direction. Longer than any wake iOS
+    /// grants a backgrounded app, so it can never keep the app awake by itself — it runs once
+    /// per wake, which is what catches a stale link or a watch that gave up on us.
+    public let idleKeepaliveIntervalMs: Int64
 
     public init(
         receiverId: [UInt8],
@@ -101,7 +113,9 @@ public struct ReceiverConfig: Sendable {
         checkpointMinIntervalMs: Int64 = 3_000,
         keepaliveIntervalMs: Int64 = 5_000,
         keepaliveMaxFailures: Int = 2,
-        streamVerifyIntervalMs: Int64 = 20_000
+        streamVerifyIntervalMs: Int64 = 20_000,
+        keepaliveAudioWindowMs: Int64 = 15_000,
+        idleKeepaliveIntervalMs: Int64 = 60_000
     ) {
         precondition(
             receiverId.count == ProtocolConstants.receiverIdBytes,
@@ -115,6 +129,8 @@ public struct ReceiverConfig: Sendable {
         self.keepaliveIntervalMs = keepaliveIntervalMs
         self.keepaliveMaxFailures = keepaliveMaxFailures
         self.streamVerifyIntervalMs = streamVerifyIntervalMs
+        self.keepaliveAudioWindowMs = keepaliveAudioWindowMs
+        self.idleKeepaliveIntervalMs = idleKeepaliveIntervalMs
     }
 }
 
@@ -140,6 +156,12 @@ public actor AudioReceiverSession {
     /// (re)authorization, so restart is reliable regardless of what state the watch happened to
     /// be in (defaults to "wants audio" for bare tests).
     private let captureIntent: @Sendable () -> CaptureIntent
+
+    /// True while the app should keep itself awake on the timed keepalive alone: it is on
+    /// screen, or something is counting on its timers (a timed pause that has to end). False
+    /// lets a backgrounded app sleep whenever the watch has nothing to send — see
+    /// `runKeepalive`. Defaults to true, the behaviour bare tests were written against.
+    private let stayAwake: @Sendable () -> Bool
 
     /// One-shot permission for asking the watch to enable Background Audio. Lifecycle reconnects
     /// may still want recording, but they must not surprise the user with a watch prompt.
@@ -173,6 +195,7 @@ public actor AudioReceiverSession {
         config: ReceiverConfig,
         clock: ReceiverClock,
         captureIntent: @escaping @Sendable () -> CaptureIntent = { .active },
+        stayAwake: @escaping @Sendable () -> Bool = { true },
         consumeEnableRequestPermission: (@Sendable () -> Bool)? = nil,
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil,
         log: ReceiverLog = .silent
@@ -185,6 +208,7 @@ public actor AudioReceiverSession {
         self.clock = clock
         self.log = log
         self.captureIntent = captureIntent
+        self.stayAwake = stayAwake
         self.consumeEnableRequestPermission =
             consumeEnableRequestPermission ?? { captureIntent() != .off }
         self.phoneMediaProbe = phoneMediaProbe
@@ -566,6 +590,16 @@ public actor AudioReceiverSession {
             log("watch is holding a policy pause we no longer have a reason for; resuming")
             auxTasks.append(Task { _ = await self.requestResume() })
         }
+
+        // (3) The watch presumed us gone and stopped streaming to us. Any control message
+        // revives it, and the timed keepalive used to be that message; now that the keepalive
+        // rests while the watch is quiet, the report that tells us is what answers it.
+        if authorized,
+           serviceStateRaw == Int(ServiceState.authorizedIdle.rawValue),
+           captureIntent() == .active,
+           clock.nowMs - lastOutboundControlMs >= config.keepaliveIntervalMs {
+            auxTasks.append(Task { _ = await self.sendReceiverHealth() })
+        }
     }
 
     /// Asks the watch what it thinks it is doing, right now.
@@ -636,7 +670,7 @@ public actor AudioReceiverSession {
                 continue
             }
             let lastReport = streamEvidence.value.lastWatchReportAtMs ?? 0
-            guard clock.nowMs - lastReport >= config.streamVerifyIntervalMs else { continue }
+            guard clock.nowMs - lastReport >= watchReportMaxAgeMs() else { continue }
             if await verifyWatchState() {
                 unanswered = 0
                 continue
@@ -675,7 +709,17 @@ public actor AudioReceiverSession {
             && clock.nowMs - lastOrphanDataAtMs <= Self.orphanDataMaxAgeMs
         // Ask rather than trust. The last report may be minutes old, and the answer is the whole
         // discriminator between a watch that is idle and a watch that is recording into a void.
-        _ = await verifyWatchState()
+        // The one case that is not asked again: a backgrounded app whose watch said, within the
+        // idle bound, that it is NOT capturing. That report is the answer already, the read's
+        // reply is a Bluetooth event of its own, and re-asking on every cycle with nothing to
+        // receive is part of what kept a backgrounded app from ever sleeping.
+        let lastReport = streamEvidence.value.lastWatchReportAtMs ?? 0
+        let recentCalmReport = !stayAwake()
+            && clock.nowMs - lastReport < config.idleKeepaliveIntervalMs
+            && !streamEvidence.value.watchReportedStreaming
+        if heardOrphanAudio || !recentCalmReport {
+            _ = await verifyWatchState()
+        }
         let watchIsCapturing = streamEvidence.value.watchReportedStreaming
         guard heardOrphanAudio || watchIsCapturing else {
             strikes = 0
@@ -727,9 +771,10 @@ public actor AudioReceiverSession {
     ///
     /// Relying on `runKeepalive` for that answer is a race we do not need to run. Its `Task.sleep`
     /// is frozen while the app is suspended, so the reply depends on how promptly the cooperative
-    /// pool reschedules a long-overdue sleep after a wake — and the app is now deliberately
-    /// suspendable during silence, because residency follows the stream rather than the intent.
-    /// Answering straight off the notification that woke us removes the timing question entirely.
+    /// pool reschedules a long-overdue sleep after a wake — and the app is deliberately asleep
+    /// during silence: the timed keepalive rests then, and this answer is the only word the watch
+    /// gets from us. Answering straight off the notification that woke us removes the timing
+    /// question entirely.
     ///
     /// Rate-limited by the same outbound-traffic test the keepalive uses, so a healthy streaming
     /// connection (which checkpoints constantly) sends nothing extra.
@@ -755,6 +800,22 @@ public actor AudioReceiverSession {
     /// 15 s later, and the safety net that exists for exactly this never fired. Healthy streaming
     /// checkpoints every ≤2 s of audio, which keeps `lastOutboundControlMs` fresh, so this stays
     /// just as quiet as before in the normal case.
+    ///
+    /// WHEN THE PING RESTS. Each ping is answered by an ACK, and that notification gives a
+    /// backgrounded iOS app another ten seconds of life — so a ping every five seconds kept the
+    /// app, and with it the phone's processor, awake around the clock: all night beside a paused
+    /// watch, and all day with recording switched off (2026-12-10: a heartbeat every minute
+    /// for seventeen hours of `intent=off`, and a phone that never once slept in three days).
+    /// So the five-second cadence now runs only while it costs nothing or is needed:
+    ///  - audio arrived within `keepaliveAudioWindowMs` — the app is awake anyway, and this is
+    ///    the wedged-checkpoint safety net above, which only matters while audio flows; or
+    ///  - `stayAwake` — the app is on screen, or a timer of its own has to fire.
+    /// Otherwise one ping goes out once `idleKeepaliveIntervalMs` has passed without a word from
+    /// us. That is longer than any wake iOS grants, so it cannot sustain itself: it fires once
+    /// per wake, which is enough to notice a stale link and to revive a watch that gave up on us.
+    /// Nothing is lost by resting: the watch skips its own liveness check while it has no audio
+    /// to send, probes us itself every minute of silence (`answerWatchProbeIfDue`), and every
+    /// way it starts sending again is a notification that wakes the app.
     private func runKeepalive() async {
         var failures = 0
         while true {
@@ -768,10 +829,12 @@ public actor AudioReceiverSession {
                 failures = 0
                 continue
             }
-            if clock.nowMs - lastOutboundControlMs < config.keepaliveIntervalMs {
+            let quietMs = clock.nowMs - lastOutboundControlMs
+            if quietMs < config.keepaliveIntervalMs {
                 failures = 0 // we are still talking to the watch; no ping needed
                 continue
             }
+            guard timedPingIsDue(quietMs: quietMs) else { continue }
             if await sendReceiverHealth() {
                 failures = 0
             } else {
@@ -783,6 +846,24 @@ public actor AudioReceiverSession {
                 }
             }
         }
+    }
+
+    /// Whether the keepalive tick should ping now — see "WHEN THE PING RESTS" on `runKeepalive`.
+    private func timedPingIsDue(quietMs: Int64) -> Bool {
+        if stayAwake() { return true }
+        let lastAudioAtMs = max(streamEvidence.value.lastAudioAtMs ?? 0, lastOrphanDataAtMs)
+        if lastAudioAtMs > 0, clock.nowMs - lastAudioAtMs < config.keepaliveAudioWindowMs {
+            return true
+        }
+        return quietMs >= config.idleKeepaliveIntervalMs
+    }
+
+    /// How old the watch's last report of its state may be before an open, silent stream is
+    /// checked by reading it again. The verify cadence while the app is meant to be awake; the
+    /// idle bound otherwise, so a backgrounded app beside a quiet watch — whose own probe
+    /// reports once a minute — reads only when that probe is late.
+    private func watchReportMaxAgeMs() -> Int64 {
+        stayAwake() ? config.streamVerifyIntervalMs : config.idleKeepaliveIntervalMs
     }
 
     /// Per-connection checkpoint tick: flushes a due CHECKPOINT on a CLOCK, not only when data
