@@ -37,18 +37,28 @@ final class SpotlightService {
     /// Library shows. A lighter donation of its own here replaced that document with a thinner
     /// one on every foreground (first title + summary only; later without the people).
     private let donateConversations: @Sendable ([String]) async -> Void
+    /// Asked before every batch: may the pass go on? A pass started in the foreground used to
+    /// keep donating after the app went to the background on battery — 11 minutes of batches at
+    /// 17–51 CPU-seconds a minute on 2026-12-08. The app answers with `BackgroundWorkPolicy`;
+    /// the watermark follows each batch, so the next foreground resumes where this one stopped.
+    private let shouldContinue: @Sendable () -> Bool
     /// One pass at a time; a re-entrant foreground (app switcher scrubbing) is a no-op.
     private var isDonating = false
+
+    /// Conversations per hand-over, the pipeline donation's own batch.
+    static let batchSize = 25
 
     init(
         database: AppDatabase,
         donator: SpotlightDonator,
         defaults: UserDefaults = .standard,
+        shouldContinue: @escaping @Sendable () -> Bool = { true },
         donateConversations: @escaping @Sendable ([String]) async -> Void
     ) {
         self.database = database
         self.donator = donator
         self.donateConversations = donateConversations
+        self.shouldContinue = shouldContinue
         self.defaults = defaults
     }
 
@@ -61,12 +71,10 @@ final class SpotlightService {
 
         let watermark = (defaults.object(forKey: Self.watermarkKey) as? NSNumber)?.int64Value ?? 0
         do {
-            let donatedThrough = try await donateChanged(since: watermark)
-            if donatedThrough > watermark {
-                defaults.set(NSNumber(value: donatedThrough), forKey: Self.watermarkKey)
-            }
+            try await donateChanged(since: watermark)
         } catch {
-            // Search staleness is recoverable on the next activation; log-and-continue.
+            // Search staleness is recoverable on the next activation; log-and-continue. What the
+            // batches before the failure donated is already behind the watermark.
             #if DEBUG
                 print("[spotlight] donation pass failed: \(error)")
             #endif
@@ -74,13 +82,13 @@ final class SpotlightService {
     }
 
     /// Donates every conversation that changed after `watermark`, plus that conversation's
-    /// notes. Returns the newest timestamp seen, which becomes the next watermark.
-    @discardableResult
-    private func donateChanged(since watermark: Int64) async throws -> Int64 {
+    /// notes, oldest first and a batch at a time. The watermark moves after each batch, so a
+    /// pass that stops early (`shouldContinue`) or fails keeps what it did.
+    private func donateChanged(since watermark: Int64) async throws {
         let sections = try await ConversationQueries(db: database).library()
         let notes = NotesStore(db: database)
         var newest = watermark
-        var changed: [String] = []
+        var changed: [(id: String, changedAtMs: Int64)] = []
 
         for section in sections {
             for row in section.rows {
@@ -90,8 +98,21 @@ final class SpotlightService {
                 let changedAtMs = max(row.endMs, row.startMs)
                 newest = max(newest, changedAtMs)
                 guard changedAtMs > watermark else { continue }
-                changed.append(row.id)
+                changed.append((row.id, changedAtMs))
+            }
+        }
+        changed.sort { $0.changedAtMs < $1.changedAtMs }
 
+        var done = 0
+        while done < changed.count {
+            guard shouldContinue() else {
+                AppRuntimeLog.shared.record(
+                    "spotlight  foreground pass stopped in the background · "
+                        + "\(done) of \(changed.count) donated, the rest next time")
+                return
+            }
+            let batch = changed[done..<min(done + Self.batchSize, changed.count)]
+            for row in batch {
                 for note in try await notes.list(conversationId: row.id) {
                     let noteChangedAt = note.editedAtMs ?? note.createdAtMs
                     newest = max(newest, noteChangedAt)
@@ -103,10 +124,19 @@ final class SpotlightService {
                     )
                 }
             }
+            // What the pipeline already indexed as it is costs nothing.
+            await donateConversations(batch.map(\.id))
+            done += batch.count
+            // Everything older than the next conversation is done (one that ended in the same
+            // millisecond is simply donated again); after the last batch, everything is.
+            advanceWatermark(to: done < changed.count ? changed[done].changedAtMs - 1 : newest)
         }
-        // One batched pass; what the pipeline already indexed as it is costs nothing.
-        await donateConversations(changed)
-        return newest
+    }
+
+    private func advanceWatermark(to value: Int64) {
+        let current = (defaults.object(forKey: Self.watermarkKey) as? NSNumber)?.int64Value ?? 0
+        guard value > current else { return }
+        defaults.set(NSNumber(value: value), forKey: Self.watermarkKey)
     }
 
     /// Forces the next pass to rebuild everything (used after a "clear index" / restore).

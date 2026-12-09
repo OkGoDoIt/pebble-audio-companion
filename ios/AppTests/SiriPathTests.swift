@@ -427,29 +427,7 @@ struct SiriPathTests {
     /// whatever "Siri & Spotlight can see" said. It now hands its conversations to the
     /// pipeline's donation and writes nothing to the system index of its own.
     @Test func theForegroundPassGoesThroughThePipelinesDonation() async throws {
-        let database = try AppDatabase.inMemory()
-        let start: Int64 = 1_790_000_000_000
-        try await database.writer.write { db in
-            for (index, id) in ["c1", "c2"].enumerated() {
-                let begins = start + Int64(index) * 3_600_000
-                try db.execute(
-                    sql: """
-                        INSERT INTO conversations (id, startMs, endMs, timezone, state)
-                        VALUES (?, ?, ?, 'UTC', 'closed')
-                        """,
-                    arguments: [id, begins, begins + 1_800_000])
-                try db.execute(
-                    sql: "INSERT INTO annotations (conversationId, title) VALUES (?, ?)",
-                    arguments: [id, "Title \(id)"])
-                try db.execute(
-                    sql: """
-                        INSERT INTO conversation_segments
-                            (conversationId, segmentId, ordinal, transcriptionState)
-                        VALUES (?, ?, 0, 'Complete')
-                        """,
-                    arguments: [id, "seg-\(id)"])
-            }
-        }
+        let database = try Self.closedConversations(["c1", "c2"])
         final class Routed: @unchecked Sendable { var batches: [[String]] = [] }
         let routed = Routed()
         let system = FakeSystemIndex()
@@ -469,7 +447,70 @@ struct SiriPathTests {
 
         // Nothing ended since: the next pass hands over nothing.
         await service.donateOnForeground()
-        #expect(routed.batches.last == [])
+        #expect(routed.batches.count == 1)
+    }
+
+    /// A pass started in the foreground kept donating for 11 minutes after the app went to the
+    /// background on battery (2026-12-08), and its progress was saved only at the end. It now
+    /// stops at the next batch once it may not go on, and the next pass picks up from there.
+    @Test func theForegroundPassStopsInTheBackgroundAndResumes() async throws {
+        let ids = (0..<30).map { String(format: "c%02d", $0) }
+        let database = try Self.closedConversations(ids)
+        final class Run: @unchecked Sendable {
+            var batches: [[String]] = []
+            var mayContinue = true
+        }
+        let run = Run()
+        let suite = "siri-path-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = SpotlightService(
+            database: database,
+            donator: SpotlightDonator(index: FakeAppIndex(), spotlight: FakeSystemIndex()),
+            defaults: defaults,
+            shouldContinue: { run.mayContinue },
+            donateConversations: { batch in
+                run.batches.append(batch)
+                // The app goes to the background, unplugged, during the first batch.
+                run.mayContinue = false
+            })
+
+        await service.donateOnForeground()
+        #expect(run.batches == [Array(ids.prefix(SpotlightService.batchSize))])
+
+        // Back in the foreground: only what the first pass did not reach.
+        run.mayContinue = true
+        await service.donateOnForeground()
+        #expect(run.batches.count == 2)
+        #expect(run.batches.last == Array(ids.dropFirst(SpotlightService.batchSize)))
+    }
+
+    /// Closed conversations an hour apart, oldest first, each titled and with one member.
+    private static func closedConversations(_ ids: [String]) throws -> AppDatabase {
+        let database = try AppDatabase.inMemory()
+        let start: Int64 = 1_790_000_000_000
+        try database.writer.write { db in
+            for (index, id) in ids.enumerated() {
+                let begins = start + Int64(index) * 3_600_000
+                try db.execute(
+                    sql: """
+                        INSERT INTO conversations (id, startMs, endMs, timezone, state)
+                        VALUES (?, ?, ?, 'UTC', 'closed')
+                        """,
+                    arguments: [id, begins, begins + 1_800_000])
+                try db.execute(
+                    sql: "INSERT INTO annotations (conversationId, title) VALUES (?, ?)",
+                    arguments: [id, "Title \(id)"])
+                try db.execute(
+                    sql: """
+                        INSERT INTO conversation_segments
+                            (conversationId, segmentId, ordinal, transcriptionState)
+                        VALUES (?, ?, 0, 'Complete')
+                        """,
+                    arguments: [id, "seg-\(id)"])
+            }
+        }
+        return database
     }
 
     // MARK: - Ask My Archive

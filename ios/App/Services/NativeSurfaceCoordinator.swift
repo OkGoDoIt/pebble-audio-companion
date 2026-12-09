@@ -78,11 +78,13 @@ final class NativeSurfaceCoordinator {
     func attachDatabase(
         _ database: AppDatabase,
         donator: SpotlightDonator,
+        shouldContinue: @escaping @Sendable () -> Bool,
         donateConversations: @escaping @Sendable ([String]) async -> Void
     ) {
         guard spotlight == nil else { return }
         spotlight = SpotlightService(
-            database: database, donator: donator, donateConversations: donateConversations)
+            database: database, donator: donator, shouldContinue: shouldContinue,
+            donateConversations: donateConversations)
     }
 
     /// Forgets the incremental donation watermark, so the next pass rebuilds from scratch

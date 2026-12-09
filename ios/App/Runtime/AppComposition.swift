@@ -1419,7 +1419,18 @@ final class AppComposition {
         // indexes the conversation's pieces with loops collapsed — the pass replaces the
         // document, so a thinner donation here would erase what the pipeline wrote.
         let enrichment = runtime.enrichment
-        nativeSurfaces.attachDatabase(database, donator: donator) { conversationIds in
+        // The pass starts in the foreground but may outlive it; in the background it goes on
+        // only while `BackgroundWorkPolicy` would let catch-up run (on the charger, by default).
+        let foregroundState = self.foregroundState
+        let settingsBox = settings.runtimeSettings
+        nativeSurfaces.attachDatabase(
+            database, donator: donator,
+            shouldContinue: {
+                foregroundState.value || BackgroundWorkPolicy.decide(
+                    settingsBox.backgroundCatchUp, foregroundState.devicePower
+                ).isRun
+            }
+        ) { conversationIds in
             await enrichment.donate(conversationIds: conversationIds)
         }
         // Held so Diagnostics → Rebuild Search Index can clear the donation watermark it owns.
