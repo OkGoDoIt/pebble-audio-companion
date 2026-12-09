@@ -81,6 +81,9 @@ final class AppComposition {
     /// Held so foreground entry can drop it: in the foreground nothing can suspend us, and a
     /// leaked background task is a 0x8badf00d kill.
     let backgroundActivity: BackgroundActivityAssertion
+    /// Short work that must not be cut off by a suspension (a question to Muse, a recording
+    /// being sent) extends this; while it is held the receiver keeps the app awake.
+    let workInFlight = AwakeLease()
     /// Held so the lifecycle observers can tell it whether anyone is watching — that decides
     /// whether a connect attempt gets the give-up watchdog.
     let gattLink: CoreBluetoothAudioGattLink
@@ -582,6 +585,11 @@ final class AppComposition {
         let backgroundUploader = URLSessionBackgroundUploader.shared
         self.backgroundUploader = backgroundUploader
         backgroundUploader.setLog { AppRuntimeLog.runtimeLog.write($0) }
+        // A recording going out now is a few seconds of radio. Suspended part-way, it is handed
+        // to iOS instead, which on battery has meant hours.
+        backgroundUploader.setImmediateStarted { [workInFlight] in
+            workInFlight.extend(byMs: 30_000)
+        }
         let uploadCoordinator = BackgroundUploadWiring.makeCoordinator(
             uploader: backgroundUploader,
             cloudProvider: batchCloud,
@@ -1052,10 +1060,11 @@ final class AppComposition {
             pauseJournal: pauseJournal,
             lossEvaluator: lossEvaluator,
             residency: residency,
-            // Awake on its own account only while on screen, or while a timed pause has to end;
-            // otherwise the watch's notifications are what wake it. See `BackgroundWake`.
-            stayAwake: { [timedResume = settings.timedResumeArmed] in
-                AppForegroundProbe.shared.isForeground || timedResume.value
+            // Awake on its own account only while on screen, while a timed pause has to end, or
+            // while short work is in flight; otherwise the watch's notifications are what wake
+            // it. See `BackgroundWake`.
+            stayAwake: { [timedResume = settings.timedResumeArmed, workInFlight] in
+                AppForegroundProbe.shared.isForeground || timedResume.value || workInFlight.isHeld
             },
             onStoreEvent: { wake.signal() },
             onCoverageTrigger: { await coverageTriggers.fire($0) },

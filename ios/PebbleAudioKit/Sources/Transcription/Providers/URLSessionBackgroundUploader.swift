@@ -53,6 +53,7 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
     private let immediateRefusal: @Sendable () -> ImmediateRefusal?
     private var wifiAvailable: @Sendable () -> Bool = { true }
     private var log: @Sendable (String) -> Void = { _ in }
+    private var immediateStarted: @Sendable () -> Void = {}
     private lazy var immediateSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = false  // no network: fall back now, do not hold the turn
@@ -99,6 +100,11 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
             networkPolicy = policy
             self.wifiAvailable = wifiAvailable
         }
+    }
+
+    /// Called as each in-process upload starts, so the app can stay awake to finish it.
+    public func setImmediateStarted(_ note: @escaping @Sendable () -> Void) {
+        lock.withLock { immediateStarted = note }
     }
 
     /// Where the uploader writes its one line per hand-off (and per fallback).
@@ -170,6 +176,7 @@ public final class URLSessionBackgroundUploader: NSObject, BackgroundUploader, @
             // property from two threads at once.
             _ = session
             lock.withLock { immediateRequests[request.jobId] = request }
+            lock.withLock { immediateStarted }()
             start(urlRequest, request, on: immediateSession)
         }
     }

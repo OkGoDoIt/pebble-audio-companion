@@ -51,6 +51,9 @@ enum MuseComposition {
         installPrivacyHooks()
         // A question can wake a suspended app; this keeps it running until the answer is out.
         let awake = BackgroundActivityAssertion(log: AppRuntimeLog.runtimeLog)
+        // The assertion alone is some thirty seconds; an answer that takes longer needs the
+        // receiver to keep the app awake too.
+        let lease = composition.workInFlight
         let pushToTalk = MusePushToTalk(
             link: composition.receiver,
             connector: service,
@@ -58,7 +61,10 @@ enum MuseComposition {
             data: AppMuseData(composition: composition),
             eventKit: eventKit,
             handoff: MuseHandoffNotifier(),
-            keepAwake: { awake.renew() },
+            keepAwake: {
+                awake.renew()
+                lease.extend()
+            },
             log: { AppRuntimeLog.shared.record("muse  \($0)") }
         )
         self.pushToTalk = pushToTalk
