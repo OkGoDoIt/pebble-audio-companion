@@ -466,6 +466,78 @@ public actor EnrichmentService {
         await send(batch, to: donator)
     }
 
+    /// What a system reindex request came to, for the flight recorder.
+    public struct ReindexOutcome: Equatable, Sendable {
+        public var donated: Int
+        public var removed: Int
+
+        public init(donated: Int, removed: Int) {
+            self.donated = donated
+            self.removed = removed
+        }
+    }
+
+    /// The SYSTEM asked for these conversations again (`IndexedEntityQuery.reindexEntities`).
+    ///
+    /// Two differences from `donate(conversationIds:)`, each of which kept the system asking for
+    /// the same ids every five minutes, on battery, for weeks:
+    ///
+    /// - The change gate is told to forget them first. The request means the system's copy is
+    ///   gone or stale, so "unchanged since we last indexed it" is not a reason to skip; skipping
+    ///   left the request unanswered, and the system asked again.
+    /// - An id that no longer names a conversation (merged, cut, deleted) or has nothing to find
+    ///   it by is answered with an explicit removal, so the system stops asking for it.
+    ///
+    /// And it never regroups. The system can ask at any time, backgrounded on battery included,
+    /// where a full regroup (every transcript, written back to the database) waits for the
+    /// charger. It reads the grouping in memory, or the one last written down.
+    @discardableResult
+    public func reindexRequested(conversationIds: [String]) async -> ReindexOutcome {
+        var outcome = ReindexOutcome(donated: 0, removed: 0)
+        guard let donator, !conversationIds.isEmpty else { return outcome }
+        var seen = Set<String>()
+        let ids = conversationIds.filter { seen.insert($0).inserted }
+        let unique: (String) -> String = {
+            SpotlightDonation.uniqueIdentifier(kind: .conversation, entityId: $0)
+        }
+        await donator.systemIndex.forget(uniqueIdentifiers: ids.map(unique))
+        let conversations = Dictionary(
+            (await storedGrouping()).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var batch: [SpotlightDonator.ConversationDonation] = []
+        var gone: [String] = []
+        for id in ids {
+            guard let conversation = conversations[id] else {
+                gone.append(id)
+                continue
+            }
+            do {
+                if let input = try await donation(for: conversation) {
+                    batch.append(input)
+                } else {
+                    gone.append(id)
+                }
+            } catch {
+                log.failure("conversation donation", error)
+            }
+            if batch.count >= Self.donationBatchSize {
+                outcome.donated += batch.count
+                await send(batch, to: donator)
+                batch = []
+            }
+        }
+        outcome.donated += batch.count
+        await send(batch, to: donator)
+        if !gone.isEmpty {
+            do {
+                try await donator.systemIndex.remove(uniqueIdentifiers: gone.map(unique))
+                outcome.removed = gone.count
+            } catch {
+                log.failure("reindex removal", error)
+            }
+        }
+        return outcome
+    }
+
     private func send(
         _ batch: [SpotlightDonator.ConversationDonation], to donator: SpotlightDonator
     ) async {
@@ -784,6 +856,22 @@ public actor EnrichmentService {
     private func grouping() async -> [GroupedConversation] {
         if let cachedGrouping { return cachedGrouping }
         return (try? await regroup()) ?? []
+    }
+
+    /// The grouping without ever regrouping: the one in memory, or else the one the last regroup
+    /// wrote down, read only. A grouping read back reads as settled, so the conversations the
+    /// last grouping marked provisional (`provisionalConversationIds`) are marked again, or a
+    /// conversation whose end could still move would go to the system index early.
+    private func storedGrouping() async -> [GroupedConversation] {
+        if let cachedGrouping { return cachedGrouping }
+        let stored = (try? await database.reader.read { try ConversationGrouper.fetchAll($0) }) ?? []
+        guard !stored.isEmpty else { return [] }
+        let provisional = await provisionalConversationIds()
+        return stored.map { conversation in
+            var copy = conversation
+            copy.isProvisional = provisional.contains(conversation.id)
+            return copy
+        }
     }
 
     /// Invalidates the cached grouping (after a delete, retention sweep, or import).

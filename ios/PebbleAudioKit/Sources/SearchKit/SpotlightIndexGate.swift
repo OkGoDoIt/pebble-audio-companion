@@ -5,14 +5,17 @@ import os
 //
 // Several paths re-donate a conversation without anything about it having changed: the
 // foreground pass re-donates everything that ended since its watermark (which the pipeline
-// usually donated minutes earlier), a delete re-donates its neighbours, a system reindex request
-// asks for ids that are already current, a relaunch repeats the last background pass. Each of
-// those used to be a full Core Spotlight write of the conversation's transcript, and on iOS 27
-// a fresh entity association too. The gate turns every one of them into a dictionary lookup.
+// usually donated minutes earlier), a delete re-donates its neighbours, a relaunch repeats the
+// last background pass. Each of those used to be a full Core Spotlight write of the
+// conversation's transcript, and on iOS 27 a fresh entity association too. The gate turns every one of them into a dictionary lookup.
 //
 // It sits AFTER the visibility gate, so what it fingerprints is exactly what the index would
 // receive: turning "Siri & Spotlight can see" down or up changes the gated content, and so the
 // fingerprint, and so re-indexes what has to change without any special case.
+//
+// A system reindex request is the one re-donation the gate must NOT absorb: the system is saying
+// its copy is gone or stale, whatever the gate remembers. The caller `forget`s those ids first.
+// (It used to be absorbed, and the system asked again every five minutes, forever.)
 //
 // Under "Off" a donation becomes a removal. The gate remembers which documents it knows are
 // absent, so a conversation re-enriched ten times under "Off" asks Spotlight to delete it once.
@@ -97,6 +100,13 @@ public struct SpotlightIndexGate: Equatable, Sendable {
 
     /// A write that threw: these documents may hold the old content, the new, or nothing.
     public mutating func didFail(_ uniqueIdentifiers: [String]) {
+        for id in uniqueIdentifiers { documents[id] = Self.unknown }
+    }
+
+    /// The system asked for these documents again (a reindex request): its copy is gone or
+    /// stale, so what the gate remembers about them no longer holds, and the next donation and
+    /// removal of each is sent.
+    public mutating func forget(_ uniqueIdentifiers: [String]) {
         for id in uniqueIdentifiers { documents[id] = Self.unknown }
     }
 

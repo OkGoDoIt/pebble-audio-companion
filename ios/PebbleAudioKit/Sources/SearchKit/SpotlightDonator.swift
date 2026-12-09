@@ -97,6 +97,14 @@ public protocol SpotlightIndexing: Sendable {
     func donate(_ donations: [SpotlightDonation]) async throws
     func remove(uniqueIdentifiers: [String]) async throws
     func removeAll() async throws
+    /// The system asked for these documents again: the next donation of each must reach it even
+    /// if the content has not changed (`SpotlightIndexGate.forget`). A backend with no change
+    /// gate has nothing to forget.
+    func forget(uniqueIdentifiers: [String]) async
+}
+
+extension SpotlightIndexing {
+    public func forget(uniqueIdentifiers: [String]) async {}
 }
 
 /// What the SYSTEM index may hold of a donation at a given `SystemSearchVisibility`.
@@ -663,6 +671,14 @@ extension String {
             }
             var gate = self.gate
             gate.didRemove(uniqueIdentifiers)
+            self.gate = gate
+            gateStore.save(gate)
+        }
+
+        public func forget(uniqueIdentifiers: [String]) async {
+            guard !uniqueIdentifiers.isEmpty else { return }
+            var gate = self.gate
+            gate.forget(uniqueIdentifiers)
             self.gate = gate
             gateStore.save(gate)
         }

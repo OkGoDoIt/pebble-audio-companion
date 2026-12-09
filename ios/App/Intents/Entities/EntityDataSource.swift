@@ -452,8 +452,13 @@ struct LiveEntityDataSource: EntityDataSource {
 
     func reindex(conversationIds: [String]) async {
         guard let graph = await Self.graph() else { return }
-        await graph.runtime.enrichment.donate(conversationIds: conversationIds)
-        AppRuntimeLog.shared.record("entities  reindex conversations=\(conversationIds.count)")
+        // Not `donate`: a system request must reach the index even when nothing changed, ids
+        // that no longer resolve are removed, and it never regroups (it can arrive on battery).
+        let outcome = await graph.runtime.enrichment.reindexRequested(
+            conversationIds: conversationIds)
+        AppRuntimeLog.shared.record(
+            "entities  reindex conversations=\(conversationIds.count) · "
+                + "donated=\(outcome.donated) removed=\(outcome.removed)")
     }
 
     func reindex(noteIds: [String]) async {
