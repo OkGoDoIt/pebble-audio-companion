@@ -359,23 +359,20 @@ public actor MuseLinkSession {
         note("subscribed to chat events\(sessionID.map { " (side chat \($0))" } ?? "")")
         return AsyncThrowingStream { continuation in
             let reader = Task {
-                var line = Data()
+                var lines = ChatEventLines(limit: Self.maxChatEventBytes)
                 do {
                     for try await chunk in chunks {
-                        for byte in chunk {
-                            line.append(byte)
-                            guard line.count <= Self.maxChatEventBytes else {
-                                throw Failure.protocolError("chat event exceeds 256 KiB")
-                            }
-                            guard byte == 0x0A else { continue }
-                            if let event = Self.chatEvent(line) {
-                                if event["event"]?.string == "client.invoke" { self.answerClientInvoke(event) }
-                                continuation.yield(event)
-                            }
-                            line.removeAll(keepingCapacity: true)
+                        let passedOver = lines.passedOver
+                        for line in lines.feed(chunk) {
+                            guard let event = Self.chatEvent(line) else { continue }
+                            if event["event"]?.string == "client.invoke" { self.answerClientInvoke(event) }
+                            continuation.yield(event)
+                        }
+                        if lines.passedOver != passedOver {
+                            self.note("passed over a chat event larger than 256 KiB")
                         }
                     }
-                    if let event = Self.chatEvent(line) { continuation.yield(event) }
+                    if let event = Self.chatEvent(lines.rest) { continuation.yield(event) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -738,5 +735,45 @@ public actor MuseLinkSession {
             ready?.resume(throwing: error)
             ready = nil
         }
+    }
+}
+
+/// Splits a chat subscription's bytes into its newline-ended events.
+///
+/// One event larger than `limit` is passed over, to its newline, and the events after it are
+/// read as usual. It used to end the whole link: over eight days in December 2026 that was 72
+/// reconnects, each a fresh handshake over the phone's radio, for an event nothing here reads.
+struct ChatEventLines {
+    let limit: Int
+    private var line = Data()
+    private var passingOver = false
+    /// How many oversized events have been passed over.
+    private(set) var passedOver = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    /// What is left after the last newline: the stream's final, unterminated event.
+    var rest: Data { passingOver ? Data() : line }
+
+    /// The complete events `chunk` finishes, each with its newline.
+    mutating func feed(_ chunk: Data) -> [Data] {
+        var finished: [Data] = []
+        for byte in chunk {
+            if passingOver {
+                if byte == 0x0A { passingOver = false }
+                continue
+            }
+            line.append(byte)
+            if line.count > limit {
+                line.removeAll(keepingCapacity: false)
+                passedOver += 1
+                passingOver = byte != 0x0A
+                continue
+            }
+            guard byte == 0x0A else { continue }
+            finished.append(line)
+            line.removeAll(keepingCapacity: true)
+        }
+        return finished
     }
 }
