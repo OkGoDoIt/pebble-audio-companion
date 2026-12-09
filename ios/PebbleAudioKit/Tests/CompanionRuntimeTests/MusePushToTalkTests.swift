@@ -259,6 +259,29 @@ struct MusePushToTalkTests {
         #expect(fx.link.updates().last?.detail == AssistantError.noAnswer.rawValue)
     }
 
+    /// On 2026-12-10 the first build that let the app sleep reconnected to Muse on every
+    /// one-minute wake, and iOS closed the socket seconds later each time.
+    @Test func musesOwnMessagesAreNotFollowedFromABriefWake() async throws {
+        let fx = PushToTalkFixture(listening: true)
+        fx.awake.value = false
+        await fx.start()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(fx.muse.opens == 0, "a link opened from a brief wake is closed by the next sleep")
+
+        fx.awake.value = true
+        #expect(await fx.waitUntil { fx.muse.opens == 1 })
+    }
+
+    @Test func aQuestionOpensItsOwnLinkEvenFromABriefWake() async throws {
+        let fx = PushToTalkFixture(listening: true)
+        fx.awake.value = false
+        await fx.start()
+        fx.muse.script = [.answer("Done.")]
+        try fx.ask(turn: 3, seconds: 1)
+        #expect(await fx.waitUntil { fx.link.updates().last?.kind == .done })
+        #expect(fx.muse.opens == 1)
+    }
+
     @Test func aCancelledQuestionSendsNothingAndTheLinkWaitsForTheNext() async throws {
         let fx = PushToTalkFixture()
         await fx.start()
@@ -748,13 +771,17 @@ private final class PushToTalkFixture: @unchecked Sendable {
 
     let data = FakeData()
 
+    /// Whether the app is awake for a stretch, as the listener is told.
+    let awake = StateSubject<Bool>(true)
+
     /// `listening`: Muse's own messages are followed (off unless a test is about them).
     init(paired: Bool = true, holdLimit: Duration = .seconds(30), listening: Bool = false) {
         muse = FakeMuse(paired: paired)
         preferences.update { $0.messagesOnWatch = listening }
         service = MusePushToTalk(
             link: link, connector: muse, preferences: preferences, data: data, toolHoldLimit: holdLimit,
-            messageRetryDelay: .milliseconds(50))
+            messageRetryDelay: .milliseconds(50),
+            mayFollow: { [awake] in awake.value }, followCheck: .milliseconds(20))
     }
 
     /// The watch picks option `index` of turn `turn`'s answer.

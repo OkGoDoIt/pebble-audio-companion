@@ -1060,11 +1060,13 @@ final class AppComposition {
             pauseJournal: pauseJournal,
             lossEvaluator: lossEvaluator,
             residency: residency,
-            // Awake on its own account only while on screen, while a timed pause has to end, or
-            // while short work is in flight; otherwise the watch's notifications are what wake
+            // Awake on its own account only while on screen, while a timed pause has to end,
+            // while short work is in flight, or on the charger (where it costs nothing and the
+            // catch-up work needs the time); otherwise the watch's notifications are what wake
             // it. See `BackgroundWake`.
-            stayAwake: { [timedResume = settings.timedResumeArmed, workInFlight] in
+            stayAwake: { [timedResume = settings.timedResumeArmed, workInFlight, foreground] in
                 AppForegroundProbe.shared.isForeground || timedResume.value || workInFlight.isHeld
+                    || foreground.devicePower.isPluggedIn
             },
             onStoreEvent: { wake.signal() },
             onCoverageTrigger: { await coverageTriggers.fire($0) },

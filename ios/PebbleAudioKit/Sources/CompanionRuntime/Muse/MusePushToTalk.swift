@@ -115,6 +115,8 @@ public actor MusePushToTalk: MuseWatchSide {
     private let connector: any MuseVoiceConnector
     private let preferences: MusePreferencesStore
     private let keepAwake: @Sendable () -> Void
+    private let mayFollow: @Sendable () -> Bool
+    private let followCheck: Duration
     private let log: @Sendable (String) -> Void
 
     private final class Turn {
@@ -227,12 +229,18 @@ public actor MusePushToTalk: MuseWatchSide {
         messageRetryDelay: Duration = .seconds(20),
         handoff: (any MusePhoneHandoffPosting)? = nil,
         keepAwake: @escaping @Sendable () -> Void = {},
+        // Whether a link opened now for Muse's own messages would last: false while the app is
+        // only awake for the few seconds after a Bluetooth event. A question opens its own link.
+        mayFollow: @escaping @Sendable () -> Bool = { true },
+        followCheck: Duration = .seconds(10),
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.link = link
         self.connector = connector
         self.preferences = preferences
         self.keepAwake = keepAwake
+        self.mayFollow = mayFollow
+        self.followCheck = followCheck
         self.log = log
         self.hasData = data != nil
         self.messageRetryDelay = messageRetryDelay
@@ -821,7 +829,18 @@ public actor MusePushToTalk: MuseWatchSide {
 
     private func listen() async {
         var pace = MuseRetryPace()
+        var waiting = false
         while !Task.isCancelled, listening {
+            // Beside a quiet watch the app runs for about ten seconds a minute, and iOS closes
+            // its sockets each time it stops. A link opened then is a handshake over the
+            // phone's radio for nothing, so wait for a stretch awake.
+            guard mayFollow() else {
+                if !waiting { log("Muse messages: waiting until the app is awake for a while") }
+                waiting = true
+                try? await Task.sleep(for: followCheck)
+                continue
+            }
+            waiting = false
             let began = ContinuousClock.now
             do {
                 let conversation = try await readyConversation()
