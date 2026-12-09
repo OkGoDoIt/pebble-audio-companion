@@ -820,11 +820,11 @@ public actor MusePushToTalk: MuseWatchSide {
     }
 
     private func listen() async {
-        var pause: Duration = .seconds(5)
+        var pace = MuseRetryPace()
         while !Task.isCancelled, listening {
+            let began = ContinuousClock.now
             do {
                 let conversation = try await readyConversation()
-                pause = .seconds(5)
                 try await conversation.followChat { [weak self] messages, typed in
                     await self?.received(messages, typedElsewhere: typed)
                 }
@@ -832,8 +832,7 @@ public actor MusePushToTalk: MuseWatchSide {
                 log("Muse messages: \(error)")
             }
             guard !Task.isCancelled, listening else { return }
-            try? await Task.sleep(for: pause)
-            pause = min(pause * 3, .seconds(300))
+            try? await Task.sleep(for: pace.wait(afterLinkLasted: ContinuousClock.now - began))
         }
     }
 
@@ -1292,5 +1291,25 @@ private actor HeardBox {
     var best: String? {
         let text = (heard?.isEmpty == false ? heard : answer)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return text?.isEmpty == false ? text : nil
+    }
+}
+
+/// How long the listener waits before linking to Muse again.
+///
+/// The wait used to start over whenever a link OPENED, so a link that opened and ended at once
+/// was retried every five seconds for as long as that went on, each try a new handshake over the
+/// phone's radio. It starts over now only after a link that held.
+struct MuseRetryPace {
+    static let first: Duration = .seconds(5)
+    static let longest: Duration = .seconds(300)
+    /// A link that stayed up this long was a working one, and its end is a new story.
+    static let held: Duration = .seconds(600)
+
+    private var next = MuseRetryPace.first
+
+    mutating func wait(afterLinkLasted lasted: Duration) -> Duration {
+        if lasted >= Self.held { next = Self.first }
+        defer { next = min(next * 3, Self.longest) }
+        return next
     }
 }
