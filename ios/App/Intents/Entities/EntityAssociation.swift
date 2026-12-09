@@ -35,6 +35,21 @@ enum EntityAssociation {
         }
     }
 
+    /// Conversations that no longer exist: removes the ENTITIES the system holds under their
+    /// ids. Removing the document alone is not enough. On 2026-12-10 the system went on asking
+    /// for the same seven ids every five minutes after their documents had been deleted, as it
+    /// had 1,294 times before. Returns what went wrong, for the log.
+    static func removeConversations(_ ids: [String]) async -> String? {
+        guard !ids.isEmpty else { return nil }
+        do {
+            try await CSSearchableIndex.default()
+                .deleteAppEntities(identifiedBy: ids, ofType: ConversationEntity.self)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// `CoreSpotlightIndexer`'s `purgeEntities` hook: anything indexed under an entity type's
     /// own name rather than our domain (a system-driven reindex can do that) goes too, so a
     /// flip to "off" leaves nothing of ours behind under either name.

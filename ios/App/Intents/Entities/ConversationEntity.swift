@@ -194,6 +194,12 @@ struct ConversationEntityQuery: EntityStringQuery, IndexedEntityQuery {
     func reindexEntities(
         for identifiers: [String], indexDescription: CSSearchableIndexDescription
     ) async throws {
+        // Which index asked, and for what: a request that keeps coming back is otherwise
+        // impossible to read from the log.
+        AppRuntimeLog.shared.record(
+            "entities  reindex asked · index protection="
+                + "\(indexDescription.protectionClass?.rawValue ?? "default") · "
+                + identifiers.prefix(3).joined(separator: " "))
         await EntityDataSources.current.reindex(conversationIds: identifiers)
     }
 

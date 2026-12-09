@@ -456,9 +456,14 @@ struct LiveEntityDataSource: EntityDataSource {
         // that no longer resolve are removed, and it never regroups (it can arrive on battery).
         let outcome = await graph.runtime.enrichment.reindexRequested(
             conversationIds: conversationIds)
+        var entityNote = ""
+        if #available(iOS 27, *),
+           let problem = await EntityAssociation.removeConversations(outcome.removedIds) {
+            entityNote = " · entity removal failed: \(problem)"
+        }
         AppRuntimeLog.shared.record(
             "entities  reindex conversations=\(conversationIds.count) · "
-                + "donated=\(outcome.donated) removed=\(outcome.removed)")
+                + "donated=\(outcome.donated) removed=\(outcome.removed)\(entityNote)")
     }
 
     func reindex(noteIds: [String]) async {

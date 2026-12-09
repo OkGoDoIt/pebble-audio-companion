@@ -112,7 +112,7 @@ struct SystemReindexTests {
 
         // The system asking for the same unchanged conversation is answered, every time.
         let outcome = await h.enrichment.reindexRequested(conversationIds: [ids[0], "conv-gone"])
-        #expect(outcome == EnrichmentService.ReindexOutcome(donated: 1, removed: 1))
+        #expect(outcome == EnrichmentService.ReindexOutcome(donated: 1, removedIds: ["conv-gone"]))
         #expect(h.spotlight.indexed == ids.map(Self.unique) + [Self.unique(ids[0])])
         #expect(h.spotlight.removed == [Self.unique("conv-gone")])
 

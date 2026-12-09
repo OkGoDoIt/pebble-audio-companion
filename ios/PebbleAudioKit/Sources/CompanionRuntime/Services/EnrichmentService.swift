@@ -469,11 +469,14 @@ public actor EnrichmentService {
     /// What a system reindex request came to, for the flight recorder.
     public struct ReindexOutcome: Equatable, Sendable {
         public var donated: Int
-        public var removed: Int
+        /// The requested ids that name no conversation any more, whose documents were removed.
+        /// The caller removes what else the system holds under them (their entities).
+        public var removedIds: [String]
+        public var removed: Int { removedIds.count }
 
-        public init(donated: Int, removed: Int) {
+        public init(donated: Int, removedIds: [String]) {
             self.donated = donated
-            self.removed = removed
+            self.removedIds = removedIds
         }
     }
 
@@ -493,7 +496,7 @@ public actor EnrichmentService {
     /// charger. It reads the grouping in memory, or the one last written down.
     @discardableResult
     public func reindexRequested(conversationIds: [String]) async -> ReindexOutcome {
-        var outcome = ReindexOutcome(donated: 0, removed: 0)
+        var outcome = ReindexOutcome(donated: 0, removedIds: [])
         guard let donator, !conversationIds.isEmpty else { return outcome }
         var seen = Set<String>()
         let ids = conversationIds.filter { seen.insert($0).inserted }
@@ -532,7 +535,7 @@ public actor EnrichmentService {
         if !gone.isEmpty, !conversations.isEmpty {
             do {
                 try await donator.systemIndex.remove(uniqueIdentifiers: gone.map(unique))
-                outcome.removed = gone.count
+                outcome.removedIds = gone
             } catch {
                 log.failure("reindex removal", error)
             }
