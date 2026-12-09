@@ -127,7 +127,8 @@ struct RecapEntityQuery: EntityStringQuery, IndexedEntityQuery {
         for identifiers: [String], indexDescription: CSSearchableIndexDescription
     ) async throws {
         await EntityDataSources.current.reindex(
-            recapDateKeys: identifiers.compactMap(RecapEntity.dateKey(id:)))
+            recapDateKeys: SpotlightDonation.entityIds(reindexing: identifiers, kind: .recap)
+                .compactMap(RecapEntity.dateKey(id:)))
     }
 
     func reindexAllEntities(indexDescription: CSSearchableIndexDescription) async throws {

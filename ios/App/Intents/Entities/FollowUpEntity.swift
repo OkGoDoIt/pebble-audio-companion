@@ -162,7 +162,8 @@ struct FollowUpEntityQuery: EntityStringQuery, IndexedEntityQuery {
     func reindexEntities(
         for identifiers: [String], indexDescription: CSSearchableIndexDescription
     ) async throws {
-        await EntityDataSources.current.reindex(followUpIds: identifiers)
+        await EntityDataSources.current.reindex(
+            followUpIds: SpotlightDonation.entityIds(reindexing: identifiers, kind: .followUp))
     }
 
     func reindexAllEntities(indexDescription: CSSearchableIndexDescription) async throws {

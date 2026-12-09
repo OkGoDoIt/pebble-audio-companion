@@ -92,6 +92,24 @@ public struct SpotlightDonation: Equatable, Sendable {
     }
 }
 
+extension SpotlightDonation {
+    /// The entity ids a system reindex request names.
+    ///
+    /// The system asks by the DOCUMENT's identifier, `conversation:conv-…`: that is what the
+    /// item was donated under, and the entity is only attached to it. Looked up as they came,
+    /// none of them ever named anything, so no request was ever answered and the system asked
+    /// again: the same seven conversations, 1,294 times in the week to 2026-12-10. An id that
+    /// arrives bare is taken as it is.
+    public static func entityIds(reindexing identifiers: [String], kind: IndexKind) -> [String] {
+        identifiers.map { identifier in
+            guard let parsed = parse(uniqueIdentifier: identifier), parsed.kind == kind else {
+                return identifier
+            }
+            return parsed.entityId
+        }
+    }
+}
+
 /// The OS search backend seam (Core Spotlight in production, a fake in tests).
 public protocol SpotlightIndexing: Sendable {
     func donate(_ donations: [SpotlightDonation]) async throws

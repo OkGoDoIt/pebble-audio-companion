@@ -131,7 +131,8 @@ struct SavedNoteEntityQuery: EntityStringQuery, IndexedEntityQuery {
     func reindexEntities(
         for identifiers: [String], indexDescription: CSSearchableIndexDescription
     ) async throws {
-        await EntityDataSources.current.reindex(noteIds: identifiers)
+        await EntityDataSources.current.reindex(
+            noteIds: SpotlightDonation.entityIds(reindexing: identifiers, kind: .note))
     }
 
     func reindexAllEntities(indexDescription: CSSearchableIndexDescription) async throws {

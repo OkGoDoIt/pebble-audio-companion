@@ -466,8 +466,18 @@ struct LiveEntityDataSource: EntityDataSource {
                 + "donated=\(outcome.donated) removed=\(outcome.removed)\(entityNote)")
     }
 
+    /// A system request must reach the index even when nothing changed: the change gate is
+    /// told to forget these documents first, or it absorbs the answer and the system asks again.
+    private static func forget(_ kind: IndexKind, _ entityIds: [String], in graph: Graph) async {
+        await graph.donator.systemIndex.forget(
+            uniqueIdentifiers: entityIds.map {
+                SpotlightDonation.uniqueIdentifier(kind: kind, entityId: $0)
+            })
+    }
+
     func reindex(noteIds: [String]) async {
         guard let graph = await Self.graph() else { return }
+        await Self.forget(.note, noteIds, in: graph)
         for id in noteIds {
             guard let note = try? await graph.notes.get(id: id) else { continue }
             try? await graph.donator.donateNote(
@@ -478,6 +488,7 @@ struct LiveEntityDataSource: EntityDataSource {
 
     func reindex(followUpIds: [String]) async {
         guard let graph = await Self.graph() else { return }
+        await Self.forget(.followUp, followUpIds, in: graph)
         for id in followUpIds {
             guard let item = try? await graph.followUps.load(id: id) else { continue }
             try? await graph.donator.donateFollowUp(item)
@@ -487,6 +498,7 @@ struct LiveEntityDataSource: EntityDataSource {
 
     func reindex(recapDateKeys: [String]) async {
         guard let graph = await Self.graph() else { return }
+        await Self.forget(.recap, recapDateKeys.map(RecapIndex.documentId(dateKey:)), in: graph)
         for dateKey in recapDateKeys {
             guard let recap = try? await graph.recaps.load(dateKey: dateKey) else { continue }
             try? await graph.donator.donateRecap(
