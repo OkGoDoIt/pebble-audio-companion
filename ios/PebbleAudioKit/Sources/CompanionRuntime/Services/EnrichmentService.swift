@@ -527,7 +527,9 @@ public actor EnrichmentService {
         }
         outcome.donated += batch.count
         await send(batch, to: donator)
-        if !gone.isEmpty {
+        // With no grouping to read (a failed read, a library not grouped yet) every id would
+        // look gone. Removing is only safe when we can see what exists.
+        if !gone.isEmpty, !conversations.isEmpty {
             do {
                 try await donator.systemIndex.remove(uniqueIdentifiers: gone.map(unique))
                 outcome.removed = gone.count
