@@ -155,9 +155,18 @@ public actor CompanionRuntime {
         // the session's keepalive tick notices the charger).
         let foreground = environment.foreground
         environment.receiver.chooseDeliveryHold {
-            DeliveryHold.choose(
-                foreground: foreground.value, pluggedIn: foreground.devicePower.isPluggedIn)
+            let power = foreground.devicePower
+            return DeliveryHold.choose(
+                foreground: foreground.value, pluggedIn: power.isPluggedIn,
+                savingPower: power.savingPowerReason)
         }
+    }
+
+    /// Re-asks the watch's hold now, after the phone's power state changed. Without it a change
+    /// waits for the session's next tick, which during a hold is the next burst.
+    public nonisolated func refreshDeliveryHold() {
+        let receiver = environment.receiver
+        Task { await receiver.refreshDeliveryHold() }
     }
 
     // --- published surfaces --------------------------------------------------------------------

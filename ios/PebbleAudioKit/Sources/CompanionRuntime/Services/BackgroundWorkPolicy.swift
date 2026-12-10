@@ -44,14 +44,30 @@ public struct DevicePowerSnapshot: Sendable, Equatable {
         public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
     }
 
+    /// On battery at 20% or less, where iOS first offers Low Power Mode. Read only by held
+    /// delivery: catch-up already waits for the charger on battery, whatever the level.
+    public var isLowBattery: Bool
+
     public init(
         isPluggedIn: Bool = false,
         isLowPowerMode: Bool = false,
-        thermalState: ThermalState = .nominal
+        thermalState: ThermalState = .nominal,
+        isLowBattery: Bool = false
     ) {
         self.isPluggedIn = isPluggedIn
         self.isLowPowerMode = isLowPowerMode
         self.thermalState = thermalState
+        self.isLowBattery = isLowBattery
+    }
+
+    /// Why the phone wants to save power right now, for the hold's log line; nil when it does
+    /// not. The battery threshold matches `DevicePowerMonitor.lowBatteryLevel`.
+    public var savingPowerReason: String? {
+        if isPluggedIn { return nil }
+        if isLowPowerMode { return "Low Power Mode" }
+        if isLowBattery { return "battery low" }
+        if thermalState >= .serious { return "phone hot" }
+        return nil
     }
 }
 

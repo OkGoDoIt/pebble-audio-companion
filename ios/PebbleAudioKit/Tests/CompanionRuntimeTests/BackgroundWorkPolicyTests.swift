@@ -21,6 +21,18 @@ import Testing
         )
     }
 
+    /// What makes the watch hold longer: any of the three on battery, none on the charger.
+    @Test func savingPowerReasonOnBatteryOnly() {
+        #expect(DevicePowerSnapshot().savingPowerReason == nil)
+        #expect(DevicePowerSnapshot(thermalState: .fair).savingPowerReason == nil)
+        #expect(DevicePowerSnapshot(isLowPowerMode: true).savingPowerReason == "Low Power Mode")
+        #expect(DevicePowerSnapshot(isLowBattery: true).savingPowerReason == "battery low")
+        #expect(DevicePowerSnapshot(thermalState: .serious).savingPowerReason == "phone hot")
+        #expect(
+            DevicePowerSnapshot(isPluggedIn: true, isLowPowerMode: true, thermalState: .critical)
+                .savingPowerReason == nil)
+    }
+
     @Test func theDefaultWaitsForACharger() {
         #expect(decide(.whileCharging, plugged: true) == .run)
         #expect(decide(.whileCharging, plugged: false) == .hold(reason: .onBattery))

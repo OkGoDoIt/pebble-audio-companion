@@ -157,12 +157,24 @@ public struct DeliveryHold: Sendable, Equatable {
     /// the stall allowance (`StreamEvidence.heldDeliveryAllowanceMs`) both follow from it.
     public static let backgroundOnBatterySeconds = 300
 
+    /// Fifteen minutes, when the phone is saving power: Low Power Mode, a low battery or heat.
+    /// A third of the wakes again. Fits the watch's spool with room to spare from the 8 MiB spool
+    /// on; on an older 2 MiB one, continuous speech fills it to half (the watch's early-send
+    /// mark) in about eight minutes, so the bursts simply come sooner.
+    public static let savingPowerSeconds = 900
+
     /// Hold only while the app is in the background on battery. On screen the person is looking
-    /// at the live minute; on the charger waking costs nothing and the catch-up work wants the
-    /// audio now.
-    public static func choose(foreground: Bool, pluggedIn: Bool) -> DeliveryHold {
+    /// at the live minute, and whatever was held comes at once; on the charger waking costs
+    /// nothing and the catch-up work wants the audio now. `savingPower` names why the phone wants
+    /// to conserve, if it does (for the log); a longer hold then halves its wakes again.
+    public static func choose(
+        foreground: Bool, pluggedIn: Bool, savingPower: String? = nil
+    ) -> DeliveryHold {
         if foreground { return DeliveryHold(seconds: 0, reason: "foreground") }
         if pluggedIn { return DeliveryHold(seconds: 0, reason: "background, charging") }
+        if let savingPower {
+            return DeliveryHold(seconds: savingPowerSeconds, reason: "background, \(savingPower)")
+        }
         return DeliveryHold(seconds: backgroundOnBatterySeconds, reason: "background, on battery")
     }
 

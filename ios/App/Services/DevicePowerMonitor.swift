@@ -29,6 +29,7 @@ final class DevicePowerMonitor {
         let center = NotificationCenter.default
         for name in [
             UIDevice.batteryStateDidChangeNotification,
+            UIDevice.batteryLevelDidChangeNotification,
             Notification.Name.NSProcessInfoPowerStateDidChange,
             ProcessInfo.thermalStateDidChangeNotification,
         ] {
@@ -45,20 +46,29 @@ final class DevicePowerMonitor {
         tokens.removeAll()
     }
 
+    /// Where iOS first offers Low Power Mode. At or below it, on battery, the watch holds audio
+    /// longer (`DeliveryHold.savingPowerSeconds`).
+    static let lowBatteryLevel: Float = 0.20
+
     private func refresh() {
         let state = UIDevice.current.batteryState
+        // `.full` counts: the question is whether the work costs the user anything, and a
+        // phone sitting at 100% on a cable is the single best moment to do it.
+        let pluggedIn = state == .charging || state == .full
+        // -1 while unknown. Only the crossing is kept, so a level change notification that does
+        // not cross it changes nothing and publishes nothing.
+        let level = UIDevice.current.batteryLevel
         let updated = DevicePowerSnapshot(
-            // `.full` counts: the question is whether the work costs the user anything, and a
-            // phone sitting at 100% on a cable is the single best moment to do it.
-            isPluggedIn: state == .charging || state == .full,
+            isPluggedIn: pluggedIn,
             isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-            thermalState: Self.thermal(ProcessInfo.processInfo.thermalState)
+            thermalState: Self.thermal(ProcessInfo.processInfo.thermalState),
+            isLowBattery: !pluggedIn && level >= 0 && level <= Self.lowBatteryLevel
         )
         guard updated != snapshot else { return }
         snapshot = updated
         AppRuntimeLog.shared.record(
             "device power: plugged=\(updated.isPluggedIn) lowPower=\(updated.isLowPowerMode) "
-                + "thermal=\(updated.thermalState)"
+                + "thermal=\(updated.thermalState) lowBattery=\(updated.isLowBattery)"
         )
         onChange?()
     }

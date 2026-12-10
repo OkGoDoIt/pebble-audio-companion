@@ -1590,6 +1590,8 @@ final class AppComposition {
                 // failure's cause went away.
                 self.runtime.notifyConfigChanged(reviveFailures: false)
                 self.scheduleChargingCatchUp()
+                // Plugging in, Low Power Mode or a low battery changes how long the watch holds.
+                self.runtime.refreshDeliveryHold()
             }
         }
         power.start()

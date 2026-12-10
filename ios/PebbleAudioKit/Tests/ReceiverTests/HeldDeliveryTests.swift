@@ -122,6 +122,16 @@ final class PhoneConditions: @unchecked Sendable {
         #expect(DeliveryHold.choose(foreground: true, pluggedIn: true).seconds == 0)
     }
 
+    /// Saving power holds longer in the background only: on screen and on the charger it is
+    /// still live audio, whatever the phone's power state.
+    @Test func savingPowerHoldsLongerInTheBackgroundOnly() {
+        let saving = DeliveryHold.choose(foreground: false, pluggedIn: false, savingPower: "Low Power Mode")
+        #expect(saving.seconds == 900)
+        #expect(saving.reason == "background, Low Power Mode")
+        #expect(DeliveryHold.choose(foreground: true, pluggedIn: false, savingPower: "battery low").seconds == 0)
+        #expect(DeliveryHold.choose(foreground: false, pluggedIn: true, savingPower: "phone hot").seconds == 0)
+    }
+
     // Background on battery asks for the hold; coming on screen asks for live audio at once (the
     // app pushes it); the charger is noticed by the keepalive tick with no push at all. Each
     // change is one line in the log, and an unchanged choice is never re-sent.
