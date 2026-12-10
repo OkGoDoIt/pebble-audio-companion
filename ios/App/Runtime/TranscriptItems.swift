@@ -63,7 +63,11 @@ enum TranscriptItems {
         /// Which clock `segments`/`words` are on. Defaults to `.wall` because that is what this
         /// builder assumed before the two were told apart; the durable path passes `.media`.
         timebase: TranscriptTimebase = .wall,
-        piece: ConversationMember? = nil
+        piece: ConversationMember? = nil,
+        /// Live only: stretches of stored audio (WALL offsets into the segment) no transcriber
+        /// has heard yet, each shown as one `pendingLabel` row — never as quiet.
+        pending: [Range<Int64>] = [],
+        pendingLabel: String = Copy.Live.transcribing
     ) -> MemberTranscript {
         var result = MemberTranscript()
         // Two clocks: wall time (the stamps beside each speaker) and media time (what the
@@ -116,7 +120,7 @@ enum TranscriptItems {
         }
         let built = pieceTimeline(
             meta: meta, member: own.member, clock: clock, segments: renderSegments, words: words,
-            timebase: timebase)
+            timebase: timebase, pending: pending)
         let passesMediaThrough = built.passesMediaThrough
         let timeline = built.items
         /// A wall offset into this member, as a position on the CONVERSATION's scrubber: the
@@ -236,6 +240,14 @@ enum TranscriptItems {
                 } else {
                     result.items.append(.quiet(marker))
                 }
+            case .pending(let pending):
+                // On the wall clock, like the gap rows: it comes from the stored audio, not from
+                // the provider.
+                result.items.append(
+                    .pending(
+                        TranscriptMarker(
+                            id: itemId, text: pendingLabel, startedAt: wallDate(pending.startMs),
+                            segmentId: segmentId)))
             }
         }
         return result

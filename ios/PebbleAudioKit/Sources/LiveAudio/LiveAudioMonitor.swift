@@ -64,7 +64,11 @@ public actor LiveAudioMonitor {
         barMs: Int64 = 250,
         windowMs: Int64 = 60_000,
         maxDecodeFramesPerPass: Int = 250,
-        maxActivationCatchUpFrames: Int = 500
+        // One window's worth (60 s of 20 ms frames). This was 500 — ten seconds — so coming back
+        // to the app drew the last ten seconds of the minute and left the rest of it empty, or
+        // dotted as skipped silence, over audio that was sitting in the backlog. Decoding a
+        // minute of Speex costs tens of milliseconds, once, on activation.
+        maxActivationCatchUpFrames: Int = 3_000
     ) {
         precondition(maxDecodeFramesPerPass > 0)
         precondition(maxActivationCatchUpFrames >= maxDecodeFramesPerPass)
@@ -139,19 +143,27 @@ public actor LiveAudioMonitor {
 
     /// Called from the receive path; cheap (no decode).
     ///
-    /// A notification carries audio the watch had ALREADY captured, so the batch is laid out
-    /// backwards from its arrival: the last frame is "now" and the earlier ones sit behind it.
-    /// Laying it forwards instead dated audio into the future, which pushed `trimBuckets`'
-    /// edge past now and quietly shortened the window — and during a catch-up drain (the watch
-    /// clears a spool at up to ~8x real time) it dated a whole minute of audio minutes ahead,
-    /// collapsing it all into the newest slot. Backwards is also the convention gaps already
-    /// follow, so a gap and the frames around it land on one consistent axis.
+    /// EVERY FRAME IS DRAWN WHEN IT WAS RECORDED, not when it arrived. The watch holds audio
+    /// while the app is in the background on battery and sends it later — minutes of it, at
+    /// several times real time — so arrival time says nothing about when a held frame was
+    /// spoken. Laid back from its arrival, a five-minute burst was crushed into the half-minute
+    /// it took to arrive, and the stretch it really covered stayed empty: drawn as the faint
+    /// tick of skipped silence over minutes of somebody talking.
+    ///
+    /// The frame's position on the sample clock is put on the wall clock through `clockAnchor`,
+    /// set by the batches that arrive soonest after they were recorded (`reanchor`). Audio that
+    /// arrives late is then drawn back where it belongs, and live audio — which defines the
+    /// anchor — lands exactly where the arrival-time layout put it: behind its arrival, never in
+    /// the future (dating a batch forwards once pushed `trimBuckets`' edge past now and quietly
+    /// shortened the window).
     public func onFrames(segmentId: String?, frames: [SegmentFrame], receivedAtMs: Int64) {
-        let last = frames.count - 1
-        for (index, frame) in frames.enumerated() {
+        guard let newest = frames.last else { return }
+        let anchor = reanchor(
+            segmentId: segmentId, newestSampleIndex: newest.sampleIndex, receivedAtMs: receivedAtMs)
+        for frame in frames {
             pending.append(
                 Entry(
-                    timeMs: receivedAtMs - Int64(last - index) * frameDurationMs,
+                    timeMs: min(sampleMs(frame.sampleIndex) + anchor.offsetMs, receivedAtMs),
                     segmentId: segmentId,
                     payload: frame.payload,
                     gapDurationMs: 0,
@@ -159,16 +171,61 @@ public actor LiveAudioMonitor {
                 )
             )
         }
-        if let newest = frames.last {
-            latestFrame = (sampleIndex: newest.sampleIndex, timeMs: receivedAtMs)
-        }
         trimPending()
         wakeups?.yield(())
     }
 
-    /// The newest frame's place on both clocks, so a gap that names its position in the stream
-    /// can be drawn where that audio would have been rather than when the notice arrived.
-    private var latestFrame: (sampleIndex: UInt64, timeMs: Int64)?
+    /// The sample clock on the wall clock: wall time = sample time + `offsetMs`, as measured by
+    /// the batch that arrived soonest after it was recorded. `atMs` is when that was.
+    private struct ClockAnchor {
+        var segmentId: String?
+        var offsetMs: Int64
+        var atMs: Int64
+    }
+    private var clockAnchor: ClockAnchor?
+
+    /// Moves the anchor to this batch when it is at least as live as the anchor allows for, and
+    /// returns the anchor to place it with.
+    ///
+    /// A batch's own offset is its arrival minus its newest frame's sample time, so it can only
+    /// be too LATE — never early. The smallest offset seen is the live one; a bigger one is audio
+    /// that waited somewhere. Two allowances keep that honest:
+    ///
+    /// - The watch's sample clock drifts against the phone's (it loses about a minute an hour),
+    ///   so the live offset creeps; the anchor follows a batch whose offset is within
+    ///   `driftAllowance` of the time since it was set.
+    /// - A batch later than `maxLatenessMs` is not late audio, it is a different clock — a new
+    ///   stream whose counter started again, a segment we had not seen — and re-anchors outright,
+    ///   as does a new segment.
+    private func reanchor(segmentId: String?, newestSampleIndex: UInt64, receivedAtMs: Int64)
+        -> ClockAnchor
+    {
+        let candidate = ClockAnchor(
+            segmentId: segmentId, offsetMs: receivedAtMs - sampleMs(newestSampleIndex),
+            atMs: receivedAtMs)
+        guard let anchor = clockAnchor, anchor.segmentId == segmentId else {
+            clockAnchor = candidate
+            return candidate
+        }
+        let allowed = anchor.offsetMs + max(receivedAtMs - anchor.atMs, 0) / Self.driftAllowanceDivisor
+        if candidate.offsetMs <= allowed || candidate.offsetMs - allowed > Self.maxLatenessMs {
+            clockAnchor = candidate
+            return candidate
+        }
+        return anchor
+    }
+
+    /// Milliseconds of audio before `sampleIndex` on the stream's own clock.
+    private func sampleMs(_ sampleIndex: UInt64) -> Int64 {
+        let samplesPerMs = max(1, Int64(frameSamples) / max(frameDurationMs, 1))
+        return Int64(sampleIndex / UInt64(samplesPerMs))
+    }
+
+    /// The anchor may creep by one part in this many of the time since it was set (3.3 %; the
+    /// measured drift is about 1.7 %).
+    static let driftAllowanceDivisor: Int64 = 30
+    /// Longer than the watch ever holds audio (five minutes) plus a slow drain.
+    static let maxLatenessMs: Int64 = 6 * 60_000
 
     /// Records a span with no received audio. `silence` = true marks voice-activity silence the
     /// watch withheld to save power: it renders as quiet (flat) bars, never as an amber gap,
@@ -189,10 +246,9 @@ public actor LiveAudioMonitor {
     ) {
         let duration = min(max(approxDurationMs, barMs), windowMs)
         var trailingEdgeMs = receivedAtMs
-        if let sampleIndex, let latest = latestFrame, sampleIndex <= latest.sampleIndex {
-            let samplesPerMs = max(1, frameSamples / Int(frameDurationMs))
-            let behindMs = Int64((latest.sampleIndex - sampleIndex) / UInt64(samplesPerMs))
-            let startMs = latest.timeMs - behindMs
+        // On the same anchor as the frames, so a gap and the audio around it share one axis.
+        if let sampleIndex, let anchor = clockAnchor {
+            let startMs = sampleMs(sampleIndex) + anchor.offsetMs
             trailingEdgeMs = min(receivedAtMs, startMs + duration)
         }
         pending.append(
@@ -376,10 +432,13 @@ public actor LiveAudioMonitor {
         return accum
     }
 
+    /// Drops pending entries more than one window behind the newest. By time, not position:
+    /// held audio is appended after newer live audio and dated before it.
     private func trimPending() {
-        guard let newest = pending.last?.timeMs else { return }
-        while let first = pending.first, first.timeMs < newest - windowMs {
-            pending.removeFirst()
+        guard let newest = pending.map(\.timeMs).max() else { return }
+        let edge = newest - windowMs
+        if pending.contains(where: { $0.timeMs < edge }) {
+            pending.removeAll { $0.timeMs < edge }
         }
     }
 

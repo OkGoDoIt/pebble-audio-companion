@@ -293,11 +293,24 @@ public final class TranscriptionQueue: Sendable {
         }
     }
 
+    /// Settles a task with a transcript.
+    ///
+    /// When the row had been completed before — a requeue of a recording that grew after it was
+    /// transcribed, or a re-transcribe the person asked for — these words REPLACE earlier ones,
+    /// and everything written from the earlier ones has to hear about it in the same transaction
+    /// (`TranscriptReplacement.wordsChanged`): a final title and summary written from the first
+    /// minute of a fifteen-minute recording are otherwise final for good, and the day's recap
+    /// counts the recording as already read. `providerId` is the evidence: only this method sets
+    /// it, and nothing clears it, so a row carries one exactly when it has completed before.
     @discardableResult
     public func markComplete(
         _ segmentId: String, result: RoutedTranscription, standInFor: String? = nil
     ) throws -> TranscriptionTask? {
-        try update(segmentId) { task in
+        try database.writer.write { db in
+            guard let task = try TranscriptionTask.fetchOne(db, key: segmentId) else {
+                return nil
+            }
+            let replacesEarlierWords = task.providerId != nil
             var next = task
             next.state = .complete
             next.lastError = nil
@@ -306,6 +319,18 @@ public final class TranscriptionQueue: Sendable {
             next.modelUsed = result.modelUsed
             next.standInFor = standInFor
             next.rehearAttempts = nil
+            next.updatedAtMs = nowMs()
+            try next.update(db)
+            if replacesEarlierWords {
+                // Never at the transcript's expense: in its own savepoint, so a schema that
+                // cannot take the invalidation (the annotation columns are added by the
+                // enrichment store on first use) leaves the derived text as it was and the
+                // transcript still lands.
+                try? db.inSavepoint {
+                    try TranscriptReplacement.wordsChanged(db, segmentIds: [segmentId])
+                    return .commit
+                }
+            }
             return next
         }
     }

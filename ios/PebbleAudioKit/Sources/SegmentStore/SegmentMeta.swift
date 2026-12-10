@@ -307,6 +307,21 @@ public struct SegmentMeta: Equatable, Sendable {
     public var isFullyTranscribed: Bool {
         transcriptionState == .complete || transcriptionState == .noSpeech
     }
+
+    /// Whether a durable transcript on disk describes this segment AS IT NOW STANDS, so it may
+    /// stand in for the live preview and supersede it.
+    ///
+    /// Not the same question as "is there a transcript file". A segment the app closed as
+    /// interrupted on a relaunch can be transcribed within seconds and then reattached by the
+    /// watch's RESUME: it records on for another quarter of an hour with the first minute's
+    /// transcript still in the store. Reading that file as the segment's transcript dropped the
+    /// live preview for the open recording and showed the first minute's words followed by
+    /// "quiet" for everything after. An open segment therefore never has a current transcript,
+    /// and a closed one only once its transcription has settled again (the reattach resets the
+    /// state to Pending, and it stays there until the requeued run lands).
+    public var hasCurrentTranscript: Bool {
+        !isOpen && isFullyTranscribed
+    }
 }
 
 extension SegmentMeta: Codable {

@@ -144,6 +144,14 @@ struct TranscriptLayout: Equatable {
                 runTurn = nil
                 rows.append(Row(id: marker.id, content: .moment(marker)))
                 gaps.append(Self.blockGap)
+            case .pending(let marker):
+                // Only the live screen has these, and it cites nothing. Drawn with the calm
+                // marker the quiet rows use: the existing motif for "no words here", with its
+                // own words.
+                closeBand()
+                runTurn = nil
+                rows.append(Row(id: marker.id, content: .quiet(marker)))
+                gaps.append(Self.blockGap)
             }
         }
         closeBand()

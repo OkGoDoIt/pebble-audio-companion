@@ -199,11 +199,81 @@ public actor TranscriptionService {
                 "requeued \(requeued.count) \"no speech\" verdict(s) from before they were "
                     + "attributed; some were an interrupted model read as silence")
         }
+        // One read of the queue for the whole library: the stale test needs every closed
+        // segment's task, including the ones whose sidecar already (wrongly) says Complete, and
+        // one `load` per segment is thousands of queries on a real library.
+        let tasks = Dictionary(
+            (try queue.all()).map { ($0.segmentId, $0) }, uniquingKeysWith: { first, _ in first })
+        let stale = Self.settledBeforeLastClose(closed, task: { tasks[$0] })
+        let chosen = try await requeueStale(stale)
+        let skipped = Set(stale.map(\.segmentId)).subtracting(chosen)
+        let closedAt = Dictionary(
+            closed.map { ($0.segmentId, $0.closedAtMs) }, uniquingKeysWith: { first, _ in first })
         try processor.enqueueClosedSegments(
-            closed.filter { !$0.isFullyTranscribed }.map(\.segmentId))
+            closed.filter { !$0.isFullyTranscribed && !skipped.contains($0.segmentId) }
+                .map(\.segmentId),
+            closedAtMs: { closedAt[$0] ?? nil })
         lastFullClosedReconciliationMs = clock.nowMs
         lastClosedReconciliationMs = lastFullClosedReconciliationMs
     }
+
+    /// Closed segments whose task was settled before their last close — recordings a RESUME
+    /// reattached after their interrupted prefix had been transcribed, so the transcript on disk
+    /// covers only that prefix (`TranscriptionProcessor.settledBeforeLastClose` has the rule and
+    /// why it cannot match an ordinary segment). Newest close first, so a bounded pass repairs
+    /// what someone is most likely to look at.
+    static func settledBeforeLastClose(
+        _ closed: [SegmentMeta], task: (String) throws -> TranscriptionTask?
+    ) rethrows -> [SegmentMeta] {
+        try closed
+            .filter { meta in
+                guard !meta.isOpen, let settled = try task(meta.segmentId) else { return false }
+                return TranscriptionProcessor.settledBeforeLastClose(
+                    settled, closedAtMs: meta.closedAtMs)
+            }
+            .sorted { ($0.closedAtMs ?? 0) > ($1.closedAtMs ?? 0) }
+    }
+
+    /// Requeues up to `staleRequeueLimitPerPass` of `stale` to be transcribed in full, and says so
+    /// in the log. Returns the ids it requeued.
+    ///
+    /// Bounded because this also REPAIRS: every segment that grew after its transcript before the
+    /// rule existed was re-announced as Complete, and the first reconciliation finds all of them
+    /// at once. Ten a pass (a pass at launch and one every fifteen minutes) drains a backlog of
+    /// dozens within the hour without one pass sending a library's worth of audio anywhere, and
+    /// the queue runs them behind newer work (their tasks keep their original creation time).
+    ///
+    /// Speaker names given to the old transcript's "Speaker 1" are anchored on its audio first,
+    /// exactly as a re-transcribe the person asks for does: the new transcript numbers its
+    /// speakers afresh, and its "Speaker 1" may be somebody else.
+    @discardableResult
+    func requeueStale(_ stale: [SegmentMeta]) async throws -> Set<String> {
+        guard !stale.isEmpty else { return [] }
+        let chosen = Array(stale.prefix(Self.staleRequeueLimitPerPass))
+        for meta in chosen {
+            let names = try await LegacySpeakerMigration.anchorBeforeReprocessing(
+                segmentId: meta.segmentId,
+                transcript: transcriptStore.loadWithoutWords(meta.segmentId),
+                database: database, nowMs: clock.nowMs)
+            if names.unanchoredAssignments > 0 {
+                log.write(
+                    "transcribing \(meta.segmentId) again: \(names.unanchoredAssignments) old "
+                        + "speaker assignment(s) need review; no reliable audio range")
+            }
+        }
+        try processor.enqueueClosedSegments(
+            chosen.map(\.segmentId),
+            closedAtMs: { id in chosen.first { $0.segmentId == id }?.closedAtMs })
+        let waiting = stale.count - chosen.count
+        log.write(
+            "transcribing \(chosen.count) recording(s) again in full: they kept recording after "
+                + "their first transcript was made (\(chosen.map(\.segmentId).joined(separator: ", ")))"
+                + (waiting > 0 ? "; \(waiting) more next pass" : ""))
+        return Set(chosen.map(\.segmentId))
+    }
+
+    /// See `requeueStale`.
+    static let staleRequeueLimitPerPass = 10
 
     /// Ordinary full passes handle new closures first. The more expensive repairs still run at
     /// startup and periodically, including the legacy unattributed "no speech" repair.
@@ -233,8 +303,15 @@ public actor TranscriptionService {
                 .map(\.segmentId)
                 .filter { try queue.load($0) == nil }
             try processor.enqueueClosedSegments(fresh)
+            // A segment that just closed for the SECOND time — a reattached recording finishing —
+            // already has a task, settled on its first close, so the filter above skips it. It is
+            // requeued here rather than left for the next full reconciliation, which could be a
+            // quarter of an hour away and would show its stale prefix as final meanwhile.
+            let stale = try Self.settledBeforeLastClose(
+                recent.filter { $0.frameCount > 0 }, task: { try queue.load($0) })
+            let requeued = try await requeueStale(stale)
             if reconcile { lastClosedReconciliationMs = clock.nowMs }
-            return fresh.count
+            return fresh.count + requeued.count
         } catch {
             await store.restoreNewlyClosedSegments(recent.map(\.segmentId))
             throw error

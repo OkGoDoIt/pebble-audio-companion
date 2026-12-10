@@ -138,7 +138,9 @@ public final class SonioxRealtimeProvider: StreamingTranscriptionProvider {
                         }
                         let finished = message.finished ?? false
                         continuation.yield(
-                            accumulator.accept(tokens: message.tokens ?? [], finished: finished)
+                            accumulator.accept(
+                                tokens: message.tokens ?? [], finished: finished,
+                                audioProcessedMs: message.finalAudioProcMs)
                         )
                         if finished { break receiveLoop }
                     }
@@ -217,12 +219,16 @@ public final class SonioxRealtimeProvider: StreamingTranscriptionProvider {
         var finished: Bool?
         var errorCode: Int?
         var errorMessage: String?
+        /// Audio Soniox has finalized, in ms from the stream's start. Read when present and never
+        /// required: a frame without it decodes exactly as before.
+        var finalAudioProcMs: Int64?
 
         enum CodingKeys: String, CodingKey {
             case tokens
             case finished
             case errorCode = "error_code"
             case errorMessage = "error_message"
+            case finalAudioProcMs = "final_audio_proc_ms"
         }
 
         /// Hand-written and forgiving on purpose. The one message we most need to read is the
@@ -234,6 +240,8 @@ public final class SonioxRealtimeProvider: StreamingTranscriptionProvider {
             self.tokens = try? container.decodeIfPresent([SonioxRtToken].self, forKey: .tokens)
             self.finished = try? container.decodeIfPresent(Bool.self, forKey: .finished)
             self.errorMessage = try? container.decodeIfPresent(String.self, forKey: .errorMessage)
+            self.finalAudioProcMs =
+                (try? container.decodeIfPresent(Int64.self, forKey: .finalAudioProcMs)) ?? nil
             if let code = try? container.decodeIfPresent(Int.self, forKey: .errorCode) {
                 self.errorCode = code
             } else {
@@ -337,7 +345,9 @@ public final class SonioxRealtimeAccumulator {
         self.diarization = diarization
     }
 
-    public func accept(tokens: [SonioxRtToken], finished: Bool) -> StreamingTranscriptUpdate {
+    public func accept(
+        tokens: [SonioxRtToken], finished: Bool, audioProcessedMs: Int64? = nil
+    ) -> StreamingTranscriptUpdate {
         var partial = ""
         for token in tokens where !token.text.isEmpty {
             if token.isFinal {
@@ -350,7 +360,8 @@ public final class SonioxRealtimeAccumulator {
             finalText: finalTokens.map(\.text).joined().trimmed,
             partialText: partial.trimmed,
             segments: diarization ? groupBySpeaker(finalTokens) : [],
-            isFinal: finished
+            isFinal: finished,
+            audioProcessedMs: audioProcessedMs
         )
     }
 

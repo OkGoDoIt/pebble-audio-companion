@@ -322,8 +322,11 @@ public actor SegmentStore: SegmentSink {
         continued.closeReason = nil
         continued.closedAtMs = nil
         // The segment is recording again, so any transcript made from its interrupted prefix
-        // is stale. Reset to Pending; enqueueClosedSegments requeues the terminal queue task
-        // after the final close (a terminal task would otherwise block re-transcription).
+        // is stale. Reset to Pending. After the final close the transcription service requeues
+        // the terminal queue task because it settled BEFORE that close
+        // (`TranscriptionProcessor.settledBeforeLastClose`); the transcript file still on disk
+        // is not evidence of anything. Until then nothing may treat that file as this
+        // segment's transcript (`SegmentMeta.hasCurrentTranscript`).
         continued.transcriptionState = .pending
         try writeMetaAtomically(continued)
         current = OpenSegment(

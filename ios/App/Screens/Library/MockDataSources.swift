@@ -570,6 +570,10 @@ final class MockWorld {
                 marker.startedAt = at
                 marker.segmentId = member(conversationId, offset < half ? 1 : 2)
                 return .moment(marker)
+            case .pending(var marker):
+                marker.startedAt = at
+                marker.segmentId = member(conversationId, offset < half ? 1 : 2)
+                return .pending(marker)
             }
         }
     }

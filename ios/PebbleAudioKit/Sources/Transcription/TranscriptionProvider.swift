@@ -132,17 +132,24 @@ public struct StreamingTranscriptUpdate: Sendable, Equatable {
     public let partialText: String
     public let segments: [TranscriptSegment]
     public let isFinal: Bool
+    /// How much of the audio streamed so far the provider has FINISHED with, in ms from the
+    /// stream's start: everything before it is in `finalText`/`segments`, words or not. Nil when
+    /// the provider does not say. This is what lets the live screen tell a stretch the socket
+    /// heard and found silent from one it has not got to yet (`CloudLiveTranscriber`).
+    public let audioProcessedMs: Int64?
 
     public init(
         finalText: String,
         partialText: String = "",
         segments: [TranscriptSegment] = [],
-        isFinal: Bool = false
+        isFinal: Bool = false,
+        audioProcessedMs: Int64? = nil
     ) {
         self.finalText = finalText
         self.partialText = partialText
         self.segments = segments
         self.isFinal = isFinal
+        self.audioProcessedMs = audioProcessedMs
     }
 
     /// Best-effort display text: stable transcript plus the volatile tail.

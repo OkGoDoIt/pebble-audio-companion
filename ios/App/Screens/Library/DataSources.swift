@@ -215,6 +215,10 @@ enum TranscriptItem: Equatable, Identifiable {
     case missing(TranscriptMarker)
     /// A moment the person marked as important on the watch.
     case moment(TranscriptMarker)
+    /// Stored audio of a recording still being made that has not been transcribed yet
+    /// ("Transcribing…"). Drawn like a quiet marker — a calm line between hairlines — but it is
+    /// NOT quiet, and nothing that reads quiet rows may treat it as such.
+    case pending(TranscriptMarker)
 
     var id: String {
         switch self {
@@ -222,13 +226,14 @@ enum TranscriptItem: Equatable, Identifiable {
         case .quiet(let marker): return marker.id
         case .missing(let marker): return marker.id
         case .moment(let marker): return marker.id
+        case .pending(let marker): return marker.id
         }
     }
 
     var startedAt: Date? {
         switch self {
         case .turn(let turn): return turn.startedAt
-        case .quiet(let marker), .missing(let marker), .moment(let marker):
+        case .quiet(let marker), .missing(let marker), .moment(let marker), .pending(let marker):
             return marker.startedAt
         }
     }

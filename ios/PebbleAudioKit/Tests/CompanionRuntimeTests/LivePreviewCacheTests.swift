@@ -65,8 +65,9 @@ private final class FakeLocalProvider: TranscriptionProvider, @unchecked Sendabl
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = LivePreviewCache()
         let transcribed = Box(false)
+        let open = Box<String?>("seg-live")
         let transcriber = LiveTranscriber(
-            openSegmentId: { "seg-live" },
+            openSegmentId: { open.value },
             readMeta: { [self] id in id == "seg-live" ? openMeta(id, frameCount: 200) : nil },
             readFrames: { [self] _ in frames(200) },
             router: TranscriptionModeRouter(
@@ -86,9 +87,11 @@ private final class FakeLocalProvider: TranscriptionProvider, @unchecked Sendabl
         #expect(try await service.localLivePass())
         #expect(cache.text(for: "seg-live") == "hello from the open segment")
 
-        // …and it never outlives the audio it describes: once the durable transcript lands, the
-        // prune empties the mirror too, so no enrichment pass can be handed stale live text for a
-        // segment that now has a real transcript.
+        // …and it never outlives the audio it describes: once the segment has closed and its
+        // durable transcript lands, the prune empties the mirror too, so no enrichment pass can be
+        // handed stale live text for a segment that now has a real transcript. (Only once it has
+        // closed: a transcript of a segment still recording covers at most a prefix of it.)
+        open.value = nil
         transcribed.value = true
         _ = try await service.localLivePass()
         #expect(cache.text(for: "seg-live") == nil)

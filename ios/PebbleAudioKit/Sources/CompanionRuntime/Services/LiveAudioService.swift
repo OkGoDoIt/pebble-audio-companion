@@ -72,22 +72,21 @@ public actor LiveAudioService {
     /// Chunk-based live preview: one chunk, then prune anything the durable transcript
     /// superseded.
     ///
-    /// Cost: this path now follows the user's transcription mode, so in a remote mode a chunk
-    /// can go to the cloud. While the realtime socket is actually delivering text for the open
-    /// segment it owns that audio outright — the chunk path stands down and only advances its
-    /// cursor, so the same seconds are never transcribed (or billed) twice, and a takeover after
-    /// a socket failure resumes at the handoff instead of re-running the whole segment.
+    /// Cost: this path follows the user's transcription mode, so in a remote mode a chunk can go
+    /// to the cloud. The audio the realtime socket has taken (`CloudLiveTranscriber.claim`) is
+    /// handed over as excluded, by sample range, so the same seconds are never transcribed (or
+    /// billed) twice. Everything else stored is fair game, oldest first — including what arrived
+    /// while the app was in the background or held on the watch, which the socket never heard
+    /// even when it is delivering on the audio after it. (This used to stand the chunk path down
+    /// entirely while the socket delivered, and mark every stored frame as covered: the stretch
+    /// recorded while the socket was closed was skipped for good.)
     public func localLivePass() async throws -> Bool {
         guard let localLive else { return false }
-        if let streaming = await cloudLive?.deliveringSegmentId(),
-            await store.openSegmentId == streaming
-        {
-            await localLive.markCoveredByOtherSource()
-            await localLive.prune(hasFinalTranscript: hasDurableTranscript)
-            await publishPreviews()
-            return false
+        var claimed = SampleRanges()
+        if let cloudLive, let open = await store.openSegmentId {
+            claimed = await cloudLive.claim(for: open)
         }
-        let worked = try await localLive.processOnce()
+        let worked = try await localLive.processOnce(excluding: claimed)
         await localLive.prune(hasFinalTranscript: hasDurableTranscript)
         await publishPreviews()
         return worked
@@ -102,8 +101,8 @@ public actor LiveAudioService {
 
     /// Mirrors both transcribers' previews into the sync-readable cache.
     ///
-    /// The merge is the same one the live screen and the widget show — cloud first, then whatever
-    /// the chunk path covered after it — so nothing derived from this cache can disagree with what
+    /// The merge is the same one the live screen and the widget show — both sources' text as one
+    /// union in time — so nothing derived from this cache can disagree with what
     /// the person is watching on the Recording-now screen.
     private func publishPreviews() async {
         guard let previewCache else { return }

@@ -720,6 +720,13 @@ enum Copy {
             + "transcribed."
         static let pause = "Pause"
         static let stop = "Stop"
+        /// A stretch of the live transcript whose audio is on the phone and has not been through
+        /// transcription yet — held on the watch and sent late, or recorded while the app was
+        /// away. Never "quiet": nobody has listened to it.
+        static let transcribing = "Transcribing…"
+        /// The same stretch while live transcription is off or not working, when "Transcribing…"
+        /// would promise something that is not happening. The status line says why.
+        static let notTranscribedYet = "Not transcribed yet"
     }
 
     // ─────────────────────────────────────────────────────────────────────────

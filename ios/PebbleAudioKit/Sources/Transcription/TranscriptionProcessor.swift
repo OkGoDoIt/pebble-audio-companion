@@ -70,11 +70,29 @@ public final class TranscriptionProcessor: Sendable {
     /// disk the work was already done and only the bookkeeping was lost, which is repaired by
     /// re-announcing the terminal state — cheap, and it terminates. Only a genuinely absent
     /// transcript is worth doing again.
-    public func enqueueClosedSegments(_ segmentIds: some Sequence<String>) throws {
+    ///
+    /// EXCEPT when the work was finished before the segment's last close
+    /// (`settledBeforeLastClose`). That is a segment a RESUME reattached after its interrupted
+    /// prefix had been transcribed: it went on recording, closed again, and the transcript on
+    /// disk covers the minute before the reattach and none of what came after. "The transcript
+    /// exists" is true and means nothing there — re-announcing it made a one-minute transcript
+    /// the final word on a fifteen-minute recording. Those are requeued and heard in full.
+    ///
+    /// `closedAtMs` reads the segment's own close time. A caller that cannot supply it gets the
+    /// old behaviour, never a requeue.
+    public func enqueueClosedSegments(
+        _ segmentIds: some Sequence<String>,
+        closedAtMs: (String) -> Int64? = { _ in nil }
+    ) throws {
         for segmentId in segmentIds {
             let existing = try queue.load(segmentId)
             guard let existing, existing.state == .complete || existing.state == .noSpeech else {
                 try queue.enqueue(segmentId)
+                continue
+            }
+            if Self.settledBeforeLastClose(existing, closedAtMs: closedAtMs(segmentId)) {
+                try queue.requeue(segmentId)
+                onStateChanged(segmentId, .pending)
                 continue
             }
             // `.noSpeech` is terminal with no transcript to check: there was nothing to write.
@@ -86,6 +104,36 @@ public final class TranscriptionProcessor: Sendable {
                 onStateChanged(segmentId, .pending)
             }
         }
+    }
+
+    /// The segment closed AFTER the work that settled its task was finished, so that work was
+    /// done on a shorter recording than the one that now exists.
+    ///
+    /// Why this test and not another:
+    ///
+    /// - A task is only ever run on a CLOSED segment (`processNext` refuses an open one, and a
+    ///   result that lands after a reattach is thrown away), and `updatedAtMs` is stamped by the
+    ///   terminal write. So on every segment that has been closed once, the task settles after
+    ///   `closedAtMs`. The only way for `closedAtMs` to move past it is for the segment to be
+    ///   reopened and closed again — which is exactly the case that makes the work stale.
+    /// - It reads the queue's own record of when the work finished, not the sidecar's
+    ///   transcription state. A crash between the queue going terminal and the sidecar write
+    ///   leaves the sidecar saying Pending with a task that settled after the close: that is
+    ///   bookkeeping, and it is still repaired by re-announcing, not by paying again.
+    /// - Migration backfills its terminal rows at import time, after the imported close, and
+    ///   recovery only stamps `closedAtMs` on segments that were still open — so neither can
+    ///   produce a settle time that predates the close.
+    ///
+    /// A clock that steps backwards between a close and the end of its transcription could make
+    /// one segment match once; after its re-run the task settles after the close and the test is
+    /// false again, so it cannot loop.
+    public static func settledBeforeLastClose(
+        _ task: TranscriptionTask, closedAtMs: Int64?
+    ) -> Bool {
+        guard task.state == .complete || task.state == .noSpeech, let closedAtMs else {
+            return false
+        }
+        return task.updatedAtMs < closedAtMs
     }
 
     /// `TranscriptionQueue.requeueUnexplainedNoSpeech`, mirrored to the segment store.

@@ -156,7 +156,11 @@ final class LiveWorld {
             for member in members {
                 let segmentId = member.segmentId
                 guard let meta = metas[segmentId] else { continue }
-                let stored = transcripts[segmentId]?.piece(member)
+                // A recording still being made has no transcript yet, whatever the store holds:
+                // a file there is what was transcribed before a RESUME reattached it, the first
+                // minute of what is now a longer recording, and shown here it ended in a "quiet"
+                // row over everything since (`SegmentMeta.hasCurrentTranscript`).
+                let stored = meta.isOpen ? nil : transcripts[segmentId]?.piece(member)
                 if let stored {
                     result.provider = stored.providerId
                     result.transcribedAtMs = max(result.transcribedAtMs ?? 0, stored.createdAtMs)

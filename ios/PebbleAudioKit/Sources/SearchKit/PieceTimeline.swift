@@ -78,6 +78,10 @@ public struct PieceTimeline: Sendable {
 
 /// Builds the rows for one piece of a segment from whatever text exists for it.
 ///
+/// `pending` is the live screen's: stretches of stored audio (WALL offsets into the segment)
+/// that no transcriber has heard yet, shown as such and never as quiet
+/// (`transcriptTimelineItems`).
+///
 /// `segments` and `words` are on `timebase` and in the SEGMENT's clock — the piece's bounds are
 /// on it too — and may be the whole segment's: anything outside the piece is dropped here, so a
 /// caller cannot show a neighbour's words by forgetting to cut first. A turn (and a word) belongs
@@ -89,7 +93,8 @@ public func pieceTimeline(
     clock: SegmentMediaClock,
     segments: [TranscriptSegment],
     words: [TranscriptWord] = [],
-    timebase: TranscriptTimebase
+    timebase: TranscriptTimebase,
+    pending: [Range<Int64>] = []
 ) -> PieceTimeline {
     let window = pieceWallWindow(member, clock: clock)
     // Whether the durable path can be converted at all. When a segment's gap records do not
@@ -171,7 +176,7 @@ public func pieceTimeline(
     // meta, so it is told which stretch of the segment this is.
     let items = transcriptTimelineItems(
         meta: meta, segments: cleaned.segments, words: cleaned.words,
-        suppressedLoops: cleaned.loops, window: window)
+        suppressedLoops: cleaned.loops, window: window, pending: pending)
     return PieceTimeline(
         items: items, words: cleaned.words, convertsFromMedia: convertsFromMedia,
         passesMediaThrough: passesMediaThrough, window: window)

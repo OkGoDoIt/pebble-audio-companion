@@ -709,7 +709,11 @@ final class AppComposition {
             },
             logNote: { note in
                 AppRuntimeLog.shared.record(note)
-            }
+            },
+            // Every preview is timed from the segment's first sample. The socket can open in the
+            // middle of a recording (back from the background, after a relaunch), so the first
+            // frame it sees is not that sample.
+            segmentFirstSample: { files.readMeta($0)?.firstSampleIndex }
         )
         self.cloudLive = cloudLive
         let audioExporter = AudioExportManager(
@@ -732,7 +736,13 @@ final class AppComposition {
                 decoder: SpeexLiveFrameDecoder(),
                 frameSource: { files.readFrames($0).map(\.payload) }
             ),
-            hasDurableTranscript: { transcripts.load($0) != nil },
+            // "Superseded by a durable transcript" means one that covers the segment as it now
+            // stands — never merely a file in the store. A recording the app closed on a relaunch
+            // can be transcribed in seconds and then reattached by the watch, and the first
+            // minute's transcript used to prune the live preview of the quarter of an hour that
+            // followed (`SegmentMeta.hasCurrentTranscript`). A segment that is gone has nothing
+            // left to preview.
+            hasDurableTranscript: { files.readMeta($0)?.hasCurrentTranscript ?? true },
             automaticWavExportEnabled: { settingsBox.automaticWavExportEnabled },
             // Fills the mirror the enrichment pass reads; see `LivePreviewCache`.
             previewCache: livePreviews,

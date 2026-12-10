@@ -34,11 +34,12 @@ final class LiveTodayDataSource {
     /// The monitor's raw bars, kept in kit form so the row can be re-placed on the time axis at
     /// every publish — a snapshot built ten seconds ago must not be redrawn as if it were now.
     private var liveBars: [LiveAudio.WaveformBar] = []
-    /// How far transcription has got, per segment, as an exclusive stream sample index
-    /// (`UInt64.max` once a durable transcript exists). This is what turns a live bar from
+    /// What transcription has heard, per segment, as stream sample ranges (everything, once a
+    /// durable transcript covers the segment as it stands). This is what turns a live bar from
     /// captured to transcribed — without it the row had no path to the transcribed colour at
-    /// all and stayed lilac no matter how well live transcription was keeping up.
-    private var transcribedThrough: [String: UInt64] = [:]
+    /// all and stayed lilac no matter how well live transcription was keeping up. Ranges, not a
+    /// boundary: audio held on the watch and sent late is heard after what came later.
+    private var transcribedThrough: [String: SampleRanges] = [:]
     /// Wall clock of the last transcription-boundary poll, so the 4 Hz waveform tick re-reads the
     /// live previews about once a second instead of on every frame.
     private var lastBoundaryPollMs: Int64 = 0
@@ -267,8 +268,12 @@ final class LiveTodayDataSource {
         let status = Self.status(composition)
         // The row's live-silence fill is gated on exactly the claim the card makes, so a quiet
         // minute can never be drawn as quiet under a headline that says we are not hearing the
-        // watch — and the fill stops the moment "Recording" does.
-        await composition.monitor.setStreamLive(status.family == .recording)
+        // watch — and the fill stops the moment "Recording" does. Not while the watch is HOLDING
+        // audio either: the seconds it has not sent yet are audio on their way, not silence, and
+        // drawing them as the faint quiet tick was the dotted stretch under a held recording.
+        let verdict = composition.runtime.streamEvidence.value.verdict(nowMs: nowMs)
+        await composition.monitor.setStreamLive(
+            status.family == .recording && verdict != .watchHoldsAudio)
 
         todaySnapshotValue = TodaySnapshot(
             status: status,
@@ -323,16 +328,20 @@ final class LiveTodayDataSource {
         let started = Date(timeIntervalSince1970: Double(live.startMs) / 1000)
 
         // Both live sources can have produced text for the open segment — the realtime socket
-        // while it was up, the chunk path before it connected or after it died — so the screen
-        // shows their union rather than dropping one, and names whichever produced the newest
-        // words.
+        // while it was up, the chunk path for whatever it never heard — so the screen shows
+        // their union rather than dropping one, and names whichever produced the newest words.
         var preview: LiveTranscriptPreview?
-        if let openSegmentId {
-            preview = LiveTranscriptPreview.merged(
-                cloud: await composition.cloudLive.previews[openSegmentId],
-                local: await composition.localLive.previewFor(openSegmentId)
-            )
-        }
+        if let openSegmentId { preview = await mergedPreview(openSegmentId) }
+        // Stored audio no transcriber has heard yet gets a row of its own, worded for whether
+        // live transcription is actually working — and none at all when transcription was never
+        // set up, where the status line already says so and every stretch would be one.
+        let status = liveStatus()
+        let pendingLabel: String? =
+            switch status {
+            case .transcriptsOff: nil
+            case .liveTranscriptionDown: Copy.Live.notTranscribedYet
+            case .listening, .quiet, .notHearingWatch: Copy.Live.transcribing
+            }
 
         let detail = try? await composition.runtime.library.conversation(id: live.id)
         let assignments =
@@ -359,23 +368,39 @@ final class LiveTodayDataSource {
             guard let meta = metas[member.segmentId] else { continue }
             if zone == nil { zone = TranscriptItems.timeZone(meta) }
             let isOpen = member.segmentId == openSegmentId
+            memberIds.insert(member.segmentId)
+            // A transcript in the store counts only if it covers the segment AS IT NOW STANDS
+            // (`SegmentMeta.hasCurrentTranscript`). After a relaunch mid-recording the segment
+            // can be closed, transcribed within seconds, and then reattached by the watch: the
+            // file holds the first minute, the recording runs on for a quarter of an hour, and
+            // reading the file as the transcript showed that minute and then "quiet" for the
+            // rest. An open segment always renders from the live preview; a closed one renders
+            // from it too until its transcription has settled again.
+            // Settled includes "no speech", which has no transcript file and needs none.
+            let settled = !isOpen && meta.hasCurrentTranscript
+            let memberPreview =
+                settled ? nil
+                : isOpen ? preview : await mergedPreview(member.segmentId)
+            // A closed member with neither shows what the store has — a migrated recording, or
+            // one whose preview has already been let go — rather than nothing. Never the open one.
+            let stored =
+                settled || (!isOpen && memberPreview == nil) ? durables[member.segmentId] : nil
             // Cut to the conversation's piece of the segment; `TranscriptItems.member` is told
             // the piece too, which is what cuts the live preview (on the wall clock, where
             // `piece` cannot reach) and the quiet and missing rows.
-            let durable = durables[member.segmentId]?.piece(member)
-            memberIds.insert(member.segmentId)
+            let durable = stored?.piece(member)
             // A finished transcript covers its whole segment, so every bar of it is transcribed.
-            if durable != nil { transcribedThrough[member.segmentId] = .max }
-            // Durable text wins wherever it exists — it is the same text this conversation
-            // will keep. The preview only covers the segment still being recorded.
+            if settled { transcribedThrough[member.segmentId] = SampleRanges([0..<UInt64.max]) }
+            // Durable text wins wherever it is current — it is the same text this conversation
+            // will keep. The preview covers the recording still being made.
             let segments: [SearchKit.TranscriptSegment]
             if let durable {
                 segments = durable.segments.map {
                     SearchKit.TranscriptSegment(
                         text: $0.text, startMs: $0.startMs, endMs: $0.endMs, speaker: $0.speaker)
                 }
-            } else if isOpen, let preview {
-                segments = preview.segments.map {
+            } else if let memberPreview {
+                segments = memberPreview.segments.map {
                     SearchKit.TranscriptSegment(
                         text: $0.text, startMs: $0.startMs, endMs: $0.endMs, speaker: $0.speaker)
                 }
@@ -383,18 +408,29 @@ final class LiveTodayDataSource {
                 segments = []
             }
 
-            // No timings yet on the open segment: one unstamped, still-growing row. Text
-            // that cannot be placed goes to the piece that STARTS its segment (the rule
-            // `SegmentTranscript.piece` applies), so a piece that begins partway through
-            // shows nothing until the preview has timings to be cut by.
-            if isOpen, durable == nil, segments.isEmpty, let preview {
+            // No timings yet on the preview: one unstamped, still-growing row. Text that cannot
+            // be placed goes to the piece that STARTS its segment (the rule
+            // `SegmentTranscript.piece` applies), so a piece that begins partway through shows
+            // nothing until the preview has timings to be cut by.
+            if durable == nil, segments.isEmpty, let memberPreview,
+                !memberPreview.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 if member.startMediaMs == nil {
                     items.append(
                         contentsOf: TranscriptItems.untimedTail(
-                            segmentId: member.segmentId, text: preview.text))
+                            segmentId: member.segmentId, text: memberPreview.text))
                 }
                 continue
             }
+
+            // What of this member's stored audio nothing has heard yet: the stretch held on the
+            // watch and sent late, recorded while the app was away, or not reached yet after a
+            // relaunch. Only for the recording still being made, or a just-closed one still
+            // showing its preview — never over a settled one, or one whose transcription failed.
+            let unheard: [Range<Int64>] =
+                durable == nil && pendingLabel != nil && (isOpen || memberPreview != nil)
+                ? LiveTranscriptPreview.unheardWallMs(meta: meta, heard: memberPreview?.coverage)
+                : []
 
             let built = TranscriptItems.member(
                 segmentId: member.segmentId,
@@ -411,7 +447,9 @@ final class LiveTodayDataSource {
                 // provider the decoded frame log, gaps absent), while the live preview offsets
                 // each chunk by `sampleOffsetMs`, which counts wall samples.
                 timebase: durable != nil ? .media : .wall,
-                piece: member
+                piece: member,
+                pending: unheard,
+                pendingLabel: pendingLabel ?? Copy.Live.transcribing
             )
             var memberItems = built.items
             // Only the newest block of the open, not-yet-durable segment is still growing.
@@ -442,7 +480,7 @@ final class LiveTodayDataSource {
             items: items,
             timeZone: zone ?? .current,
             provenance: Self.liveProvenance(preview),
-            status: liveStatus(),
+            status: status,
             // Provisional while the conversation is open: `EnrichmentWorker`'s live pass writes
             // one once there is enough text and rewrites it as the text grows. The screen says
             // so; nil renders nothing rather than an empty card.
@@ -454,6 +492,14 @@ final class LiveTodayDataSource {
                 nowMs: nowMs,
                 timeZone: zone ?? .current
             )
+        )
+    }
+
+    /// Both live sources' text for one segment, as the screen shows it.
+    private func mergedPreview(_ segmentId: String) async -> LiveTranscriptPreview? {
+        LiveTranscriptPreview.merged(
+            cloud: await composition.cloudLive.previews[segmentId],
+            local: await composition.localLive.previewFor(segmentId)
         )
     }
 
@@ -541,15 +587,11 @@ final class LiveTodayDataSource {
         guard nowMs - lastBoundaryPollMs >= 1_000 else { return }
         lastBoundaryPollMs = nowMs
         guard let openSegmentId = composition.openSegment.value else { return }
-        let merged = LiveTranscriptPreview.merged(
-            cloud: await composition.cloudLive.previews[openSegmentId],
-            local: await composition.localLive.previewFor(openSegmentId)
-        )
-        guard let merged else { return }
+        guard let merged = await mergedPreview(openSegmentId) else { return }
         // Monotonic: a preview that briefly loses its tail (a socket dying mid-segment, a prune)
         // must not repaint seconds that were already shown as transcribed.
-        let previous = transcribedThrough[openSegmentId] ?? 0
-        transcribedThrough[openSegmentId] = max(previous, merged.lastSampleIndexExclusive)
+        let previous = transcribedThrough[openSegmentId] ?? SampleRanges()
+        transcribedThrough[openSegmentId] = previous.union(merged.coverage)
     }
 
     /// Bounded to the segments the live row can actually be drawing, so a long day's worth of
@@ -997,13 +1039,13 @@ extension LiveTodayDataSource: LiveDataSource {
 extension WaveformBar {
     /// The audio taxonomy, mapped from the kit's live monitor.
     ///
-    /// `transcribedThrough` is how far transcription has consumed each segment, as an exclusive
-    /// stream sample index. The kit reports what the AUDIO is and leaves transcription to the
-    /// display — but this mapping used to answer `.captured` unconditionally, so the transcribed
-    /// colour was unreachable from live data and the row stayed lilac however well live
-    /// transcription was doing. Every bar carries the highest sample index in its bucket, which
-    /// is exactly what the live preview's `lastSampleIndexExclusive` compares against.
-    init(kit bar: LiveAudio.WaveformBar, transcribedThrough: [String: UInt64]) {
+    /// `transcribedThrough` is what transcription has heard of each segment, as stream sample
+    /// ranges. The kit reports what the AUDIO is and leaves transcription to the display — but
+    /// this mapping used to answer `.captured` unconditionally, so the transcribed colour was
+    /// unreachable from live data and the row stayed lilac however well live transcription was
+    /// doing. Every bar carries the highest sample index in its bucket, which is looked up in
+    /// the live preview's `coverage`.
+    init(kit bar: LiveAudio.WaveformBar, transcribedThrough: [String: SampleRanges]) {
         let state: WaveformBar.State
         switch bar.state {
         case .recorded:
@@ -1018,12 +1060,12 @@ extension WaveformBar {
     }
 
     private static func isTranscribed(
-        _ bar: LiveAudio.WaveformBar, _ transcribedThrough: [String: UInt64]
+        _ bar: LiveAudio.WaveformBar, _ transcribedThrough: [String: SampleRanges]
     ) -> Bool {
-        guard let segmentId = bar.segmentId, let through = transcribedThrough[segmentId],
+        guard let segmentId = bar.segmentId, let heard = transcribedThrough[segmentId],
             let sample = bar.maxSampleIndex
         else { return false }
-        return sample < through
+        return heard.contains(sample)
     }
 }
 

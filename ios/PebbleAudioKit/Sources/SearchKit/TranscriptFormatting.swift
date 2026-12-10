@@ -327,16 +327,39 @@ public enum TranscriptTimelineItem: Equatable, Sendable {
         }
     }
 
+    /// Stored audio no transcriber has heard yet — a live recording's stretch that is still on
+    /// its way through transcription. Never quiet, never loss: it is neither, and saying either
+    /// would be a claim about audio nobody has listened to. Only a caller that knows what has
+    /// been heard produces these (the live screen); finished transcripts never do.
+    public struct Pending: Equatable, Sendable {
+        public var startMs: Int64
+        public var durationMs: Int64
+
+        public init(startMs: Int64, durationMs: Int64) {
+            self.startMs = startMs
+            self.durationMs = durationMs
+        }
+
+        public var endMs: Int64 { startMs + durationMs }
+    }
+
     case speech(Speech)
     case silenceBreak(Break)
     case pause(Pause)
+    case pending(Pending)
 
     public var startMs: Int64 {
         switch self {
         case .speech(let item): return item.startMs
         case .silenceBreak(let item): return item.startMs
         case .pause(let item): return item.startMs
+        case .pending(let item): return item.startMs
         }
+    }
+
+    public var asPending: Pending? {
+        if case .pending(let item) = self { return item }
+        return nil
     }
 
     public var asSpeech: Speech? {
@@ -399,6 +422,12 @@ let gapCollapseWindowMs: Int64 = 5_000
 /// the quiet it actually was, and says how many lines it stands for. Callers that pass nothing
 /// get exactly the behavior they had before suppression existed.
 ///
+/// `pending` is for a caller rendering a transcript that is still being made: stretches of
+/// stored audio (wall offsets into the segment) that no transcriber has heard yet. Each becomes
+/// a `.pending` row, and nothing is called quiet across one — not the gap between the turns on
+/// either side of it, not the watch's quiet records inside it, which say nothing until the
+/// audio around them has been heard. Callers that pass nothing get exactly what they had before.
+///
 /// `window` is for a caller rendering a PIECE of the segment — a conversation owns a range of a
 /// segment's audio, not always all of it — and is that piece as wall offsets into the segment.
 /// The caller has already cut `segments` and `words` to the piece; what it cannot cut is the
@@ -411,18 +440,39 @@ public func transcriptTimelineItems(
     segments: [TranscriptSegment],
     words: [TranscriptWord] = [],
     suppressedLoops: [SuppressedLoop] = [],
-    window: Range<Int64>? = nil
+    window: Range<Int64>? = nil,
+    pending: [Range<Int64>] = []
 ) -> [TranscriptTimelineItem] {
     let speech = coalescedSpeechBlocks(segments: segments, words: words)
         .flatMap { splitSpeechBlock($0, identificationWindow: window) }
+    // Cut to the piece: a conversation that starts partway through a segment shows the part of
+    // a stretch that falls inside it, and none of what falls in its neighbour.
+    let pendingRows = pending
+        .compactMap { range -> Range<Int64>? in
+            let lower = max(range.lowerBound, window?.lowerBound ?? range.lowerBound)
+            let upper = min(range.upperBound, window?.upperBound ?? range.upperBound)
+            return lower < upper ? lower..<upper : nil
+        }
+        .sorted { $0.lowerBound < $1.lowerBound }
+        .map { TranscriptTimelineItem.Pending(startMs: $0.lowerBound, durationMs: $0.upperBound - $0.lowerBound) }
     if speech.isEmpty {
         // A recording whose text was ENTIRELY looped artefact still has a story: it was quiet,
         // and the transcriber filled the silence. Saying nothing here would leave the reader
         // with a blank screen and no idea why.
-        return coalesceTimelineQuiet(quietRowsForUncoveredLoops([], suppressedLoops))
+        let rows = coalesceTimelineQuiet(quietRowsForUncoveredLoops([], suppressedLoops))
+        guard !pendingRows.isEmpty else { return rows }
+        // A live recording nothing has been heard of yet: say that it is on its way.
+        return (rows + pendingRows.map { .pending($0) }).sorted { $0.startMs < $1.startMs }
     }
 
-    let gaps = collapsedTranscriptGaps(meta, window: window)
+    // The watch's quiet records inside a stretch nobody has heard describe seconds of it, not
+    // the stretch: until the audio around them is heard there is no telling a pause from a
+    // conversation, so they wait. Loss records stay — loss is shown as loss wherever it is.
+    func insidePending(_ pause: TranscriptTimelineItem.Pause) -> Bool {
+        !pause.missing && pendingRows.contains { $0.startMs <= pause.startMs && pause.startMs < $0.endMs }
+    }
+    let gaps = collapsedTranscriptGaps(meta, window: window).filter { !insidePending($0) }
+    var pendingIndex = 0
     var items: [TranscriptTimelineItem] = []
     var gapIndex = 0
     var previousSpeechEnd: Int64?
@@ -433,6 +483,15 @@ public func transcriptTimelineItems(
             pending.append(gaps[gapIndex])
             gapIndex += 1
         }
+        var unheard: [TranscriptTimelineItem.Pending] = []
+        while pendingIndex < pendingRows.count, pendingRows[pendingIndex].startMs <= block.startMs {
+            unheard.append(pendingRows[pendingIndex])
+            pendingIndex += 1
+        }
+        // Time between two turns is quiet only if all of it was heard.
+        let stretchUnheard = previousSpeechEnd.map { previousEnd in
+            pendingRows.contains { $0.startMs < block.startMs && $0.endMs > previousEnd }
+        } ?? false
         // A stretch whose only records are SILENCE-SUPPRESSED is quiet the whole way through,
         // and its length is the stretch — not the sum of the records inside it.
         //
@@ -450,7 +509,7 @@ public func transcriptTimelineItems(
         // MISSING, which is the sum of the records and nothing else; stretching it over the
         // quiet around it would claim loss that did not happen. So a stretch holding any loss
         // keeps exactly the behaviour it has always had.
-        if let previousEnd = previousSpeechEnd, !pending.contains(where: \.missing) {
+        if let previousEnd = previousSpeechEnd, !pending.contains(where: \.missing), !stretchUnheard {
             let pauseMs = block.startMs - previousEnd
             if pauseMs >= quietPauseThresholdMs {
                 items.append(
@@ -468,14 +527,22 @@ public func transcriptTimelineItems(
                 )
             }
         }
-        items.append(contentsOf: pending.map { .pause($0) })
+        items.append(
+            contentsOf: (pending.map { TranscriptTimelineItem.pause($0) } + unheard.map { .pending($0) })
+                .sorted { $0.startMs < $1.startMs })
         items.append(.speech(block))
         previousSpeechEnd = max(previousSpeechEnd ?? block.endMs, block.endMs)
     }
+    var trailing: [TranscriptTimelineItem] = []
     while gapIndex < gaps.count {
-        items.append(.pause(gaps[gapIndex]))
+        trailing.append(.pause(gaps[gapIndex]))
         gapIndex += 1
     }
+    while pendingIndex < pendingRows.count {
+        trailing.append(.pending(pendingRows[pendingIndex]))
+        pendingIndex += 1
+    }
+    items.append(contentsOf: trailing.sorted { $0.startMs < $1.startMs })
 
     var seen = Set<String>()
     let deduped = items.filter { item in
@@ -486,6 +553,7 @@ public func transcriptTimelineItems(
         case .pause(let p):
             key = "pause:\(p.startMs):\(p.durationMs):\(p.missing):"
                 + p.reasons.map(\.text).joined(separator: "|")
+        case .pending(let p): key = "pending:\(p.startMs):\(p.durationMs)"
         }
         return seen.insert(key).inserted
     }
@@ -657,10 +725,11 @@ private enum TimelineQuietKind {
     case loss
 }
 
-/// Quiet (skipped silence / too-quiet pause / break) vs interruption; nil for speech.
+/// Quiet (skipped silence / too-quiet pause / break) vs interruption; nil for speech and for
+/// audio not heard yet, which both end a run — quiet never reaches across either.
 private func timelineQuietKind(_ item: TranscriptTimelineItem) -> TimelineQuietKind? {
     switch item {
-    case .speech: return nil
+    case .speech, .pending: return nil
     case .silenceBreak: return .quiet
     case .pause(let pause): return pause.missing ? .loss : .quiet
     }
@@ -669,6 +738,7 @@ private func timelineQuietKind(_ item: TranscriptTimelineItem) -> TimelineQuietK
 private func timelineItemDurationMs(_ item: TranscriptTimelineItem) -> Int64 {
     switch item {
     case .speech: return 0
+    case .pending(let p): return p.durationMs
     case .silenceBreak(let b): return b.durationMs
     case .pause(let p): return p.durationMs
     }

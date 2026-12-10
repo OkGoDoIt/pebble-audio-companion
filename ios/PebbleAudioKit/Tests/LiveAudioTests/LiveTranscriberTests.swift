@@ -191,9 +191,26 @@ private final class Harness: @unchecked Sendable {
         h.frameCount.value = 150
         #expect(try await h.transcriber.processOnce())
 
-        // Final transcript exists now: the preview is superseded.
+        // Final transcript exists now: the preview is superseded. (Only once the segment has
+        // closed: an open segment's preview is never superseded — see the test below.)
+        h.openId.value = nil
+        h.metaOpen.value = false
         await h.transcriber.prune(hasFinalTranscript: { _ in true })
         #expect(await h.transcriber.textFor("seg-1") == nil)
+    }
+
+    @Test func theOpenSegmentsPreviewIsNeverSuperseded() async throws {
+        // A relaunch closes the open segment as interrupted, the queue transcribes it in
+        // seconds, and the watch's RESUME reattaches it: the store then holds the first
+        // minute's transcript for a recording that runs on for a quarter of an hour. Whatever
+        // the caller says about a transcript, the open segment keeps its live preview.
+        let h = Harness()
+        h.provider.texts.append("still talking")
+        h.frameCount.value = 150
+        #expect(try await h.transcriber.processOnce())
+
+        await h.transcriber.prune(hasFinalTranscript: { _ in true })
+        #expect(await h.transcriber.textFor("seg-1") == "still talking")
     }
 
     @Test func keepsPreviewOfJustClosedSegmentUntilFinalTranscript() async throws {
@@ -277,27 +294,29 @@ private final class Harness: @unchecked Sendable {
         #expect(await h.transcriber.previews["seg-1"]?.providerId == "fake-remote")
     }
 
-    // MARK: - Standing down for the realtime socket (no double transcription)
+    // MARK: - Leaving the realtime socket's audio alone (no double transcription)
 
-    @Test func coveredAudioIsNeitherTranscribedNorRebilled() async throws {
+    @Test func claimedAudioIsNeitherTranscribedNorRebilled() async throws {
         let h = Harness(mode: .remoteFirst)
         h.remote.texts.append(contentsOf: ["after the handoff"])
         h.frameCount.value = 400
+        // The realtime socket carried frames 0..<400 — as sample ranges, not a cursor.
+        let socket = SampleRanges([0..<(400 * 320)])
 
-        // The realtime socket carried this stretch: no provider call, no preview.
-        await h.transcriber.markCoveredByOtherSource()
-        #expect(try await h.transcriber.processOnce() == false)
-        #expect(await h.transcriber.hasPendingWork() == false)
+        // Nothing it did not carry: no provider call, no preview.
+        #expect(try await h.transcriber.processOnce(excluding: socket) == false)
+        #expect(await h.transcriber.hasPendingWork(excluding: socket) == false)
         #expect(h.remote.transcribeCalls == 0)
         #expect(h.provider.transcribeCalls == 0)
         #expect(await h.transcriber.previewFor("seg-1") == nil)
 
         // The socket dies: only audio recorded AFTER the handoff is transcribed here.
         h.frameCount.value = 550
-        #expect(try await h.transcriber.processOnce())
+        #expect(try await h.transcriber.processOnce(excluding: socket))
         let preview = await h.transcriber.previews["seg-1"]
         #expect(preview?.text == "after the handoff")
-        #expect(preview?.transcribedFrameCount == 550)
+        #expect(preview?.transcribedFrameCount == 150)
+        #expect(preview?.coverage == SampleRanges([(400 * 320)..<(550 * 320)]))
         #expect(h.remote.transcribeCalls == 1)
     }
 }
