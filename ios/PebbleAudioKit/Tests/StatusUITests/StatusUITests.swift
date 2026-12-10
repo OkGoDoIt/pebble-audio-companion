@@ -232,6 +232,29 @@ private struct SplitMix64: RandomNumberGenerator {
         #expect(status.action != .findWatch)
     }
 
+    /// Held delivery: the watch sends what it records every few minutes while the phone is in
+    /// the background on battery. Still Recording, still green, and the line says what the person
+    /// will see — never "not hearing audio" or anything else that reads as a fault.
+    @Test func heldDeliveryStaysRecordingAndSaysAudioComesEveryFewMinutes() {
+        let status = statusModel(
+            state: .streaming(streamId: 9),
+            intent: .active,
+            deviceName: "Pebble Time 2",
+            streamVerdict: .watchHoldsAudio
+        )
+        #expect(status.family == .recording)
+        #expect(status.headline == StatusCopy.recording)
+        #expect(status.dot == .active)
+        #expect(status.action == .stop)
+        #expect(status.detail == "Pebble Time 2 · audio every few minutes")
+
+        let unnamed = statusModel(
+            state: .streaming(streamId: 9), intent: .active, streamVerdict: .watchHoldsAudio
+        )
+        #expect(unnamed.detail == StatusCopy.connectedHeldUnnamed)
+        #expect(unnamed.detail == "Audio arrives every few minutes")
+    }
+
     /// The user's report: the card said "Recording" while no live conversation existed anywhere.
     /// A link that is up but starved — the watch ACKing health while sending no audio — confirms
     /// nothing, so the card must stop claiming.

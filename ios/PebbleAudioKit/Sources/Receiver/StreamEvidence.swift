@@ -38,14 +38,39 @@ public struct StreamEvidence: Sendable, Equatable {
     /// What that report said (`ServiceState` raw value), or nil when the watch has not reported.
     public var lastWatchReportRaw: Int?
 
+    /// Set while the watch holds audio and sends it in bursts (protocol Section 4.8); nil while
+    /// audio comes as it is captured. Between bursts nothing arrives at all, by design.
+    public var heldDelivery: HeldDelivery?
+
+    /// The watch's held delivery, as the session last confirmed it.
+    public struct HeldDelivery: Sendable, Equatable {
+        /// The longest the watch may hold audio before sending it, in seconds.
+        public var holdSeconds: Int
+        /// When the current wait began: the watch's last delivery, or the moment the hold took
+        /// effect, whichever is later.
+        public var waitingSinceMs: Int64
+
+        public init(holdSeconds: Int, waitingSinceMs: Int64) {
+            self.holdSeconds = holdSeconds
+            self.waitingSinceMs = waitingSinceMs
+        }
+
+        /// How long the wait may last before a burst counts as overdue.
+        public var allowanceMs: Int64 {
+            StreamEvidence.heldDeliveryAllowanceMs(holdSeconds: holdSeconds)
+        }
+    }
+
     public init(
         lastAudioAtMs: Int64? = nil,
         lastWatchReportAtMs: Int64? = nil,
-        lastWatchReportRaw: Int? = nil
+        lastWatchReportRaw: Int? = nil,
+        heldDelivery: HeldDelivery? = nil
     ) {
         self.lastAudioAtMs = lastAudioAtMs
         self.lastWatchReportAtMs = lastWatchReportAtMs
         self.lastWatchReportRaw = lastWatchReportRaw
+        self.heldDelivery = heldDelivery
     }
 
     /// Nothing observed yet (a fresh session, or one whose link just went down).
@@ -83,20 +108,38 @@ public struct StreamEvidence: Sendable, Equatable {
     /// that stops answering is caught by the failed reads long before this lapses.
     public static let reportMaxAgeMs: Int64 = 150_000
 
+    /// How late a burst may be, beyond the hold the watch agreed to, before the wait counts as
+    /// overdue: the burst itself (minutes of audio at the watch's catch-up rate take most of a
+    /// minute to send) plus the watch's own timer slack. Shared by the status verdict and by the
+    /// session's stall timers, so the card and the recovery agree on when a burst is late.
+    public static let heldDeliverySlackMs: Int64 = 60_000
+
+    public static func heldDeliveryAllowanceMs(holdSeconds: Int) -> Int64 {
+        Int64(holdSeconds) * 1_000 + heldDeliverySlackMs
+    }
+
     /// Weighs the evidence at `nowMs`. Pure — the caller supplies the clock.
     public func verdict(
         nowMs: Int64,
         audioMaxAgeMs: Int64 = StreamEvidence.audioMaxAgeMs,
         reportMaxAgeMs: Int64 = StreamEvidence.reportMaxAgeMs
     ) -> StreamVerdict {
+        let reportIsFresh = lastWatchReportAtMs.map {
+            nowMs - $0 <= reportMaxAgeMs && nowMs >= $0
+        } ?? false
+        // Held delivery first: while the watch holds, minutes without audio are the plan, and a
+        // burst that is still within its allowance is all the evidence there is to have. Only
+        // the watch itself saying it stopped outranks it.
+        if let heldDelivery, nowMs >= heldDelivery.waitingSinceMs,
+            nowMs - heldDelivery.waitingSinceMs <= heldDelivery.allowanceMs,
+            !(reportIsFresh && !watchReportedStreaming)
+        {
+            return .watchHoldsAudio
+        }
         if let lastAudioAtMs, nowMs - lastAudioAtMs <= audioMaxAgeMs, nowMs >= lastAudioAtMs {
             return .hearingAudio
         }
-        guard let lastWatchReportAtMs, nowMs - lastWatchReportAtMs <= reportMaxAgeMs,
-            nowMs >= lastWatchReportAtMs
-        else {
-            return .unverified
-        }
+        guard reportIsFresh else { return .unverified }
         return watchReportedStreaming ? .watchSaysStreaming : .watchSaysNotStreaming
     }
 }
@@ -109,6 +152,11 @@ public enum StreamVerdict: Sendable, Equatable {
     /// No audio recently, but the watch itself says it is still capturing. This is the silence
     /// the product suppresses on purpose: calm quiet, never loss, and never demoted.
     case watchSaysStreaming
+
+    /// The watch is holding what it records and sends it every few minutes (held delivery,
+    /// protocol Section 4.8), and its next burst is not overdue. Calm: nothing is missing, it
+    /// is on its way.
+    case watchHoldsAudio
 
     /// The watch answered and said it is NOT capturing. It stopped without us hearing it stop.
     case watchSaysNotStreaming
@@ -125,7 +173,7 @@ public enum StreamVerdict: Sendable, Equatable {
     /// True while the claim "Recording" is still supported by something observed.
     public var supportsRecording: Bool {
         switch self {
-        case .hearingAudio, .watchSaysStreaming, .unchecked: return true
+        case .hearingAudio, .watchSaysStreaming, .watchHoldsAudio, .unchecked: return true
         case .watchSaysNotStreaming, .unverified: return false
         }
     }
@@ -133,4 +181,7 @@ public enum StreamVerdict: Sendable, Equatable {
     /// True when the stream is alive but deliberately sending nothing — the quiet the watch
     /// suppresses. The status card says so instead of implying a microphone that went dead.
     public var isQuiet: Bool { self == .watchSaysStreaming }
+
+    /// True while the watch sends its audio in bursts rather than as it is captured.
+    public var isHeld: Bool { self == .watchHoldsAudio }
 }

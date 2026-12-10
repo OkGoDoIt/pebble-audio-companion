@@ -509,6 +509,20 @@ ignores them.
 sends this message). Above 0, the watch may hold audio for up to that many seconds before sending
 it, but only when bit1 is set.
 
+Held delivery, as the watch does it: it holds only while it has the room (its spool in external
+RAM; `WATCH_STATS` flags bit0) and is recording to the session; otherwise it streams live and the
+request has no effect. After any `STREAM_START` it first sends what is waiting, then holds. While
+holding it sends nothing on Data, sends no silence probes, and needs no `RECEIVER_HEALTH`. Each
+hold ends in a **burst** after `max_hold_seconds`: `STREAM_TIME`, pending `STREAM_GAP`s, every
+held frame at the link's pace, and `WATCH_STATS` (reason 4, subject to its five-minute limit);
+a burst with nothing held is just the `STREAM_TIME`. A burst comes early when the spool passes
+half its room or the pending-gap table three quarters, and at once when new options set
+`max_hold_seconds` to 0. The liveness window starts again at each burst: a receiver that sends
+no control message within 15 s of it is presumed gone, as when streaming live. A stop or pause
+(recording switched off on the watch, a user `PAUSE_REQUEST`) sends what is held before
+`STREAM_STOP`, for at most 120 s; audio still unsent then is reported as `STREAM_GAP` overflow
+before the stop, never dropped silently.
+
 The watch answers with `ACK` (status ok), or `ERROR` unauthorized if the session is not
 authorized. A message longer than 10 bytes is accepted and its first 10 bytes used; a shorter one
 is malformed. The options belong to the session: they return to all-zero when the link drops,
@@ -552,8 +566,8 @@ only to a session that set `features` bit0.
 | 102 | 2 | `reserved`, 0 |
 
 `flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
-after a fault restart; bit3 microphone capturing for the recording; bit4 delivery is being held
-right now; bit5 memory trial switched on. Other bits reserved.
+after a fault restart; bit3 microphone capturing for the recording; bit4 held delivery is in
+effect (holding, or a burst between holds); bit5 memory trial switched on. Other bits reserved.
 
 `reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
 began. Receivers log unknown values as numbers.

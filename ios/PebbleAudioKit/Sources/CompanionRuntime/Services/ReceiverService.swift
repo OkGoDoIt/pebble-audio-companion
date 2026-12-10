@@ -113,6 +113,7 @@ public actor ReceiverService {
     private let session: AudioReceiverSession
     private let intentBox: IntentBox
     private let enableRequestArmed: ArmedFlag
+    private let deliveryHoldPolicy: DeliveryHoldPolicy
     private let onCoverageTrigger: @Sendable (CoverageSnapshotTrigger) async -> Void
     /// The silent audio session that keeps the process out of iOS's suspended state — see
     /// `BackgroundResidency`. Held through startup always, and for the stream only under
@@ -169,6 +170,8 @@ public actor ReceiverService {
         let intent = IntentBox()
         intent.set(initialIntent)
         let armed = ArmedFlag()
+        let holdPolicy = DeliveryHoldPolicy()
+        self.deliveryHoldPolicy = holdPolicy
         self.storeRecovered = !sessionWaitsForStoreRecovery
         self.lossEvaluator = lossEvaluator
 
@@ -232,6 +235,7 @@ public actor ReceiverService {
             clock: clock,
             captureIntent: { intent.value },
             stayAwake: { backgroundWake == .audioSession || stayAwake() },
+            deliveryHold: { holdPolicy.choose() },
             consumeEnableRequestPermission: { armed.consume() },
             phoneMediaProbe: { PhoneMediaProbe.read() },
             log: sessionLog
@@ -546,6 +550,19 @@ public actor ReceiverService {
         link.resync()
     }
 
+    /// Decides how long the watch may hold audio before sending it in a burst (`DeliveryHold`).
+    /// Set by the runtime, which owns the foreground and charger state the choice is made from;
+    /// until it is, audio comes as it is captured.
+    public nonisolated func chooseDeliveryHold(with choose: @escaping @Sendable () -> DeliveryHold) {
+        deliveryHoldPolicy.set(choose)
+    }
+
+    /// Asks the choice again now and tells the watch if it changed — on moving between the
+    /// foreground and the background. The session also asks on its own keepalive tick.
+    public func refreshDeliveryHold() async {
+        await session.refreshDeliveryHold()
+    }
+
     /// Asks the watch what it is doing, now, and refreshes the stream evidence with the answer.
     ///
     /// The session re-verifies on its own cadence during data silence; this is the prompt for the
@@ -806,6 +823,19 @@ final class ArmedFlag: @unchecked Sendable {
             armed = false
             return was
         }
+    }
+}
+
+/// The held-delivery choice, settable after the session that reads it is built.
+final class DeliveryHoldPolicy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var chooser: (@Sendable () -> DeliveryHold)?
+
+    func set(_ choose: @escaping @Sendable () -> DeliveryHold) { lock.withLock { chooser = choose } }
+
+    func choose() -> DeliveryHold {
+        let chooser = lock.withLock { self.chooser }
+        return chooser?() ?? .live
     }
 }
 

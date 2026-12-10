@@ -494,7 +494,9 @@ final class LiveTodayDataSource {
         switch verdict {
         case .unverified, .watchSaysNotStreaming: return .notHearingWatch
         case .watchSaysStreaming: return .quiet
-        case .hearingAudio, .unchecked: break
+        // Held delivery ends the moment the app is on screen (the watch is told to send what it
+        // holds), so here it is the second before the held audio arrives.
+        case .hearingAudio, .watchHoldsAudio, .unchecked: break
         }
 
         // Audio IS arriving, so anything missing now is the live engine's own trouble. The two

@@ -98,7 +98,10 @@ final class FakeSinkSession {
     let lines = LineBox()
     private let task: Task<Void, Never>
 
-    init() {
+    init(
+        stayAwake: @escaping @Sendable () -> Bool = { true },
+        deliveryHold: @escaping @Sendable () -> DeliveryHold = { .live }
+    ) {
         clock = TestClock(scheduler: scheduler)
         link = FakeAudioGattLink(scheduler: scheduler)
         sink = FakeSegmentSink(scheduler: scheduler)
@@ -108,7 +111,8 @@ final class FakeSinkSession {
             config: ReceiverConfig(
                 receiverId: Array(repeating: 3, count: 32), receiverName: "fake-sink",
                 checkpointAudioMs: 2_000, checkpointMinIntervalMs: 500),
-            clock: clock, log: ReceiverLog { [lines] in lines.append($0) })
+            clock: clock, stayAwake: stayAwake, deliveryHold: deliveryHold,
+            log: ReceiverLog { [lines] in lines.append($0) })
         task = session.start()
     }
 

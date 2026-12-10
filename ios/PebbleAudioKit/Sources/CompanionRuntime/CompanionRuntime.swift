@@ -149,6 +149,15 @@ public actor CompanionRuntime {
             clock: environment.clock,
             log: environment.log
         )
+        // Held delivery: the watch keeps its audio for a few minutes at a time while this app is
+        // in the background on battery, so the phone can sleep between bursts. Chosen from the
+        // same foreground and charger state the pass judges on (`setForeground` pushes a change;
+        // the session's keepalive tick notices the charger).
+        let foreground = environment.foreground
+        environment.receiver.chooseDeliveryHold {
+            DeliveryHold.choose(
+                foreground: foreground.value, pluggedIn: foreground.devicePower.isPluggedIn)
+        }
     }
 
     // --- published surfaces --------------------------------------------------------------------
@@ -421,6 +430,10 @@ public actor CompanionRuntime {
     public func setForeground(_ value: Bool) async {
         guard foreground.value != value else { return }
         foreground.value = value
+        // Tell the watch at once: on screen, held audio should come now; in the background it may
+        // wait. Not awaited — it waits on the watch's ACK, and nothing below depends on it.
+        let receiver = environment.receiver
+        Task { await receiver.refreshDeliveryHold() }
         await environment.live.setForeground(value)
         await environment.voiceRecognition?.setForeground(value)
         if let archiveSync = environment.archiveSync {

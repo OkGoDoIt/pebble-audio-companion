@@ -40,7 +40,14 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
     /// Raw control writes seen by the "watch".
     var controlWrites: [[UInt8]] { lock.withLock { _controlWrites } }
 
-    func readInfo() async throws -> [UInt8] { Self.info.encode() }
+    /// What the "watch" answers to an Info read; `IdleGattLink.info` unless a test needs more.
+    var infoSnapshot: InfoSnapshot {
+        get { lock.withLock { _infoSnapshot } }
+        set { lock.withLock { _infoSnapshot = newValue } }
+    }
+    private var _infoSnapshot = IdleGattLink.info
+
+    func readInfo() async throws -> [UInt8] { infoSnapshot.encode() }
 
     /// ACK every CHECKPOINT the way a live watch does. Without it the first checkpoint's request
     /// token stays in flight forever and every later one is silently skipped — which would hide

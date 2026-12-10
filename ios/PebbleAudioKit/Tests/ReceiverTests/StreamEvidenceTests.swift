@@ -38,6 +38,39 @@ import WireProtocol
         #expect(evidence.verdict(nowMs: now).isQuiet)
     }
 
+    /// Held delivery: minutes with no audio and no report from the watch are the plan, and must
+    /// read as calm for as long as the next burst is not overdue — even right after a burst, the
+    /// line is still "every few minutes". Past the allowance the claim is unsupported again, and
+    /// the watch saying it stopped outranks the hold at any point.
+    @Test func heldDeliveryIsCalmUntilABurstIsOverdue() {
+        let now: Int64 = 10_000_000
+        let hold = 300
+        func evidence(waitedMs: Int64, report: (ageMs: Int64, raw: Int)? = nil) -> StreamEvidence {
+            StreamEvidence(
+                lastAudioAtMs: now - waitedMs,
+                lastWatchReportAtMs: report.map { now - $0.ageMs },
+                lastWatchReportRaw: report?.raw,
+                heldDelivery: .init(holdSeconds: hold, waitingSinceMs: now - waitedMs))
+        }
+        let allowance = StreamEvidence.heldDeliveryAllowanceMs(holdSeconds: hold)
+        #expect(allowance == 360_000)
+
+        let waiting = evidence(waitedMs: 290_000).verdict(nowMs: now)
+        #expect(waiting == .watchHoldsAudio)
+        #expect(waiting.supportsRecording)
+        #expect(waiting.isHeld && !waiting.isQuiet)
+        #expect(evidence(waitedMs: 0).verdict(nowMs: now) == .watchHoldsAudio)
+        #expect(evidence(waitedMs: allowance).verdict(nowMs: now) == .watchHoldsAudio)
+
+        #expect(evidence(waitedMs: allowance + 1).verdict(nowMs: now) == .unverified)
+        #expect(
+            evidence(waitedMs: allowance + 1, report: (5_000, streamingRaw)).verdict(nowMs: now)
+                == .watchSaysStreaming)
+        #expect(
+            evidence(waitedMs: 200_000, report: (5_000, idleRaw)).verdict(nowMs: now)
+                == .watchSaysNotStreaming)
+    }
+
     /// The re-verify cadence is what keeps the above true indefinitely. Walk an hour of silence
     /// in verify-sized steps, refreshing the report each time exactly as the session does, and
     /// the claim must hold at every single step.

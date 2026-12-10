@@ -183,6 +183,12 @@ public enum StatusCopy {
     public static func connectedQuiet(device: String) -> String { "\(device) · quiet" }
     public static let connectedQuietUnnamed = "Quiet right now"
 
+    /// Recording, with the watch keeping its audio and sending it in a burst every few minutes
+    /// while this phone is in the background on battery. Says what the person will see — audio
+    /// turning up in batches — and nothing about why.
+    public static func connectedHeld(device: String) -> String { "\(device) · audio every few minutes" }
+    public static let connectedHeldUnnamed = "Audio arrives every few minutes"
+
     // Stale-recording branch (attention · bordered [Reconnect]). The `.streaming` latch has run
     // out of evidence — see `StreamEvidence`. It deliberately does NOT say recording stopped: we
     // do not know that, and claiming it would be the same kind of lie in the other direction.
@@ -641,7 +647,7 @@ private func statusForSessionState(
         return StatusModel(
             family: .recording,
             headline: StatusCopy.recording,
-            detail: recordingDetail(deviceName: deviceName, isQuiet: streamVerdict.isQuiet),
+            detail: recordingDetail(deviceName: deviceName, verdict: streamVerdict),
             dot: .active,
             action: .stop
         )
@@ -663,13 +669,18 @@ private func statusForSessionState(
 ///
 /// `isQuiet` is the watch confirming it is capturing while sending nothing (voice-activity
 /// silence it suppressed). Naming that keeps the promise the taxonomy makes: quiet is calm and
-/// expected, and visibly different from loss.
-private func recordingDetail(deviceName: String?, isQuiet: Bool) -> String {
-    guard let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
-    else {
-        return isQuiet ? StatusCopy.connectedQuietUnnamed : StatusCopy.connectedUnnamed
+/// expected, and visibly different from loss. `isHeld` is the watch sending in bursts (held
+/// delivery): minutes without audio are the plan, so the line says audio comes every few minutes
+/// rather than leaving a still waveform to read as trouble.
+private func recordingDetail(deviceName: String?, verdict: StreamVerdict) -> String {
+    let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if verdict.isHeld {
+        return name.isEmpty ? StatusCopy.connectedHeldUnnamed : StatusCopy.connectedHeld(device: name)
     }
-    return isQuiet ? StatusCopy.connectedQuiet(device: name) : StatusCopy.connected(device: name)
+    if verdict.isQuiet {
+        return name.isEmpty ? StatusCopy.connectedQuietUnnamed : StatusCopy.connectedQuiet(device: name)
+    }
+    return name.isEmpty ? StatusCopy.connectedUnnamed : StatusCopy.connected(device: name)
 }
 
 /// Plain-language, actionable copy for a connection failure. The watch/BLE stack speaks in ATT

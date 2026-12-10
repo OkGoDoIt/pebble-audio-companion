@@ -77,6 +77,10 @@ enum Copy {
         /// nothing — voice-activity silence it suppressed. Calm, and visibly not loss.
         static func connectedQuiet(device: String) -> String { "\(device) · quiet" }
         static let connectedQuietUnnamed = "Quiet right now"
+        /// Recording, with the watch sending its audio in a burst every few minutes while the
+        /// phone is in the background on battery (held delivery).
+        static func connectedHeld(device: String) -> String { "\(device) · audio every few minutes" }
+        static let connectedHeldUnnamed = "Audio arrives every few minutes"
 
         // attention dot · bordered [Reconnect] — the `.streaming` latch has outlived its
         // evidence (see `Receiver.StreamEvidence`). Never says recording stopped: we do not

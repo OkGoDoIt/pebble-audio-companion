@@ -134,6 +134,42 @@ public struct ReceiverConfig: Sendable {
     }
 }
 
+/// How long the watch may hold audio before sending it in one burst (`RECEIVER_OPTIONS`
+/// `max_hold_seconds`, protocol Section 4.8), and why — the why is for the log only.
+///
+/// Holding is what lets a backgrounded phone on battery sleep: audio as it is captured is a
+/// notification every fraction of a second, and every notification wakes the app. Recordings are
+/// placed by the watch's own clock (STREAM_TIME), so the wait changes when audio arrives, never
+/// where it is filed.
+public struct DeliveryHold: Sendable, Equatable {
+    public let seconds: Int
+    public let reason: String
+
+    public init(seconds: Int, reason: String) {
+        self.seconds = seconds
+        self.reason = reason
+    }
+
+    /// Five minutes. Long enough that the phone sleeps between bursts instead of waking for every
+    /// packet; short enough that five minutes of continuous speech goes out in about a minute at
+    /// the watch's ~5x catch-up rate, and that the watch's external-RAM spool stays far below the
+    /// half-full mark at which it sends early anyway. The status card's "every few minutes" and
+    /// the stall allowance (`StreamEvidence.heldDeliveryAllowanceMs`) both follow from it.
+    public static let backgroundOnBatterySeconds = 300
+
+    /// Hold only while the app is in the background on battery. On screen the person is looking
+    /// at the live minute; on the charger waking costs nothing and the catch-up work wants the
+    /// audio now.
+    public static func choose(foreground: Bool, pluggedIn: Bool) -> DeliveryHold {
+        if foreground { return DeliveryHold(seconds: 0, reason: "foreground") }
+        if pluggedIn { return DeliveryHold(seconds: 0, reason: "background, charging") }
+        return DeliveryHold(seconds: backgroundOnBatterySeconds, reason: "background, on battery")
+    }
+
+    /// Audio as it is captured: what a session asks for when nothing chooses for it.
+    public static let live = DeliveryHold(seconds: 0, reason: "live")
+}
+
 /// One receiver session per BLE connection (implementation plan Section 6.2).
 ///
 /// On link Ready: read Info, send AUTH_REQUEST; on AUTH_RESULT(ok) consume data notifications,
@@ -162,6 +198,12 @@ public actor AudioReceiverSession {
     /// lets a backgrounded app sleep whenever the watch has nothing to send — see
     /// `runKeepalive`. Defaults to true, the behaviour bare tests were written against.
     private let stayAwake: @Sendable () -> Bool
+
+    /// How long the watch may hold audio right now (see `DeliveryHold`). Asked after every
+    /// authorization, on every keepalive tick and whenever `refreshDeliveryHold()` is called; the
+    /// watch is told only when the answer changes. Defaults to live, the behaviour bare tests
+    /// were written against.
+    private let deliveryHold: @Sendable () -> DeliveryHold
 
     /// One-shot permission for asking the watch to enable Background Audio. Lifecycle reconnects
     /// may still want recording, but they must not surprise the user with a watch prompt.
@@ -196,6 +238,7 @@ public actor AudioReceiverSession {
         clock: ReceiverClock,
         captureIntent: @escaping @Sendable () -> CaptureIntent = { .active },
         stayAwake: @escaping @Sendable () -> Bool = { true },
+        deliveryHold: @escaping @Sendable () -> DeliveryHold = { .live },
         consumeEnableRequestPermission: (@Sendable () -> Bool)? = nil,
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil,
         log: ReceiverLog = .silent
@@ -209,6 +252,7 @@ public actor AudioReceiverSession {
         self.log = log
         self.captureIntent = captureIntent
         self.stayAwake = stayAwake
+        self.deliveryHold = deliveryHold
         self.consumeEnableRequestPermission =
             consumeEnableRequestPermission ?? { captureIntent() != .off }
         self.phoneMediaProbe = phoneMediaProbe
@@ -513,6 +557,7 @@ public actor AudioReceiverSession {
 
     private func noteInbound() {
         lastInboundMs = clock.nowMs
+        holdStallsNoted.removeAll()
     }
 
     // --- evidence for the `.streaming` latch ----------------------------------------------------
@@ -532,6 +577,7 @@ public actor AudioReceiverSession {
     private func noteAudioArrived() {
         var evidence = streamEvidence.value
         evidence.lastAudioAtMs = clock.nowMs
+        evidence.heldDelivery?.waitingSinceMs = clock.nowMs
         streamEvidence.value = evidence
     }
 
@@ -663,11 +709,25 @@ public actor AudioReceiverSession {
                 continue
             }
             missingStream = 0
-            let lastAudio = streamEvidence.value.lastAudioAtMs ?? 0
-            guard clock.nowMs - lastAudio >= Self.verifyAfterSilenceMs else {
-                // Audio is arriving; the link is manifestly fine.
-                unanswered = 0
-                continue
+            if let allowanceMs = heldDeliveryAllowanceMs() {
+                // Held delivery: minutes without audio are the plan, so the silence that starts
+                // the asking is a burst that is overdue. From there it escalates exactly as live.
+                let waitedMs = clock.nowMs - heldWaitStartedMs()
+                guard waitedMs >= allowanceMs else {
+                    unanswered = 0
+                    continue
+                }
+                noteHoldStall(
+                    .verify,
+                    "no audio for \(waitedMs / 1000) s (a burst was due within "
+                        + "\(allowanceMs / 1000) s); asking the watch")
+            } else {
+                let lastAudio = streamEvidence.value.lastAudioAtMs ?? 0
+                guard clock.nowMs - lastAudio >= Self.verifyAfterSilenceMs else {
+                    // Audio is arriving; the link is manifestly fine.
+                    unanswered = 0
+                    continue
+                }
             }
             let lastReport = streamEvidence.value.lastWatchReportAtMs ?? 0
             guard clock.nowMs - lastReport >= watchReportMaxAgeMs() else { continue }
@@ -777,12 +837,43 @@ public actor AudioReceiverSession {
     /// question entirely.
     ///
     /// Rate-limited by the same outbound-traffic test the keepalive uses, so a healthy streaming
-    /// connection (which checkpoints constantly) sends nothing extra.
+    /// connection (which checkpoints constantly) sends nothing extra — except while the watch may
+    /// be holding audio for us (`answerHeldBurstProbe`).
     private func answerWatchProbeIfDue() {
         guard authorized else { return }
+        if (requestedHoldSeconds ?? 0) > 0 {
+            auxTasks.append(Task { await self.answerHeldBurstProbe() })
+            return
+        }
         guard clock.nowMs - lastOutboundControlMs >= config.keepaliveIntervalMs else { return }
         auxTasks.append(Task { _ = await self.sendReceiverHealth() })
     }
+
+    /// Answers a probe while the watch may be holding audio for us: always, and again if the
+    /// request slot kept the answer from going out.
+    ///
+    /// Every burst opens with a STATE_CHANGED, and the watch will not end the burst and hold again
+    /// until it has heard a control message from us SINCE that burst began; after 15 s of nothing
+    /// it presumes us gone. A burst with nothing held (a quiet room) has no audio and so no
+    /// checkpoint, which makes this reply the only proof of life the watch gets. So the live
+    /// rule's rate limit does not apply — a write from before the burst does not count for the
+    /// watch, and an early burst can begin seconds after our last checkpoint. Done as soon as
+    /// anything of ours goes out after the probe (this reply, or a checkpoint that beat it);
+    /// otherwise tried again, a second apart, well inside the watch's window. Not part of the
+    /// keepalive: an unanswered reply here never counts towards rebuilding the link.
+    private func answerHeldBurstProbe() async {
+        let writtenBefore = outboundControlCount.value
+        let deadline = clock.nowMs + Self.heldProbeAnswerWindowMs
+        while authorized, outboundControlCount.value == writtenBefore, clock.nowMs < deadline {
+            if await sendReceiverHealth() { return }
+            if outboundControlCount.value != writtenBefore { return }
+            do { try await clock.sleep(ms: 1_000) } catch { return }
+        }
+    }
+
+    /// How long a probe during a hold keeps being answered: comfortably inside the watch's 15 s
+    /// receiver-liveness window, so the last try still lands in time.
+    static let heldProbeAnswerWindowMs: Int64 = 10_000
 
     /// Per-connection keepalive. While authorized but not sending the watch anything, ping
     /// RECEIVER_HEALTH every interval. This:
@@ -829,6 +920,9 @@ public actor AudioReceiverSession {
                 failures = 0
                 continue
             }
+            // The tick is also what notices the charger (and any other change of hold the app did
+            // not push): it runs whenever the process does, which is the only time it matters.
+            await updateDeliveryHold(force: false)
             let quietMs = clock.nowMs - lastOutboundControlMs
             if quietMs < config.keepaliveIntervalMs {
                 failures = 0 // we are still talking to the watch; no ping needed
@@ -850,12 +944,38 @@ public actor AudioReceiverSession {
 
     /// Whether the keepalive tick should ping now — see "WHEN THE PING RESTS" on `runKeepalive`.
     private func timedPingIsDue(quietMs: Int64) -> Bool {
+        if let allowanceMs = heldDeliveryAllowanceMs() {
+            return heldPingIsDue(allowanceMs: allowanceMs)
+        }
         if stayAwake() { return true }
         let lastAudioAtMs = max(streamEvidence.value.lastAudioAtMs ?? 0, lastOrphanDataAtMs)
         if lastAudioAtMs > 0, clock.nowMs - lastAudioAtMs < config.keepaliveAudioWindowMs {
             return true
         }
         return quietMs >= config.idleKeepaliveIntervalMs
+    }
+
+    /// The keepalive while the watch holds audio. It sends nothing between bursts and needs
+    /// nothing from us (a burst re-arms its own liveness window, and our checkpoints answer it),
+    /// so the five-second cadence and the idle ping both rest — otherwise every ping's ACK would
+    /// wake the phone the hold exists to let sleep. Two cases still ping, one for each failure the
+    /// keepalive is here to catch:
+    ///  - audio is still flowing while we have gone quiet toward the watch: the wedged control
+    ///    channel. In a healthy burst the checkpoints keep `lastOutboundControlMs` fresh, and they
+    ///    end with it, so this does not fire after a burst that ended normally.
+    ///  - nothing at all has come from the watch for longer than a burst may be late: a stale
+    ///    link. An answered ping re-arms the wait; an unanswered one leaves it lapsed, so the next
+    ///    tick pings again and the usual failure budget rebuilds the link within seconds.
+    private func heldPingIsDue(allowanceMs: Int64) -> Bool {
+        let lastAudioAtMs = max(streamEvidence.value.lastAudioAtMs ?? 0, lastOrphanDataAtMs)
+        if lastAudioAtMs > 0, clock.nowMs - lastAudioAtMs < Self.checkpointStallMs { return true }
+        let silentMs = clock.nowMs - max(lastInboundMs, holdAcknowledgedAtMs)
+        guard silentMs >= allowanceMs else { return false }
+        noteHoldStall(
+            .keepalive,
+            "nothing from the watch for \(silentMs / 1000) s (a burst was due within "
+                + "\(allowanceMs / 1000) s); checking the link")
+        return true
     }
 
     /// How old the watch's last report of its state may be before an open, silent stream is
@@ -897,6 +1017,9 @@ public actor AudioReceiverSession {
                 return // cancelled with the connection
             }
             if Task.isCancelled { return }
+            if let open = burst, clock.nowMs - open.lastAtMs >= Self.burstEndQuietMs {
+                closeBurst()
+            }
             guard authorized, let ctx = stream else { continue }
             guard clock.nowMs - lastInboundMs >= Self.checkpointStallMs else { continue }
             await maybeSendCheckpoint(ctx)
@@ -1451,6 +1574,8 @@ public actor AudioReceiverSession {
                 reauthTask?.cancel()
                 reauthTask = nil
                 handshakeFailures = 0
+                // The watch starts every authorization with its options at zero; so does this.
+                resetDeliveryHold()
                 grantedProtoVersion.value = result.grantedProtoVersion
                 // The watch accepted us, so whatever it last complained about is settled. This
                 // matters now that the error is read: a stale ERROR from an earlier connection
@@ -1493,6 +1618,7 @@ public actor AudioReceiverSession {
             authorized = false
             dataTask?.cancel()
             dataTask = nil
+            resetDeliveryHold() // a revoked receiver's options are gone on the watch
             setState(.revoked(reasonRaw: Int(revoked.reasonRaw)))
         case let changed as StateChanged:
             // Recording it IS reacting to it: `noteWatchReport` is the single funnel, so the
@@ -1519,9 +1645,10 @@ public actor AudioReceiverSession {
             // waits for its ACK. Waiting here would block the very ACK we need to receive.
             Task { await self.persistMoment(moment, wire: mark) }
         case let stats as WatchStats:
-            // A log line and nothing else: no reply, no state. It is already counted as inbound
-            // traffic by `consumeControl`.
+            // A log line, and what it says about held delivery; never a reply. It is already
+            // counted as inbound traffic by `consumeControl`.
             log(Self.watchStatsLine(stats))
+            noteWatchStatsForHold(stats)
         default:
             break
         }
@@ -1530,23 +1657,242 @@ public actor AudioReceiverSession {
     // --- Receiver options and watch statistics (protocol Section 4.8) -------------------------
 
     /// What this session asks of a watch that sets `capabilityReceiverOptions`: its statistics,
-    /// and its capture clock (STREAM_TIME), which this receiver places audio by, so the watch may
-    /// keep a long backlog for it while the phone is out of reach. Audio still goes out as it is
-    /// captured (no held delivery).
+    /// its capture clock (STREAM_TIME), which this receiver places audio by, so the watch may keep
+    /// a long backlog for it while the phone is out of reach — and how long it may hold audio
+    /// before sending it (`DeliveryHold`). Sent after every authorization.
     private func sendReceiverOptionsIfSupported() async {
-        guard authorized,
-            (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilityReceiverOptions != 0
-        else { return }
-        await sendReceiverOptions(
-            features: ReceiverOptions.featureWatchStats | ReceiverOptions.featureStreamTime,
-            maxHoldSeconds: 0)
+        await updateDeliveryHold(force: true)
     }
 
-    /// Sends RECEIVER_OPTIONS once on the normal request slot. The options are a nicety: an
-    /// unanswered or refused one is logged and dropped — never retried, never counted against
-    /// the keepalive, never a reason to rebuild the link. The watch then simply behaves as it
-    /// does for a receiver that never asked.
-    private func sendReceiverOptions(features: UInt32, maxHoldSeconds: Int) async {
+    /// Asks again how long the watch may hold audio, and tells the watch if the answer changed.
+    /// The app calls it when it moves between the foreground and the background; the keepalive
+    /// tick calls it too, which is what notices the charger.
+    public func refreshDeliveryHold() async {
+        await updateDeliveryHold(force: false)
+    }
+
+    // --- Held delivery (protocol Section 4.8) ---------------------------------------------------
+    //
+    // With a hold, the watch sends nothing between bursts — no audio, no silence probes — and
+    // every mechanism here that reads missing audio as a fault would fight it. So while the hold
+    // is in effect (`heldDeliveryAllowanceMs` is non-nil) the timed keepalive rests and the stall
+    // checks wait for a burst to be overdue rather than for twenty seconds of silence. Checkpoints
+    // are untouched: a burst is stored and checkpointed like any other audio.
+
+    /// The hold this connection last asked for; nil until the first RECEIVER_OPTIONS after
+    /// authorization.
+    private var requestedHoldSeconds: Int?
+    /// The hold the watch acknowledged. Anything but an ACK ok sets it to zero: an unanswered
+    /// request may or may not have reached the watch, and assuming "live" keeps every recovery on
+    /// its short timescale. Being wrong that way costs battery, never a dead link left standing.
+    private var acknowledgedHoldSeconds = 0
+    private var holdAcknowledgedAtMs: Int64 = 0
+    /// What the watch's statistics have said about holding since the hold was asked for; nil
+    /// until one arrives. See `noteWatchStatsForHold`.
+    private var watchShowsHolding: Bool?
+    /// When the data channel last carried anything at all: a burst always begins with a
+    /// STREAM_TIME, even when the watch held nothing.
+    private var lastDataInboundMs: Int64 = 0
+    /// Which stall checks have already said so in this silent stretch; cleared by anything
+    /// inbound, so each says it once per stretch.
+    private enum HoldStall { case keepalive, verify }
+    private var holdStallsNoted: Set<HoldStall> = []
+
+    private var watchOffersReceiverOptions: Bool {
+        (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilityReceiverOptions != 0
+    }
+
+    /// True while the watch is holding audio for this receiver: it acknowledged a hold, and
+    /// nothing it has said since rules holding out.
+    private var holdInEffect: Bool {
+        authorized && acknowledgedHoldSeconds > 0 && watchShowsHolding != false
+    }
+
+    /// How long the watch may go without delivering anything before a burst is overdue, while
+    /// the hold is in effect; nil while audio comes as it is captured.
+    private func heldDeliveryAllowanceMs() -> Int64? {
+        guard holdInEffect else { return nil }
+        return StreamEvidence.heldDeliveryAllowanceMs(holdSeconds: acknowledgedHoldSeconds)
+    }
+
+    /// Where the current wait began: the last thing on the data channel, or the hold itself.
+    private func heldWaitStartedMs() -> Int64 {
+        max(lastDataInboundMs, holdAcknowledgedAtMs)
+    }
+
+    private func noteHoldStall(_ check: HoldStall, _ what: String) {
+        guard holdStallsNoted.insert(check).inserted else { return }
+        log("hold: \(what)")
+    }
+
+    private func updateDeliveryHold(force: Bool) async {
+        guard authorized, watchOffersReceiverOptions else { return }
+        // The connection's first request belongs to the post-authorization task, after the
+        // reconcile, so the two never contend for the request slot.
+        guard force || requestedHoldSeconds != nil else { return }
+        let hold = deliveryHold()
+        let seconds = max(0, min(hold.seconds, Int(UInt16.max)))
+        guard force || seconds != requestedHoldSeconds else { return }
+        // Before the await, so a refresh that lands meanwhile sees what is already on its way.
+        requestedHoldSeconds = seconds
+        // What the watch says from here on is about this request. Reset now, not when the ACK is
+        // applied: the watch sends its statistics right behind the ACK, and the control loop can
+        // handle them before this task resumes to read the ACK.
+        watchShowsHolding = nil
+        log("hold \(seconds) s: \(hold.reason)")
+        let acknowledged = await sendReceiverOptions(
+            features: ReceiverOptions.featureWatchStats | ReceiverOptions.featureStreamTime,
+            maxHoldSeconds: seconds)
+        applyAcknowledgedHold(acknowledged ? seconds : 0)
+    }
+
+    private func applyAcknowledgedHold(_ seconds: Int) {
+        // Before the fields change, so the burst's line is measured against its own hold.
+        if holdInEffect && seconds == 0 { closeBurst() }
+        acknowledgedHoldSeconds = seconds
+        holdAcknowledgedAtMs = clock.nowMs
+        if seconds > 0 && watchShowsHolding == false { noteHoldNotKept() }
+        publishHeldDelivery()
+    }
+
+    private func noteHoldNotKept() {
+        log(
+            "hold: \(acknowledgedHoldSeconds) s acknowledged, but the watch is sending audio as it "
+                + "is captured; live timings")
+    }
+
+    /// Forgets the hold: the watch's options are back at zero (a new authorization, a revoke, a
+    /// dropped link).
+    private func resetDeliveryHold() {
+        closeBurst()
+        requestedHoldSeconds = nil
+        acknowledgedHoldSeconds = 0
+        holdAcknowledgedAtMs = 0
+        watchShowsHolding = nil
+        holdStallsNoted.removeAll()
+        lastBurstEndedAtMs = nil
+        latestStreamTime = nil
+        publishHeldDelivery()
+    }
+
+    /// The `reason` a WATCH_STATS carries when a burst begins.
+    private static let watchStatsReasonBurst: UInt8 = 4
+
+    /// What a WATCH_STATS says about the hold.
+    ///
+    /// The holding bit alone cannot be the test. The watch clears it while it sends what it held
+    /// (`prv_holding_locked` is false while bursting), its burst statistics go out after the burst
+    /// has begun, and its periodic ones only while a drain is sending — so in the steady rhythm
+    /// of a hold every statistics message after the first reads holding=0. Taken literally, the
+    /// phone would return to live timings after every burst. So a message with the holding bit,
+    /// or one sent because a burst began, says "holding"; any other says "not holding", unless
+    /// the watch has already shown it holds and its spool is still in external RAM (the
+    /// precondition for holding at all). A watch that acknowledges a hold it cannot keep —
+    /// firmware without held delivery, or a spool on the heap — says holding=0 in the statistics
+    /// it sends right after the options, and the session goes back to live timings.
+    private func noteWatchStatsForHold(_ stats: WatchStats) {
+        // From the moment a hold is asked for, not from when its ACK is applied (see
+        // `updateDeliveryHold`).
+        guard (requestedHoldSeconds ?? 0) > 0, let v1 = stats.v1 else { return }
+        let wasInEffect = holdInEffect
+        let showsHolding =
+            v1.flags & WatchStats.flagHolding != 0 || v1.reasonRaw == Self.watchStatsReasonBurst
+        let spoolInExternalRam = v1.flags & WatchStats.flagSpoolExternalRam != 0
+        watchShowsHolding = showsHolding || (watchShowsHolding == true && spoolInExternalRam)
+        guard wasInEffect != holdInEffect else { return }
+        if holdInEffect {
+            log("hold: the watch is holding audio for up to \(acknowledgedHoldSeconds) s")
+        } else {
+            closeBurst()
+            noteHoldNotKept()
+        }
+        publishHeldDelivery()
+    }
+
+    /// Publishes the hold as the status layer weighs it (`StreamEvidence.heldDelivery`).
+    private func publishHeldDelivery() {
+        var evidence = streamEvidence.value
+        evidence.heldDelivery = heldDeliveryAllowanceMs() == nil
+            ? nil
+            : StreamEvidence.HeldDelivery(
+                holdSeconds: acknowledgedHoldSeconds, waitingSinceMs: heldWaitStartedMs())
+        streamEvidence.value = evidence
+    }
+
+    // --- one log line per burst ---------------------------------------------------------------
+
+    /// A burst of held audio as it arrives, for the line `closeBurst` writes.
+    private struct Burst {
+        let firstAtMs: Int64
+        var lastAtMs: Int64
+        var frames = 0
+        var gapNotices = 0
+        var sawFrame = false
+        /// How long before its arrival the burst's first frame was captured, by the watch's
+        /// clock; nil without a usable STREAM_TIME.
+        var firstFrameLateMs: Int64?
+    }
+    private var burst: Burst?
+    private var lastBurstEndedAtMs: Int64?
+    /// The open stream's latest STREAM_TIME, so a burst's first frame can be dated.
+    private var latestStreamTime: StreamTime?
+
+    /// A burst is over once the data channel has been quiet this long. At the watch's catch-up
+    /// rate a burst arrives as one continuous run; a pause this long is the end of it.
+    static let burstEndQuietMs: Int64 = 3_000
+
+    private func trackBurst(_ message: DataMessage) {
+        guard holdInEffect else { return }
+        let now = clock.nowMs
+        if let open = burst, now - open.lastAtMs >= Self.burstEndQuietMs { closeBurst() }
+        var current = burst ?? Burst(firstAtMs: now, lastAtMs: now)
+        current.lastAtMs = now
+        if let data = message as? StreamData, data.streamId == stream?.streamId {
+            if !current.sawFrame {
+                current.sawFrame = true
+                current.firstFrameLateMs = lateness(of: data, nowMs: now)
+            }
+            current.frames += data.frameCount
+        } else if message is StreamGap {
+            current.gapNotices += 1
+        }
+        burst = current
+    }
+
+    private func lateness(of data: StreamData, nowMs: Int64) -> Int64? {
+        guard let time = latestStreamTime, time.streamId == data.streamId, let ctx = stream,
+            ctx.sampleRateHz > 0, let wallMs = Int64(exactly: time.wallMs),
+            wallMs >= SegmentMeta.earliestPlausibleWallMs
+        else { return nil }
+        let samples = Int64(clamping: data.firstSampleIndex) - Int64(clamping: time.sampleIndex)
+        return nowMs - (wallMs + samples * 1_000 / Int64(clamping: ctx.sampleRateHz))
+    }
+
+    private func closeBurst() {
+        guard let done = burst else { return }
+        burst = nil
+        var line = "burst: \(done.frames) frame(s)"
+        if done.gapNotices > 0 { line += " and \(done.gapNotices) gap notice(s)" }
+        line += " over " + String(format: "%.1f", Double(done.lastAtMs - done.firstAtMs) / 1_000)
+            + " s"
+        if let late = done.firstFrameLateMs {
+            line += ", first frame \(late / 1_000) s late by the watch clock"
+        }
+        // Every caller closes a burst while the hold it belongs to is still the recorded one.
+        if let previous = lastBurstEndedAtMs {
+            line += ", \((done.firstAtMs - previous) / 1_000) s after the previous burst"
+        } else {
+            line += ", \((done.firstAtMs - holdAcknowledgedAtMs) / 1_000) s after the hold began"
+        }
+        lastBurstEndedAtMs = done.lastAtMs
+        log(line)
+    }
+
+    /// Sends RECEIVER_OPTIONS once on the normal request slot and says whether the watch
+    /// acknowledged it. The options are a nicety: an unanswered or refused one is logged and
+    /// dropped — never retried, never counted against the keepalive, never a reason to rebuild
+    /// the link. The watch then simply behaves as it does for a receiver that never asked.
+    private func sendReceiverOptions(features: UInt32, maxHoldSeconds: Int) async -> Bool {
         let outcome = await sendControlAwaitAckStatus { token in
             ReceiverOptions(
                 requestToken: token, features: features, maxHoldSeconds: maxHoldSeconds
@@ -1555,7 +1901,7 @@ public actor AudioReceiverSession {
         let asked = "features=0x\(String(features, radix: 16)) hold_s=\(maxHoldSeconds)"
         switch outcome {
         case .status(0):
-            break
+            return true
         case .status(let raw):
             log("receiver options (\(asked)) refused by the watch: status \(raw)")
         case .noAnswer:
@@ -1563,6 +1909,7 @@ public actor AudioReceiverSession {
         case .notSent:
             log("receiver options (\(asked)) not sent")
         }
+        return false
     }
 
     /// One line per WATCH_STATS, every field as `key=value` in a fixed order, so a script can
@@ -1882,6 +2229,7 @@ public actor AudioReceiverSession {
     private func consumeData(_ stream: AsyncStream<[UInt8]>, abort: OneShot<Bool>) async {
         for await bytes in stream {
             noteInbound()
+            lastDataInboundMs = clock.nowMs
             switch AudioCompanionProtocol.decodeData(bytes) {
             case .decoded(let message):
                 if let data = message as? DataMessage {
@@ -1906,6 +2254,7 @@ public actor AudioReceiverSession {
             assistantHandler?(.pttAudio(audio))
             return
         }
+        trackBurst(message)
         switch message {
         case let start as StreamStart:
             // A RESUME re-announcement of the stream we are already receiving (the watch
@@ -1998,8 +2347,10 @@ public actor AudioReceiverSession {
             )
             // A clean stop retires the claim outright — there is no latch left to weigh, and
             // leaving stale audio timestamps behind would vouch for the next stream's first
-            // seconds before any of its audio had arrived.
+            // seconds before any of its audio had arrived. The hold is not a claim about this
+            // stream: it belongs to the connection, so it is published again.
             streamEvidence.value = .none
+            publishHeldDelivery()
             setState(.authorized)
         case let time as StreamTime:
             // The watch's capture clock, kept with the recording so audio it held is placed when
@@ -2008,6 +2359,14 @@ public actor AudioReceiverSession {
             guard let ctx = stream, time.streamId == ctx.streamId,
                 let wallMs = Int64(exactly: time.wallMs)
             else { return }
+            latestStreamTime = time
+            if streamEvidence.value.heldDelivery != nil {
+                // A burst's first message, and with nothing held its only one: the watch is
+                // still there and on schedule.
+                var evidence = streamEvidence.value
+                evidence.heldDelivery?.waitingSinceMs = clock.nowMs
+                streamEvidence.value = evidence
+            }
             try await sink.noteStreamTime(
                 streamId: time.streamId, sampleIndex: time.sampleIndex, wallMs: wallMs)
         default:
@@ -2363,6 +2722,9 @@ public actor AudioReceiverSession {
         try? await closeOpenSegment(.interrupted)
         authorized = false
         dataTask = nil
+        // The watch's options return to zero with the link; so does the hold.
+        resetDeliveryHold()
+        lastDataInboundMs = 0
         reauthorizingAfterEnable = false
         lastPolicyResumeAtMs = nil
         inFlightToken = nil
