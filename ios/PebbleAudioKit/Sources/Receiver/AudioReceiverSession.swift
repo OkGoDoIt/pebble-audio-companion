@@ -1465,7 +1465,13 @@ public actor AudioReceiverSession {
                 // authorized. This does not depend on the (pre-auth) Info state, so restart
                 // works whether the watch stayed paused on a shared link or fell back to Idle
                 // after a real disconnect.
-                auxTasks.append(Task { await self.reconcileWatchState() })
+                // Then tell a watch that understands RECEIVER_OPTIONS what this session wants;
+                // the watch forgets it with every link, so every authorization says it again.
+                // After the reconcile, so the two never contend for the request slot.
+                auxTasks.append(Task {
+                    await self.reconcileWatchState()
+                    await self.sendReceiverOptionsIfSupported()
+                })
             case .some(.pendingUserConsent):
                 // Token stays in flight: the watch pushes a second AUTH_RESULT with the same
                 // token once the consent prompt resolves.
@@ -1512,9 +1518,107 @@ public actor AudioReceiverSession {
             // Keep consuming control notifications while the database commits and the receipt
             // waits for its ACK. Waiting here would block the very ACK we need to receive.
             Task { await self.persistMoment(moment, wire: mark) }
+        case let stats as WatchStats:
+            // A log line and nothing else: no reply, no state. It is already counted as inbound
+            // traffic by `consumeControl`.
+            log(Self.watchStatsLine(stats))
         default:
             break
         }
+    }
+
+    // --- Receiver options and watch statistics (protocol Section 4.8) -------------------------
+
+    /// What this session asks of a watch that sets `capabilityReceiverOptions`: its statistics,
+    /// and its capture clock (STREAM_TIME), which this receiver places audio by, so the watch may
+    /// keep a long backlog for it while the phone is out of reach. Audio still goes out as it is
+    /// captured (no held delivery).
+    private func sendReceiverOptionsIfSupported() async {
+        guard authorized,
+            (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilityReceiverOptions != 0
+        else { return }
+        await sendReceiverOptions(
+            features: ReceiverOptions.featureWatchStats | ReceiverOptions.featureStreamTime,
+            maxHoldSeconds: 0)
+    }
+
+    /// Sends RECEIVER_OPTIONS once on the normal request slot. The options are a nicety: an
+    /// unanswered or refused one is logged and dropped — never retried, never counted against
+    /// the keepalive, never a reason to rebuild the link. The watch then simply behaves as it
+    /// does for a receiver that never asked.
+    private func sendReceiverOptions(features: UInt32, maxHoldSeconds: Int) async {
+        let outcome = await sendControlAwaitAckStatus { token in
+            ReceiverOptions(
+                requestToken: token, features: features, maxHoldSeconds: maxHoldSeconds
+            ).encode()
+        }
+        let asked = "features=0x\(String(features, radix: 16)) hold_s=\(maxHoldSeconds)"
+        switch outcome {
+        case .status(0):
+            break
+        case .status(let raw):
+            log("receiver options (\(asked)) refused by the watch: status \(raw)")
+        case .noAnswer:
+            log("receiver options (\(asked)) not acknowledged by the watch")
+        case .notSent:
+            log("receiver options (\(asked)) not sent")
+        }
+    }
+
+    /// One line per WATCH_STATS, every field as `key=value` in a fixed order, so a script can
+    /// read the flight recorder back. Changing a key or the order breaks those readers.
+    static func watchStatsLine(_ stats: WatchStats) -> String {
+        guard let v = stats.v1 else {
+            return "watch stats v\(stats.statsVersion) raw="
+                + stats.raw.map { String(format: "%02x", $0) }.joined()
+        }
+        func on(_ flag: UInt16) -> Bool { v.flags & flag != 0 }
+        let trial =
+            on(WatchStats.flagMemoryTrialRunning) ? "running"
+            : on(WatchStats.flagMemoryTrialStopped) ? "stopped"
+            : on(WatchStats.flagMemoryTrialOn) ? "on" : "off"
+        let reason: String
+        switch v.reasonRaw {
+        case 1: reason = "start"
+        case 2: reason = "periodic"
+        case 3: reason = "capture_stopped"
+        case 4: reason = "burst"
+        default: reason = String(v.reasonRaw)
+        }
+        let fields: [(String, String)] = [
+            ("reason", reason),
+            ("flags", String(format: "0x%04x", v.flags)),
+            ("spool", on(WatchStats.flagSpoolExternalRam) ? "ram" : "heap"),
+            ("trial", trial),
+            ("capturing", on(WatchStats.flagCapturing) ? "1" : "0"),
+            ("holding", on(WatchStats.flagHolding) ? "1" : "0"),
+            ("up_s", String(v.uptimeS)),
+            ("heap_free", String(v.kernelHeapFreeBytes)),
+            ("spool_cap", String(v.spoolCapacityBytes)),
+            ("spool_bytes", String(v.spoolBytes)),
+            ("spool_peak", String(v.spoolHighWaterBytes)),
+            ("spool_queued", String(v.spoolFramesQueued)),
+            ("spool_unsent", String(v.spoolFramesUnsent)),
+            ("spool_dropped", String(v.spoolDroppedFrames)),
+            ("spool_check_fail", String(v.spoolCheckFailures)),
+            ("captured", String(v.capturedFrames)),
+            ("sent", String(v.sentFrames)),
+            ("silence", String(v.suppressedSilenceFrames)),
+            ("backpressure", String(v.sendBackpressureEvents)),
+            ("mic_s", String(v.micOnSeconds)),
+            ("mic_drop_ms", String(v.micQueueDroppedMs)),
+            ("mic_overruns", String(v.micOverruns)),
+            ("receiver_gone", String(v.receiverGoneCount)),
+            ("bursts", String(v.bursts)),
+            ("burst_max_ms", String(v.longestBurstMs)),
+            ("hold_max_s", String(v.longestHoldS)),
+            ("trial_sessions", String(v.memoryTrialSessions)),
+            ("trial_written_kib", String(v.memoryTrialWrittenKib)),
+            ("trial_verified_kib", String(v.memoryTrialVerifiedKib)),
+            ("trial_bad_words", String(v.memoryTrialBadWords)),
+            ("battery", String(v.batteryPercent)),
+        ]
+        return "watch stats v1 " + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
     }
 
     // --- Marked moments (protocol Section 4.6) ------------------------------------------------
@@ -1897,6 +2001,15 @@ public actor AudioReceiverSession {
             // seconds before any of its audio had arrived.
             streamEvidence.value = .none
             setState(.authorized)
+        case let time as StreamTime:
+            // The watch's capture clock, kept with the recording so audio it held is placed when
+            // it was recorded. It never touches the stream's contiguity or its checkpoints: it
+            // carries no audio, and one for another stream is ignored.
+            guard let ctx = stream, time.streamId == ctx.streamId,
+                let wallMs = Int64(exactly: time.wallMs)
+            else { return }
+            try await sink.noteStreamTime(
+                streamId: time.streamId, sampleIndex: time.sampleIndex, wallMs: wallMs)
         default:
             break
         }

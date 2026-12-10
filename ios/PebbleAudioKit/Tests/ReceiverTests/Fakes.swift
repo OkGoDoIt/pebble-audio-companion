@@ -153,6 +153,7 @@ enum SinkEvent: Equatable {
     case append(streamId: UInt32, frames: [SegmentFrame])
     case gap(streamId: UInt32, gap: GapRecord)
     case close(SegmentCloseReason)
+    case streamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64)
 }
 
 final class FakeSegmentSink: SegmentSink, @unchecked Sendable {
@@ -227,6 +228,13 @@ final class FakeSegmentSink: SegmentSink, @unchecked Sendable {
     func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         scheduler.noteEvent()
         lock.withLock { _events.append(.gap(streamId: streamId, gap: gap)) }
+    }
+
+    func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+        scheduler.noteEvent()
+        lock.withLock {
+            _events.append(.streamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs))
+        }
     }
 
     func closeSegment(reason: SegmentCloseReason) async throws {

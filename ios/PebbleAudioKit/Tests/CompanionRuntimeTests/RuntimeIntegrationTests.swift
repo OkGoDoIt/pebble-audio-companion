@@ -96,6 +96,9 @@ import WireProtocol
             return frames
         }
         func recordGap(streamId: UInt32, gap: GapRecord) async throws { calls.record("gap") }
+        func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+            calls.record("time")
+        }
         func closeSegment(reason: SegmentCloseReason) async throws { calls.record("close") }
     }
 
@@ -184,6 +187,10 @@ import WireProtocol
         }
         func recordGap(streamId: UInt32, gap: GapRecord) async throws {
             try await downstream.recordGap(streamId: streamId, gap: gap)
+        }
+        func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+            try await downstream.noteStreamTime(
+                streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
         }
         func closeSegment(reason: SegmentCloseReason) async throws {
             try await downstream.closeSegment(reason: reason)

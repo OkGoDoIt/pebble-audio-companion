@@ -54,6 +54,10 @@ final class LedgerSink: SegmentSink, @unchecked Sendable {
         return accepted
     }
 
+    func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+        try await store.noteStreamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
+    }
+
     func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         scheduler.noteEvent()
         defer { scheduler.noteEvent() }

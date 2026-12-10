@@ -143,6 +143,12 @@ public protocol SegmentSink: Sendable {
     /// Records a gap (watch-reported or synthesized) in the open segment.
     func recordGap(streamId: UInt32, gap: GapRecord) async throws
 
+    /// The watch's reading of a stream's capture clock (STREAM_TIME): sample `sampleIndex` was
+    /// captured at `wallMs` on the watch's wall clock. Kept with the stream's recordings so
+    /// audio the watch held is placed when it was recorded. A requirement with no default on
+    /// purpose: a decorator that did not forward it would quietly go back to placing by arrival.
+    func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws
+
     /// Closes the open segment. No-op when no segment is open.
     func closeSegment(reason: SegmentCloseReason) async throws
 

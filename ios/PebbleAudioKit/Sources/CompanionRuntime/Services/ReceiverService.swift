@@ -56,6 +56,11 @@ final class LossObservingSink: SegmentSink, @unchecked Sendable {
         try await downstream.appendFrames(streamId: streamId, frames: frames)
     }
 
+    func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+        try await downstream.noteStreamTime(
+            streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
+    }
+
     func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         // Durability first, always: the gap is evaluated only once it is on disk.
         try await downstream.recordGap(streamId: streamId, gap: gap)

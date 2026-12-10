@@ -137,6 +137,9 @@ public actor SegmentStore: SegmentSink {
     private let segmentsDir: URL
     private let quarantineDir: URL
 
+    /// The watch's newest reading of a stream's capture clock (`noteStreamTime`).
+    private var streamClock: (streamId: UInt32, reading: WatchClockMeta)?
+
     private final class OpenSegment {
         var meta: SegmentMeta
         let handle: FileHandle
@@ -437,7 +440,7 @@ public actor SegmentStore: SegmentSink {
         // recorded one, and consumers already fall back to the current zone for nil. It rides
         // in the same atomic first meta write as every other field, so it changes nothing about
         // what is written when.
-        let meta = SegmentMeta(
+        var meta = SegmentMeta(
             segmentId: segmentId,
             streamId: start.streamId,
             protocolVersion: start.protocolVersion,
@@ -456,6 +459,9 @@ public actor SegmentStore: SegmentSink {
             dedupeFloorSequence: dedupeFloorSequence,
             recordedTimeZone: timeZoneId()
         )
+        if let streamClock, streamClock.streamId == start.streamId {
+            meta.watchClock = streamClock.reading
+        }
         try writeMetaAtomically(meta)
         current = OpenSegment(
             meta: meta,
@@ -696,6 +702,21 @@ public actor SegmentStore: SegmentSink {
         // backup only 15 sequence-skip records survived.
         segment.meta.gaps = normalizedSegmentGaps(
             segment.meta.gaps + [incoming], frameSamples: segment.meta.frameSamples)
+        try writeMetaAtomically(segment.meta)
+    }
+
+    /// The newest STREAM_TIME reading per the SegmentSink contract. It goes on the open recording
+    /// at once (so a recording that is all held audio is placed right even if it closes before
+    /// its next periodic sidecar write) and on every recording of the same stream opened after
+    /// it, rotation successors included. A reading from an unset watch clock is dropped here.
+    public func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) throws {
+        guard wallMs >= SegmentMeta.earliestPlausibleWallMs else { return }
+        let reading = WatchClockMeta(sampleIndex: sampleIndex, wallMs: wallMs)
+        streamClock = (streamId, reading)
+        guard let segment = current, segment.meta.streamId == streamId,
+            segment.meta.watchClock != reading
+        else { return }
+        segment.meta.watchClock = reading
         try writeMetaAtomically(segment.meta)
     }
 

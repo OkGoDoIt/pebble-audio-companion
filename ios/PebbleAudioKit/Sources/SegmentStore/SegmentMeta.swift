@@ -37,6 +37,11 @@ public struct SegmentMeta: Equatable, Sendable {
     /// `receivedAtMs`, the arrival evidence that places a paused sample clock
     /// (`sampleClockAnchorMs`). NEW 2026-10-26; nil in older sidecars, and omitted when nil.
     public var headReceivedAtMs: Int64?
+    /// The watch's own reading of the stream's capture clock (STREAM_TIME), the newest the phone
+    /// had while this recording was open. Audio the watch held is placed by it, not by when it
+    /// arrived (`sampleClockAnchorMs`). NEW 2026-12-10; nil in older sidecars and from a watch
+    /// that does not send it, and omitted when nil.
+    public var watchClock: WatchClockMeta?
     public var frameCount: Int64
     /// Bytes of the segment's frame log on disk (as of the last meta flush).
     public var logBytes: Int64
@@ -92,6 +97,7 @@ public struct SegmentMeta: Equatable, Sendable {
         firstSampleIndex: UInt64? = nil,
         lastSampleIndexExclusive: UInt64? = nil,
         headReceivedAtMs: Int64? = nil,
+        watchClock: WatchClockMeta? = nil,
         frameCount: Int64 = 0,
         logBytes: Int64 = 0,
         gaps: [GapMeta] = [],
@@ -121,6 +127,7 @@ public struct SegmentMeta: Equatable, Sendable {
         self.firstSampleIndex = firstSampleIndex
         self.lastSampleIndexExclusive = lastSampleIndexExclusive
         self.headReceivedAtMs = headReceivedAtMs
+        self.watchClock = watchClock
         self.frameCount = frameCount
         self.logBytes = logBytes
         self.gaps = gaps
@@ -204,14 +211,40 @@ public struct SegmentMeta: Equatable, Sendable {
     /// Per recording, from its own sidecar, so every reader agrees without seeing the rest of
     /// the stream. Repaired on read, like `repairedStartTimeMs`: the sidecar keeps what the
     /// watch sent.
+    ///
+    /// Arrival says nothing true about audio the watch HELD: with its spool in external memory
+    /// a watch out of reach keeps minutes of it, and all of that arrives at once, late, with no
+    /// on-time frame after it in the same recording to show the least lag. So where the watch
+    /// has said how its capture clock stands (`watchClock`, STREAM_TIME), that reading places
+    /// the recording and arrival is not consulted: it measures the same slip of the sample
+    /// clock, on the watch, without the wait in between.
     public var sampleClockAnchorMs: Int64 {
         let stored = Int64(bitPattern: startTimeMs)
         guard receivedAtMs >= Self.earliestPlausibleWallMs, let first = firstSampleIndex,
             let firstMs = Self.sampleOffsetMs(first, rateHz: sampleRateHz)
         else { return stored }
+        if let byWatch = watchClockAnchorMs(firstMs: firstMs) { return byWatch }
         if stored < Self.earliestPlausibleWallMs { return receivedAtMs - firstMs }
         guard let lag = sampleClockLagMs, lag > Self.deliveryMs else { return stored }
         return stored + (lag - Self.deliveryMs)
+    }
+
+    /// The longest audio can plausibly have waited on the watch before reaching the phone. A
+    /// watch clock reading that dates a recording further back than this is a wrong clock, not
+    /// held audio, and is not used.
+    public static let longestHeldMs: Int64 = 24 * 60 * 60 * 1_000
+
+    /// The wall clock of sample index 0 by the watch's own reading of its capture clock, or nil
+    /// when there is none, the watch's clock was not set, or the reading is not believable for
+    /// this recording (`longestHeldMs`).
+    private func watchClockAnchorMs(firstMs: Int64) -> Int64? {
+        guard let watchClock, watchClock.wallMs >= Self.earliestPlausibleWallMs,
+            let readingMs = Self.sampleOffsetMs(watchClock.sampleIndex, rateHz: sampleRateHz)
+        else { return nil }
+        let (anchor, underflow) = watchClock.wallMs.subtractingReportingOverflow(readingMs)
+        let (start, overflow) = anchor.addingReportingOverflow(firstMs)
+        guard !underflow, !overflow, receivedAtMs - start <= Self.longestHeldMs else { return nil }
+        return anchor
     }
 
     /// A mark's time on the clock its recording is placed on, from the two the watch gives it:
@@ -281,7 +314,8 @@ extension SegmentMeta: Codable {
         case segmentId, streamId, protocolVersion, codecIdRaw, channels, frameSamples
         case sampleRateHz, bitRateBps, frameDurationMs, startTimeMs, startMonotonicMs
         case receivedAtMs, firstSequence, lastSequence, firstSampleIndex
-        case lastSampleIndexExclusive, headReceivedAtMs, frameCount, logBytes, gaps, closeReason, closedAtMs
+        case lastSampleIndexExclusive, headReceivedAtMs, watchClock, frameCount, logBytes, gaps
+        case closeReason, closedAtMs
         case transcriptionState, provenance, dedupeFloorSequence, recordedTimeZone
         case recoveredAtMs, coldStorage
     }
@@ -305,6 +339,7 @@ extension SegmentMeta: Codable {
         firstSampleIndex = try c.decodeIfPresent(UInt64.self, forKey: .firstSampleIndex)
         lastSampleIndexExclusive = try c.decodeIfPresent(UInt64.self, forKey: .lastSampleIndexExclusive)
         headReceivedAtMs = try c.decodeIfPresent(Int64.self, forKey: .headReceivedAtMs)
+        watchClock = try c.decodeIfPresent(WatchClockMeta.self, forKey: .watchClock)
         frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
         logBytes = try c.decodeIfPresent(Int64.self, forKey: .logBytes) ?? 0
         gaps = try c.decodeIfPresent([GapMeta].self, forKey: .gaps) ?? []
@@ -380,6 +415,7 @@ extension SegmentMeta: Codable {
         try c.encodeIfPresent(firstSampleIndex, forKey: .firstSampleIndex)
         try c.encodeIfPresent(lastSampleIndexExclusive, forKey: .lastSampleIndexExclusive)
         try c.encodeIfPresent(headReceivedAtMs, forKey: .headReceivedAtMs)
+        try c.encodeIfPresent(watchClock, forKey: .watchClock)
         if frameCount != 0 { try c.encode(frameCount, forKey: .frameCount) }
         if logBytes != 0 { try c.encode(logBytes, forKey: .logBytes) }
         if !gaps.isEmpty { try c.encode(gaps, forKey: .gaps) }
@@ -393,6 +429,18 @@ extension SegmentMeta: Codable {
         try c.encodeIfPresent(recordedTimeZone, forKey: .recordedTimeZone)
         try c.encodeIfPresent(recoveredAtMs, forKey: .recoveredAtMs)
         try c.encodeIfPresent(coldStorage, forKey: .coldStorage)
+    }
+}
+
+/// One reading of a stream's capture clock against the watch's wall clock (STREAM_TIME): sample
+/// `sampleIndex` of the stream was captured at `wallMs` (UTC ms) on the watch.
+public struct WatchClockMeta: Codable, Equatable, Sendable {
+    public var sampleIndex: UInt64
+    public var wallMs: Int64
+
+    public init(sampleIndex: UInt64, wallMs: Int64) {
+        self.sampleIndex = sampleIndex
+        self.wallMs = wallMs
     }
 }
 

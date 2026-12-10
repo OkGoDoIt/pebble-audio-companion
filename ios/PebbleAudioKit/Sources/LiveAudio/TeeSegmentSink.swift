@@ -74,6 +74,10 @@ public final class TeeSegmentSink: SegmentSink {
         return accepted
     }
 
+    public func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+        try await store.noteStreamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
+    }
+
     public func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         try await store.recordGap(streamId: streamId, gap: gap)
         let silence: Bool
