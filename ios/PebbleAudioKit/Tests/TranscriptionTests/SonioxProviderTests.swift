@@ -140,6 +140,77 @@ struct UnusedWebSocketConnector: WebSocketConnector {
         #expect(state.deletes.contains("/v1/files/file-1"))
     }
 
+    /// A held-audio burst wakes the app for seconds; a poll in flight when iOS suspends it fails
+    /// as a timeout at the next wake. That is asked again, not turned into a failed upload that
+    /// sends and pays for the whole recording a second time. The create is never repeated.
+    @Test func pollTheAppSleptThroughIsAskedAgain() async throws {
+        let state = ServerState()
+        let creates = Counter()
+        let transport = FakeHttpTransport { request in
+            let path = URL(string: request.url)?.path ?? ""
+            switch (request.method, path) {
+            case ("POST", "/v1/transcriptions"):
+                creates.increment()
+                return jsonResponse(#"{"id":"tr-1","status":"queued"}"#)
+            case ("GET", "/v1/transcriptions/tr-1"):
+                let poll = state.nextPoll()
+                if poll == 1 { throw URLError(.timedOut) }
+                if poll == 2 { throw URLError(.networkConnectionLost) }
+                return jsonResponse(#"{"id":"tr-1","status":"completed"}"#)
+            case ("GET", "/v1/transcriptions/tr-1/transcript"):
+                return jsonResponse(
+                    #"{"id":"tr-1","text":"hi","tokens":[{"text":"hi","start_ms":0,"end_ms":300}]}"#
+                )
+            case ("DELETE", _):
+                state.recordDelete(path)
+                return HttpTransportResponse(status: 204, text: "")
+            default:
+                throw AssertionError("unexpected \(request.method) \(path)")
+            }
+        }
+        let provider = SonioxTranscriptionProvider(
+            transport: transport, apiKey: { "k" }, cloudConsent: { true },
+            pollIntervalMs: 1, sleep: { _ in }
+        )
+
+        let result = try await provider.completeControlPlane(controlState: "file-1")
+
+        #expect(result.text == "hi")
+        #expect(creates.value == 1)
+        #expect(state.pollCount == 3)
+    }
+
+    @Test func readThatKeepsFailingStillFails() async throws {
+        let transport = FakeHttpTransport { request in
+            let path = URL(string: request.url)?.path ?? ""
+            switch (request.method, path) {
+            case ("POST", "/v1/transcriptions"):
+                return jsonResponse(#"{"id":"tr-1","status":"queued"}"#)
+            case ("GET", "/v1/transcriptions/tr-1"):
+                throw URLError(.timedOut)
+            case ("DELETE", _):
+                return HttpTransportResponse(status: 204, text: "")
+            default:
+                throw AssertionError("unexpected \(request.method) \(path)")
+            }
+        }
+        let provider = SonioxTranscriptionProvider(
+            transport: transport, apiKey: { "k" }, cloudConsent: { true },
+            pollIntervalMs: 1, sleep: { _ in }
+        )
+
+        await #expect(throws: URLError.self) {
+            _ = try await provider.completeControlPlane(controlState: "file-1")
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value = 0
+        var value: Int { lock.withLock { _value } }
+        func increment() { lock.withLock { _value += 1 } }
+    }
+
     @Test func errorStatusFailsRetryable() async throws {
         let transport = FakeHttpTransport { request in
             let path = URL(string: request.url)?.path ?? ""

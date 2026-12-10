@@ -133,6 +133,21 @@ import Testing
         #expect(try q.nextRunnable()?.segmentId == "seg-b")
     }
 
+    /// A recording from minutes ago whose upload failed goes before old recordings a repair put
+    /// back to Pending, once its backoff has passed; until then the backlog keeps the worker busy.
+    @Test func recentFailedGoesBeforeOldPendingOnceBackedOff() throws {
+        let q = queue()
+        try q.enqueue("seg-old-repair")
+        clock.now += 10
+        try q.enqueue("seg-tonight")
+        try q.markUploading("seg-tonight")
+        try q.markFailed("seg-tonight", error: "network request failed (-1001)", retryable: true)
+
+        #expect(try q.nextRunnable()?.segmentId == "seg-old-repair", "still backing off")
+        clock.now += TranscriptionQueue.retryBackoffMs(attempts: 1)
+        #expect(try q.nextRunnable()?.segmentId == "seg-tonight")
+    }
+
     @Test func requeueForcesTerminalTaskBackToPending() throws {
         let q = queue()
         try q.enqueue("seg-1")

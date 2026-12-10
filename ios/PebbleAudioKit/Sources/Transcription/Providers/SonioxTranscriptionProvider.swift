@@ -280,9 +280,36 @@ public final class SonioxTranscriptionProvider: TranscriptionProvider, CloudUplo
         return id
     }
 
+    /// Network failures a read is asked again after. The one that matters: during a held-audio
+    /// burst the app is awake for seconds, and a poll in flight when iOS suspends it comes back
+    /// as a timeout at the next wake, five minutes later. The server never failed; giving up
+    /// there threw away an upload that was already transcribed and paid for (two of eight
+    /// recordings on 2026-12-10).
+    static let readRetryCodes: Set<URLError.Code> = [
+        .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+        .cannotFindHost, .dnsLookupFailed,
+    ]
+    static let readRetries = 3
+    static let readRetryDelayMs: Int64 = 2_000
+
+    /// Only for GETs: a create sent twice would be two transcriptions.
+    private func executeRead(_ request: HttpTransportRequest) async throws -> HttpTransportResponse {
+        var retries = 0
+        while true {
+            do {
+                return try await transport.execute(request)
+            } catch let error as URLError
+                where Self.readRetryCodes.contains(error.code) && retries < Self.readRetries
+            {
+                retries += 1
+                try await sleep(Self.readRetryDelayMs)
+            }
+        }
+    }
+
     private func awaitCompletion(key: String, transcriptionId: String) async throws {
         for attempt in 0..<maxPollAttempts {
-            let response = try await transport.execute(
+            let response = try await executeRead(
                 HttpTransportRequest(
                     method: "GET",
                     url: "\(baseUrl)/v1/transcriptions/\(transcriptionId)",
@@ -314,7 +341,7 @@ public final class SonioxTranscriptionProvider: TranscriptionProvider, CloudUplo
     }
 
     private func fetchTranscript(key: String, transcriptionId: String) async throws -> SonioxTranscript {
-        let response = try await transport.execute(
+        let response = try await executeRead(
             HttpTransportRequest(
                 method: "GET",
                 url: "\(baseUrl)/v1/transcriptions/\(transcriptionId)/transcript",

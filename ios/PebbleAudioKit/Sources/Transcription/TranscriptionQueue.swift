@@ -148,22 +148,22 @@ public final class TranscriptionQueue: Sendable {
         }
     }
 
-    /// Newest Pending task, or — when none is pending — the newest retryable Failed one whose
-    /// backoff has elapsed. Newest-first so the audio the user most likely cares about (their
-    /// most recent conversation) transcribes first; the older backlog still drains once the
-    /// recent work is clear, so everything is eventually transcribed. Failed tasks back off
-    /// exponentially with `retryBackoffMs` so a persistently failing segment cannot spin the
-    /// worker loop.
+    /// The newest task that can run: Pending, or a retryable Failed one whose backoff has
+    /// elapsed. Newest-first so the audio the user most likely cares about (their most recent
+    /// conversation) transcribes first; the older backlog still drains once the recent work is
+    /// clear, so everything is eventually transcribed. Failed tasks back off exponentially with
+    /// `retryBackoffMs` so a persistently failing segment cannot spin the worker loop.
+    ///
+    /// Pending did not always beat Failed: when it did, a recording from minutes ago whose upload
+    /// failed waited behind every old recording a repair had put back to Pending (20 of them on
+    /// 2026-12-10, more every pass), so tonight's audio was the last thing heard.
     public func nextRunnable() throws -> TranscriptionTask? {
         // all() is ascending by createdAtMs, so last(where:) is the newest matching task.
-        let tasks = try all()
-        if let pending = tasks.last(where: { $0.state == .pending }) {
-            return pending
-        }
         let now = nowMs()
-        return tasks.last { task in
-            task.state == .failed && task.retryable
-                && now >= task.updatedAtMs + Self.retryBackoffMs(attempts: task.attempts)
+        return try all().last { task in
+            task.state == .pending
+                || (task.state == .failed && task.retryable
+                    && now >= task.updatedAtMs + Self.retryBackoffMs(attempts: task.attempts))
         }
     }
 
