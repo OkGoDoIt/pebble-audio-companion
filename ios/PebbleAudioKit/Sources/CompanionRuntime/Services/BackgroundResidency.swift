@@ -357,7 +357,10 @@ public final class BackgroundResidency: @unchecked Sendable {
             switch type {
             case .began:
                 // A phone call or another app took the session. We are suspendable again until it
-                // ends, and the status layer should be able to say so.
+                // ends, and the status layer should be able to say so. Only when we hold it: the
+                // observers outlive a release, and since 2026-12-10 residency is released 24 s
+                // after launch, so a podcast starting used to mark it "interrupted" for hours.
+                guard lock.withLock({ wanted }) else { return }
                 log.write("background residency interrupted")
                 state.value = .interrupted
             case .ended:
