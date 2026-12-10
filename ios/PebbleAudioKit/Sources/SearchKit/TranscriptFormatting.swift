@@ -662,7 +662,17 @@ private func coalesceTimelineQuiet(
         var interruptedMs: Int64 = 0
         var missingMs: Int64 = 0
         var j = i
-        while j < items.count, timelineQuietKind(items[j]) == kind {
+        while j < items.count {
+            if timelineQuietKind(items[j]) != kind {
+                // An interruption run reaches across quiet too short for a row of its own to the
+                // next interruption. Otherwise the two rows stack with nothing visible between
+                // them: a still watch's power-save cycle (2 min off, a short listen that heard a
+                // few seconds of quiet, 2 min off) drew five identical rows on 2026-12-10.
+                guard kind == .loss, let next = interruptionAfterShortQuiet(items, from: j) else {
+                    break
+                }
+                j = next
+            }
             let duration = timelineItemDurationMs(items[j])
             totalMs += duration
             startMs = min(startMs, items[j].startMs)
@@ -723,6 +733,24 @@ private func coalesceTimelineQuiet(
 private enum TimelineQuietKind {
     case quiet
     case loss
+}
+
+/// The index of the interruption that follows a run of quiet starting at `index`, when that quiet
+/// would show no labelled row of its own (under 30 s in all, hiding no lines); nil otherwise.
+/// Speech, audio not heard yet, or quiet worth its own row ends the search.
+private func interruptionAfterShortQuiet(
+    _ items: [TranscriptTimelineItem], from index: Int
+) -> Int? {
+    var k = index
+    var quietMs: Int64 = 0
+    while k < items.count, timelineQuietKind(items[k]) == .quiet {
+        if case .pause(let pause) = items[k], pause.suppressedRepeats > 0 { return nil }
+        quietMs += timelineItemDurationMs(items[k])
+        if quietMs >= quietPauseThresholdMs { return nil }
+        k += 1
+    }
+    guard k > index, k < items.count, timelineQuietKind(items[k]) == .loss else { return nil }
+    return k
 }
 
 /// Quiet (skipped silence / too-quiet pause / break) vs interruption; nil for speech and for

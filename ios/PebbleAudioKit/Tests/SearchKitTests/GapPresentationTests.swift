@@ -158,6 +158,64 @@ struct GapPresentationTests {
         #expect(row.reasons.allSatisfy { !$0.isLoss })
     }
 
+    /// A still watch's power-save cycle — 2 min off, a short listen that heard a few seconds of
+    /// quiet and no words, 2 min off — is one interruption row, not a stack of identical ones.
+    @Test func powerSaveCyclesWithNothingSaidBetweenAreOneRow() throws {
+        var meta = ChoppyRecording.meta
+        meta.gaps = [
+            GapMeta(  // 100-220 s
+                firstMissingSequence: 1_000 + 5_000, missingFrameCount: 6_000,
+                firstMissingSampleIndex: 5_000 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.powerSave.rawValue)),
+            GapMeta(  // 225-235 s, quiet inside the listen
+                firstMissingSequence: 1_000 + 11_250, missingFrameCount: 500,
+                firstMissingSampleIndex: 11_250 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.silenceSuppressed.rawValue)),
+            GapMeta(  // 255-375 s
+                firstMissingSequence: 1_000 + 12_750, missingFrameCount: 6_000,
+                firstMissingSampleIndex: 12_750 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.powerSave.rawValue)),
+        ]
+        meta.frameCount = 45_000 - 12_500
+        let clock = SegmentMediaClock(meta)
+        let segments = [
+            TranscriptSegment(text: "Before.", startMs: clock.media(fromWall: 90_000), endMs: clock.media(fromWall: 95_000), speaker: "1"),
+            TranscriptSegment(text: "Back again.", startMs: clock.media(fromWall: 380_000), endMs: clock.media(fromWall: 385_000), speaker: "1"),
+        ]
+        let interruptions = rows(meta, segments).filter(\.missing)
+        try #require(interruptions.count == 1)
+        #expect(interruptions[0].label == "audio interrupted for 4 min (watch was saving power)")
+        #expect(interruptions[0].interruptedMs == 240_000)
+    }
+
+    /// Quiet long enough for its own row still separates two interruptions.
+    @Test func aLongQuietBetweenInterruptionsKeepsThemApart() throws {
+        var meta = ChoppyRecording.meta
+        meta.gaps = [
+            GapMeta(
+                firstMissingSequence: 1_000 + 5_000, missingFrameCount: 6_000,
+                firstMissingSampleIndex: 5_000 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.powerSave.rawValue)),
+            GapMeta(  // 225-285 s: a minute of quiet
+                firstMissingSequence: 1_000 + 11_250, missingFrameCount: 3_000,
+                firstMissingSampleIndex: 11_250 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.silenceSuppressed.rawValue)),
+            GapMeta(
+                firstMissingSequence: 1_000 + 14_500, missingFrameCount: 6_000,
+                firstMissingSampleIndex: 14_500 * 320, origin: GapMeta.originWatch,
+                reasonRaw: Int(GapReason.powerSave.rawValue)),
+        ]
+        meta.frameCount = 45_000 - 15_000
+        let clock = SegmentMediaClock(meta)
+        let segments = [
+            TranscriptSegment(text: "Before.", startMs: clock.media(fromWall: 90_000), endMs: clock.media(fromWall: 95_000), speaker: "1"),
+            TranscriptSegment(text: "After.", startMs: clock.media(fromWall: 415_000), endMs: clock.media(fromWall: 420_000), speaker: "1"),
+        ]
+        let labels = rows(meta, segments).map(\.label)
+        #expect(labels.filter { $0.hasPrefix("audio interrupted") }.count == 2)
+        #expect(labels.contains("quiet for 1 min"))
+    }
+
     /// A piece of the recording shows only its own rows: the drops before the cut belong to the
     /// conversation before it.
     @Test func aPieceShowsOnlyTheRowsThatStartInIt() throws {
