@@ -151,6 +151,10 @@ object AudioCompanionProtocol {
                     DecodeResult.Decoded(PhoneFocusState(bytes[1].toInt() and 0xFF, bytes[2].toInt() == 1))
                 }
             }
+            MessageId.RECEIVER_OPTIONS -> sized(bytes, ProtocolConstants.RECEIVER_OPTIONS_BYTES) { r ->
+                r.u8()
+                ReceiverOptions(requestToken = r.u8(), features = r.u32(), maxHoldSeconds = r.u16())
+            }
             MessageId.MOMENT_SAVED -> sized(bytes, 11) { r ->
                 r.u8()
                 MomentSaved(requestToken = r.u8(), markId = r.u8(), wallMs = r.u64())
@@ -236,6 +240,7 @@ object AudioCompanionProtocol {
                     wallMs = r.u64(),
                 )
             }
+            MessageId.WATCH_STATS -> decodeWatchStats(bytes)
             MessageId.WATCH_ACTION_RESULT -> {
                 if (bytes.size < 4) return DecodeResult.Malformed("WATCH_ACTION_RESULT too short: ${bytes.size} < 4")
                 var text = ByteArray(0)
@@ -298,6 +303,13 @@ object AudioCompanionProtocol {
                     firstMissingSampleIndex = r.u64(),
                     reasonRaw = r.u8(),
                     watchDropCounter = r.u32(),
+                )
+            }
+            MessageId.STREAM_TIME -> sized(bytes, ProtocolConstants.STREAM_TIME_BYTES) { r ->
+                r.u8()
+                StreamTime(
+                    streamId = r.u32(), sequence = r.u32(), sampleIndex = r.u64(), wallMs = r.u64(),
+                    flags = r.u8(),
                 )
             }
             MessageId.STREAM_STOP -> sized(bytes, 22) { r ->
@@ -400,6 +412,49 @@ object AudioCompanionProtocol {
                 frames = frames,
             )
         )
+    }
+
+    /** Version 1 needs its 104 bytes (any beyond are ignored); any other version is kept raw. */
+    private fun decodeWatchStats(bytes: ByteArray): DecodeResult {
+        if (bytes.size < 2) return DecodeResult.Malformed("WATCH_STATS too short: ${bytes.size}")
+        val version = bytes[1].toInt() and 0xFF
+        if (version != 1) return DecodeResult.Decoded(WatchStats(version, bytes.copyOf()))
+        if (bytes.size < ProtocolConstants.WATCH_STATS_V1_BYTES) {
+            return DecodeResult.Malformed(
+                "WATCH_STATS v1 too short: ${bytes.size} < ${ProtocolConstants.WATCH_STATS_V1_BYTES}"
+            )
+        }
+        val r = WireReader(bytes, 2)
+        val v1 = WatchStats.V1(
+            flags = r.u16(),
+            uptimeS = r.u32(),
+            kernelHeapFreeBytes = r.u32(),
+            spoolCapacityBytes = r.u32(),
+            spoolBytes = r.u32(),
+            spoolHighWaterBytes = r.u32(),
+            spoolFramesQueued = r.u32(),
+            spoolFramesUnsent = r.u32(),
+            spoolDroppedFrames = r.u32(),
+            spoolCheckFailures = r.u32(),
+            capturedFrames = r.u32(),
+            sentFrames = r.u32(),
+            suppressedSilenceFrames = r.u32(),
+            sendBackpressureEvents = r.u32(),
+            micOnSeconds = r.u32(),
+            micQueueDroppedMs = r.u32(),
+            micOverruns = r.u32(),
+            receiverGoneCount = r.u32(),
+            bursts = r.u32(),
+            longestBurstMs = r.u32(),
+            longestHoldS = r.u32(),
+            memoryTrialSessions = r.u32(),
+            memoryTrialWrittenKib = r.u32(),
+            memoryTrialVerifiedKib = r.u32(),
+            memoryTrialBadWords = r.u32(),
+            batteryPercent = r.u8(),
+            reasonRaw = r.u8(),
+        )
+        return DecodeResult.Decoded(WatchStats.decoded(v1, bytes.copyOf()))
     }
 
     /** Common path: reject < [v1Size], parse the v1 prefix, ignore appended (future) bytes. */

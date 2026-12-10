@@ -230,6 +230,55 @@ import Testing
                 "sample_index": String(m.sampleIndex),
                 "wall_ms": String(m.wallMs),
             ]
+        case let m as ReceiverOptions:
+            return [
+                "request_token": String(m.requestToken),
+                "features": String(m.features),
+                "max_hold_seconds": String(m.maxHoldSeconds),
+            ]
+        case let m as WatchStats:
+            var fields = ["stats_version": String(m.statsVersion)]
+            if let v = m.v1 {
+                let counters: [String: UInt32] = [
+                    "uptime_s": v.uptimeS,
+                    "kernel_heap_free_bytes": v.kernelHeapFreeBytes,
+                    "spool_capacity_bytes": v.spoolCapacityBytes,
+                    "spool_bytes": v.spoolBytes,
+                    "spool_high_water_bytes": v.spoolHighWaterBytes,
+                    "spool_frames_queued": v.spoolFramesQueued,
+                    "spool_frames_unsent": v.spoolFramesUnsent,
+                    "spool_dropped_frames": v.spoolDroppedFrames,
+                    "spool_check_failures": v.spoolCheckFailures,
+                    "captured_frames": v.capturedFrames,
+                    "sent_frames": v.sentFrames,
+                    "suppressed_silence_frames": v.suppressedSilenceFrames,
+                    "send_backpressure_events": v.sendBackpressureEvents,
+                    "mic_on_seconds": v.micOnSeconds,
+                    "mic_queue_dropped_ms": v.micQueueDroppedMs,
+                    "mic_overruns": v.micOverruns,
+                    "receiver_gone_count": v.receiverGoneCount,
+                    "bursts": v.bursts,
+                    "longest_burst_ms": v.longestBurstMs,
+                    "longest_hold_s": v.longestHoldS,
+                    "memory_trial_sessions": v.memoryTrialSessions,
+                    "memory_trial_written_kib": v.memoryTrialWrittenKib,
+                    "memory_trial_verified_kib": v.memoryTrialVerifiedKib,
+                    "memory_trial_bad_words": v.memoryTrialBadWords,
+                ]
+                for (key, value) in counters { fields[key] = String(value) }
+                fields["flags"] = String(v.flags)
+                fields["battery_percent"] = String(v.batteryPercent)
+                fields["reason"] = String(v.reasonRaw)
+            }
+            return fields
+        case let m as StreamTime:
+            return [
+                "stream_id": String(m.streamId),
+                "sequence": String(m.sequence),
+                "sample_index": String(m.sampleIndex),
+                "wall_ms": String(m.wallMs),
+                "flags": String(m.flags),
+            ]
         case let m as WatchActionResult:
             var fields = [
                 "action_id": String(m.actionId),

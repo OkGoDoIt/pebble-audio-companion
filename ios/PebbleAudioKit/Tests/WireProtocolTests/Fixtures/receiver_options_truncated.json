@@ -1,0 +1,8 @@
+{
+  "channel": "control_in",
+  "description": "RECEIVER_OPTIONS one byte short of its 10",
+  "expect": "reject",
+  "fields": {},
+  "name": "receiver_options_truncated",
+  "size": 9
+}

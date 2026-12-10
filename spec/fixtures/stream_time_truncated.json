@@ -1,0 +1,8 @@
+{
+  "channel": "data",
+  "description": "STREAM_TIME one byte short of its 26",
+  "expect": "reject",
+  "fields": {},
+  "name": "stream_time_truncated",
+  "size": 25
+}

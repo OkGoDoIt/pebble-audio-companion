@@ -1,0 +1,8 @@
+{
+  "channel": "control_out",
+  "description": "WATCH_STATS version 1 one byte short of its 104",
+  "expect": "reject",
+  "fields": {},
+  "name": "watch_stats_truncated",
+  "size": 103
+}

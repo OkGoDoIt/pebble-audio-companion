@@ -97,6 +97,11 @@ public enum AudioCompanionProtocol {
                 return .malformed(reason: "Invalid PHONE_FOCUS_STATE")
             }
             return .decoded(PhoneFocusState(requestToken: Int(bytes[1]), enabled: bytes[2] == 1))
+        case MessageId.receiverOptions:
+            return sized(bytes, ProtocolConstants.receiverOptionsBytes) { r in
+                _ = r.u8()
+                return ReceiverOptions(requestToken: r.u8(), features: r.u32(), maxHoldSeconds: r.u16())
+            }
         case MessageId.momentSaved:
             return sized(bytes, 11) { r in
                 _ = r.u8()
@@ -241,6 +246,8 @@ public enum AudioCompanionProtocol {
                     markId: markId, flags: flags, streamId: r.u32(), sampleIndex: r.u64(),
                     wallMs: r.u64())
             }
+        case MessageId.watchStats:
+            return decodeWatchStats(bytes)
         case MessageId.watchActionResult:
             guard bytes.count >= 4 else {
                 return .malformed(reason: "WATCH_ACTION_RESULT too short: \(bytes.count) < 4")
@@ -307,6 +314,13 @@ public enum AudioCompanionProtocol {
                     watchDropCounter: r.u32()
                 )
             }
+        case MessageId.streamTime:
+            return sized(bytes, ProtocolConstants.streamTimeBytes) { r in
+                _ = r.u8()
+                return StreamTime(
+                    streamId: r.u32(), sequence: r.u32(), sampleIndex: r.u64(), wallMs: r.u64(),
+                    flags: UInt8(r.u8()))
+            }
         case MessageId.streamStop:
             return sized(bytes, 22) { r in
                 _ = r.u8()
@@ -352,6 +366,46 @@ public enum AudioCompanionProtocol {
                 name: name
             )
         )
+    }
+
+    /// Version 1 needs its 104 bytes (any beyond are ignored); any other version is kept raw.
+    private static func decodeWatchStats(_ bytes: [UInt8]) -> DecodeResult {
+        guard bytes.count >= 2 else { return .malformed(reason: "WATCH_STATS too short: \(bytes.count)") }
+        let version = Int(bytes[1])
+        guard version == 1 else { return .decoded(WatchStats(statsVersion: version, raw: bytes)) }
+        guard bytes.count >= ProtocolConstants.watchStatsV1Bytes else {
+            return .malformed(
+                reason: "WATCH_STATS v1 too short: \(bytes.count) < \(ProtocolConstants.watchStatsV1Bytes)")
+        }
+        var r = WireReader(bytes, offset: 2)
+        var v1 = WatchStats.V1(flags: UInt16(r.u16()))
+        v1.uptimeS = r.u32()
+        v1.kernelHeapFreeBytes = r.u32()
+        v1.spoolCapacityBytes = r.u32()
+        v1.spoolBytes = r.u32()
+        v1.spoolHighWaterBytes = r.u32()
+        v1.spoolFramesQueued = r.u32()
+        v1.spoolFramesUnsent = r.u32()
+        v1.spoolDroppedFrames = r.u32()
+        v1.spoolCheckFailures = r.u32()
+        v1.capturedFrames = r.u32()
+        v1.sentFrames = r.u32()
+        v1.suppressedSilenceFrames = r.u32()
+        v1.sendBackpressureEvents = r.u32()
+        v1.micOnSeconds = r.u32()
+        v1.micQueueDroppedMs = r.u32()
+        v1.micOverruns = r.u32()
+        v1.receiverGoneCount = r.u32()
+        v1.bursts = r.u32()
+        v1.longestBurstMs = r.u32()
+        v1.longestHoldS = r.u32()
+        v1.memoryTrialSessions = r.u32()
+        v1.memoryTrialWrittenKib = r.u32()
+        v1.memoryTrialVerifiedKib = r.u32()
+        v1.memoryTrialBadWords = r.u32()
+        v1.batteryPercent = UInt8(r.u8())
+        v1.reasonRaw = UInt8(r.u8())
+        return .decoded(WatchStats(decodedV1: v1, raw: bytes))
     }
 
     private static func decodePttAudio(_ bytes: [UInt8]) -> DecodeResult {

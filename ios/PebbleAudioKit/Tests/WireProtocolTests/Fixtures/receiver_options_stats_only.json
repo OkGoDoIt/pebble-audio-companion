@@ -1,0 +1,12 @@
+{
+  "channel": "control_in",
+  "description": "Receiver asks for WATCH_STATS and nothing else: audio is still sent as it is captured",
+  "expect": "parse",
+  "fields": {
+    "features": 1,
+    "max_hold_seconds": 0,
+    "request_token": 49
+  },
+  "name": "receiver_options_stats_only",
+  "size": 10
+}

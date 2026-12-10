@@ -57,6 +57,13 @@ public enum ProtocolConstants {
     public static let capabilityConversation: UInt32 = 1 << 5
     public static let capabilityDurableMoments: UInt32 = 1 << 6
     public static let capabilityPhoneFocus: UInt32 = 1 << 7
+    /// RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8).
+    public static let capabilityReceiverOptions: UInt32 = 1 << 8
+
+    // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
+    public static let receiverOptionsBytes: Int = 10
+    public static let watchStatsV1Bytes: Int = 104
+    public static let streamTimeBytes: Int = 26
 
     // Push-to-talk and watch actions (Sections 4.4, 4.5).
     public static let pttMaxSeconds: Int = 15
@@ -105,6 +112,7 @@ public enum MessageId {
     public static let watchAction: Int = 0x0E
     public static let momentSaved: Int = 0x0F
     public static let phoneFocusState: Int = 0x10
+    public static let receiverOptions: Int = 0x11
 
     // Watch -> phone control notifications (0x41-0x7F).
     public static let authResult: Int = 0x41
@@ -118,6 +126,7 @@ public enum MessageId {
     public static let pttEvent: Int = 0x49
     public static let watchActionResult: Int = 0x4A
     public static let momentMark: Int = 0x4B
+    public static let watchStats: Int = 0x4C
 
     // Watch -> phone data notifications (0x80-0x9F).
     public static let streamStart: Int = 0x80
@@ -125,4 +134,5 @@ public enum MessageId {
     public static let streamGap: Int = 0x82
     public static let streamStop: Int = 0x83
     public static let pttAudio: Int = 0x84
+    public static let streamTime: Int = 0x85
 }

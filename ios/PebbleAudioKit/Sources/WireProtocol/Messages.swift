@@ -1498,3 +1498,209 @@ public struct PhoneFocusState: ControlInMessage, Equatable {
         [UInt8(MessageId.phoneFocusState), UInt8(requestToken), enabled ? 1 : 0]
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Receiver options, watch statistics and stream time (Section 4.8). Requires
+// `capabilityReceiverOptions`.
+// ---------------------------------------------------------------------------------------------
+
+/// What the receiver wants from the watch for this session. The watch forgets it when the link
+/// drops, so it is sent after every authorization and again whenever it changes.
+public struct ReceiverOptions: ControlInMessage, Equatable {
+    /// Send this receiver WATCH_STATS.
+    public static let featureWatchStats: UInt32 = 1 << 0
+    /// The receiver understands STREAM_TIME and places audio by it; the watch may only hold
+    /// audio for a receiver that sets this.
+    public static let featureStreamTime: UInt32 = 1 << 1
+
+    public let requestToken: Int
+    public let features: UInt32
+    /// 0: send audio as it is captured. Above 0, and only with `featureStreamTime`: the watch
+    /// may hold audio for up to this many seconds.
+    public let maxHoldSeconds: Int
+
+    public init(requestToken: Int, features: UInt32, maxHoldSeconds: Int) {
+        self.requestToken = requestToken
+        self.features = features
+        self.maxHoldSeconds = maxHoldSeconds
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.receiverOptionsBytes)
+        w.u8(MessageId.receiverOptions)
+        w.u8(requestToken)
+        w.u32(features)
+        w.u16(maxHoldSeconds)
+        w.u16(0)
+        return w.toBytes()
+    }
+}
+
+/// The watch's own counters and gauges. Version 1 is decoded into `v1`; any other
+/// `statsVersion` is kept only as `raw`, so it can still be logged.
+public struct WatchStats: ControlOutMessage, Equatable {
+    public static let flagSpoolExternalRam: UInt16 = 1 << 0
+    public static let flagMemoryTrialRunning: UInt16 = 1 << 1
+    public static let flagMemoryTrialStopped: UInt16 = 1 << 2
+    public static let flagCapturing: UInt16 = 1 << 3
+    public static let flagHolding: UInt16 = 1 << 4
+    public static let flagMemoryTrialOn: UInt16 = 1 << 5
+
+    public let statsVersion: Int
+    /// The message as received, msg_id included (for a decoded message, every byte the watch
+    /// sent, including any beyond the version-1 layout).
+    public let raw: [UInt8]
+    /// The version-1 fields; nil for any other version.
+    public let v1: V1?
+
+    /// `WATCH_STATS` version 1, in wire order. Counters are since watch boot, except the four
+    /// `spool*` gauges named in the spec, which restart with each stream.
+    public struct V1: Equatable, Sendable {
+        public var flags: UInt16
+        public var uptimeS: UInt32
+        public var kernelHeapFreeBytes: UInt32
+        public var spoolCapacityBytes: UInt32
+        public var spoolBytes: UInt32
+        public var spoolHighWaterBytes: UInt32
+        public var spoolFramesQueued: UInt32
+        public var spoolFramesUnsent: UInt32
+        public var spoolDroppedFrames: UInt32
+        public var spoolCheckFailures: UInt32
+        public var capturedFrames: UInt32
+        public var sentFrames: UInt32
+        public var suppressedSilenceFrames: UInt32
+        public var sendBackpressureEvents: UInt32
+        public var micOnSeconds: UInt32
+        public var micQueueDroppedMs: UInt32
+        public var micOverruns: UInt32
+        public var receiverGoneCount: UInt32
+        public var bursts: UInt32
+        public var longestBurstMs: UInt32
+        public var longestHoldS: UInt32
+        public var memoryTrialSessions: UInt32
+        public var memoryTrialWrittenKib: UInt32
+        public var memoryTrialVerifiedKib: UInt32
+        public var memoryTrialBadWords: UInt32
+        public var batteryPercent: UInt8
+        /// 1 session start, 2 periodic, 3 capture stopped, 4 a burst began; others unknown.
+        public var reasonRaw: UInt8
+
+        public init(
+            flags: UInt16 = 0, uptimeS: UInt32 = 0, kernelHeapFreeBytes: UInt32 = 0,
+            spoolCapacityBytes: UInt32 = 0, spoolBytes: UInt32 = 0, spoolHighWaterBytes: UInt32 = 0,
+            spoolFramesQueued: UInt32 = 0, spoolFramesUnsent: UInt32 = 0,
+            spoolDroppedFrames: UInt32 = 0, spoolCheckFailures: UInt32 = 0,
+            capturedFrames: UInt32 = 0, sentFrames: UInt32 = 0, suppressedSilenceFrames: UInt32 = 0,
+            sendBackpressureEvents: UInt32 = 0, micOnSeconds: UInt32 = 0,
+            micQueueDroppedMs: UInt32 = 0, micOverruns: UInt32 = 0, receiverGoneCount: UInt32 = 0,
+            bursts: UInt32 = 0, longestBurstMs: UInt32 = 0, longestHoldS: UInt32 = 0,
+            memoryTrialSessions: UInt32 = 0, memoryTrialWrittenKib: UInt32 = 0,
+            memoryTrialVerifiedKib: UInt32 = 0, memoryTrialBadWords: UInt32 = 0,
+            batteryPercent: UInt8 = 0, reasonRaw: UInt8 = 0
+        ) {
+            self.flags = flags
+            self.uptimeS = uptimeS
+            self.kernelHeapFreeBytes = kernelHeapFreeBytes
+            self.spoolCapacityBytes = spoolCapacityBytes
+            self.spoolBytes = spoolBytes
+            self.spoolHighWaterBytes = spoolHighWaterBytes
+            self.spoolFramesQueued = spoolFramesQueued
+            self.spoolFramesUnsent = spoolFramesUnsent
+            self.spoolDroppedFrames = spoolDroppedFrames
+            self.spoolCheckFailures = spoolCheckFailures
+            self.capturedFrames = capturedFrames
+            self.sentFrames = sentFrames
+            self.suppressedSilenceFrames = suppressedSilenceFrames
+            self.sendBackpressureEvents = sendBackpressureEvents
+            self.micOnSeconds = micOnSeconds
+            self.micQueueDroppedMs = micQueueDroppedMs
+            self.micOverruns = micOverruns
+            self.receiverGoneCount = receiverGoneCount
+            self.bursts = bursts
+            self.longestBurstMs = longestBurstMs
+            self.longestHoldS = longestHoldS
+            self.memoryTrialSessions = memoryTrialSessions
+            self.memoryTrialWrittenKib = memoryTrialWrittenKib
+            self.memoryTrialVerifiedKib = memoryTrialVerifiedKib
+            self.memoryTrialBadWords = memoryTrialBadWords
+            self.batteryPercent = batteryPercent
+            self.reasonRaw = reasonRaw
+        }
+
+        func encode() -> [UInt8] {
+            var w = WireWriter(initialCapacity: ProtocolConstants.watchStatsV1Bytes)
+            w.u8(MessageId.watchStats)
+            w.u8(1)
+            w.u16(Int(flags))
+            for value in [
+                uptimeS, kernelHeapFreeBytes, spoolCapacityBytes, spoolBytes, spoolHighWaterBytes,
+                spoolFramesQueued, spoolFramesUnsent, spoolDroppedFrames, spoolCheckFailures,
+                capturedFrames, sentFrames, suppressedSilenceFrames, sendBackpressureEvents,
+                micOnSeconds, micQueueDroppedMs, micOverruns, receiverGoneCount, bursts,
+                longestBurstMs, longestHoldS, memoryTrialSessions, memoryTrialWrittenKib,
+                memoryTrialVerifiedKib, memoryTrialBadWords,
+            ] {
+                w.u32(value)
+            }
+            w.u8(Int(batteryPercent))
+            w.u8(Int(reasonRaw))
+            w.u16(0)
+            return w.toBytes()
+        }
+    }
+
+    /// A version-1 message, as the watch would send it.
+    public init(v1: V1) {
+        self.statsVersion = 1
+        self.v1 = v1
+        self.raw = v1.encode()
+    }
+
+    /// A message of a version this decoder does not know: kept as bytes.
+    public init(statsVersion: Int, raw: [UInt8]) {
+        self.statsVersion = statsVersion
+        self.v1 = nil
+        self.raw = raw
+    }
+
+    init(decodedV1 v1: V1, raw: [UInt8]) {
+        self.statsVersion = 1
+        self.v1 = v1
+        self.raw = raw
+    }
+
+    /// Version 1 re-encodes to its exact 104 bytes; anything else to the bytes received.
+    public func encode() -> [UInt8] { v1?.encode() ?? raw }
+}
+
+/// When one frame of a stream was captured, on the watch's own clock (data channel). Sent only
+/// to a session that set `ReceiverOptions.featureStreamTime`, ahead of the STREAM_DATA carrying
+/// that frame.
+public struct StreamTime: DataMessage, Equatable {
+    public let streamId: UInt32
+    public let sequence: UInt32
+    public let sampleIndex: UInt64
+    /// The watch's wall clock, UTC ms, at the end of that frame's capture. Before 2020-01-01 it
+    /// means the watch's clock was not set.
+    public let wallMs: UInt64
+    public let flags: UInt8
+
+    public init(streamId: UInt32, sequence: UInt32, sampleIndex: UInt64, wallMs: UInt64, flags: UInt8 = 0) {
+        self.streamId = streamId
+        self.sequence = sequence
+        self.sampleIndex = sampleIndex
+        self.wallMs = wallMs
+        self.flags = flags
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.streamTimeBytes)
+        w.u8(MessageId.streamTime)
+        w.u32(streamId)
+        w.u32(sequence)
+        w.u64(sampleIndex)
+        w.u64(wallMs)
+        w.u8(Int(flags))
+        return w.toBytes()
+    }
+}

@@ -70,6 +70,13 @@ object ProtocolConstants {
     const val CAPABILITY_CONVERSATION: UInt = 32u
     const val CAPABILITY_DURABLE_MOMENTS: UInt = 64u
     const val CAPABILITY_PHONE_FOCUS: UInt = 128u
+    /** RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8). */
+    const val CAPABILITY_RECEIVER_OPTIONS: UInt = 256u
+
+    // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
+    const val RECEIVER_OPTIONS_BYTES: Int = 10
+    const val WATCH_STATS_V1_BYTES: Int = 104
+    const val STREAM_TIME_BYTES: Int = 26
 
     const val PTT_MAX_SECONDS: Int = 15
     const val ASSISTANT_TEXT_MAX_BYTES: Int = 180
@@ -117,6 +124,8 @@ object MessageId {
     const val MOMENT_MARK: Int = 0x4B
     const val MOMENT_SAVED: Int = 0x0F
     const val PHONE_FOCUS_STATE: Int = 0x10
+    const val RECEIVER_OPTIONS: Int = 0x11
+    const val WATCH_STATS: Int = 0x4C
 
     // Watch -> phone data notifications (0x80-0x9F).
     const val STREAM_START: Int = 0x80
@@ -124,4 +133,5 @@ object MessageId {
     const val STREAM_GAP: Int = 0x82
     const val STREAM_STOP: Int = 0x83
     const val PTT_AUDIO: Int = 0x84
+    const val STREAM_TIME: Int = 0x85
 }

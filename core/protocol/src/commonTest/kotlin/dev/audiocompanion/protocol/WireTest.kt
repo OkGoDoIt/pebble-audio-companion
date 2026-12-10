@@ -30,6 +30,27 @@ class WireTest {
 
 
     @Test
+    fun longerVersionOneWatchStatsAreAccepted() {
+        val v1 = WatchStats.V1(flags = 0x11, uptimeS = 3600u, capturedFrames = 180_000u, batteryPercent = 64, reasonRaw = 4)
+        val bytes = WatchStats(v1).encode() + byteArrayOf(0xAA.toByte(), 0xBB.toByte())
+        val stats = assertIs<WatchStats>(assertIs<DecodeResult.Decoded>(AudioCompanionProtocol.decodeControlOut(bytes)).message)
+        assertEquals(1, stats.statsVersion)
+        assertEquals(v1, stats.v1)
+        assertContentEquals(bytes.copyOf(ProtocolConstants.WATCH_STATS_V1_BYTES), stats.encode())
+    }
+
+    @Test
+    fun unknownWatchStatsVersionIsKeptRaw() {
+        val bytes = byteArrayOf(MessageId.WATCH_STATS.toByte(), 2, 1, 2, 3)
+        val stats = assertIs<WatchStats>(assertIs<DecodeResult.Decoded>(AudioCompanionProtocol.decodeControlOut(bytes)).message)
+        assertEquals(2, stats.statsVersion)
+        assertEquals(null, stats.v1)
+        assertContentEquals(bytes, stats.raw)
+        assertContentEquals(bytes, stats.encode())
+        assertIs<DecodeResult.Malformed>(AudioCompanionProtocol.decodeControlOut(byteArrayOf(MessageId.WATCH_STATS.toByte())))
+    }
+
+    @Test
     fun u64LittleEndianByteOrder() {
         val bytes = WireWriter().u64(0x0123456789ABCDEFuL).toByteArray()
         assertContentEquals(

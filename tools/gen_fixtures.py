@@ -35,6 +35,7 @@ MSG_MUSE_SETUP_TX = 0x0B
 MSG_MUSE_SETUP_DISCONNECT = 0x0C
 MSG_ASSISTANT_UPDATE = 0x0D
 MSG_WATCH_ACTION = 0x0E
+MSG_RECEIVER_OPTIONS = 0x11
 
 # Control message ids (watch -> phone)
 MSG_AUTH_RESULT = 0x41
@@ -48,6 +49,7 @@ MSG_MUSE_SETUP_EVENT = 0x48
 MSG_PTT_EVENT = 0x49
 MSG_WATCH_ACTION_RESULT = 0x4A
 MSG_MOMENT_MARK = 0x4B
+MSG_WATCH_STATS = 0x4C
 
 # Data message ids (watch -> phone)
 MSG_STREAM_START = 0x80
@@ -55,6 +57,7 @@ MSG_STREAM_DATA = 0x81
 MSG_STREAM_GAP = 0x82
 MSG_STREAM_STOP = 0x83
 MSG_PTT_AUDIO = 0x84
+MSG_STREAM_TIME = 0x85
 
 RECEIVER_ID = bytes(range(32))  # deterministic test receiver id 00..1f
 
@@ -167,6 +170,91 @@ MOMENT_FLAG_RECORDING = 0x01
 def moment_mark(mark_id, flags, stream_id, sample_index, wall_ms) -> bytes:
     return struct.pack(
         "<BBBBIQQ", MSG_MOMENT_MARK, mark_id, flags, 0, stream_id, sample_index, wall_ms)
+
+
+# Receiver options, watch statistics and stream time (Sections 4.7-4.9)
+RECEIVER_OPTIONS_FEATURE_WATCH_STATS = 0x1
+RECEIVER_OPTIONS_FEATURE_STREAM_TIME = 0x2
+
+
+def receiver_options(token, features, max_hold_seconds) -> bytes:
+    return struct.pack("<BBIHH", MSG_RECEIVER_OPTIONS, token, features, max_hold_seconds, 0)
+
+
+# WATCH_STATS version 1, in wire order after msg_id and stats_version. flags is u16, the 25
+# counters u32, then battery_percent, reason (u8) and two reserved bytes: 104 bytes in all.
+WATCH_STATS_V1_FIELDS = [
+    ("flags", "H"),
+    ("uptime_s", "I"),
+    ("kernel_heap_free_bytes", "I"),
+    ("spool_capacity_bytes", "I"),
+    ("spool_bytes", "I"),
+    ("spool_high_water_bytes", "I"),
+    ("spool_frames_queued", "I"),
+    ("spool_frames_unsent", "I"),
+    ("spool_dropped_frames", "I"),
+    ("spool_check_failures", "I"),
+    ("captured_frames", "I"),
+    ("sent_frames", "I"),
+    ("suppressed_silence_frames", "I"),
+    ("send_backpressure_events", "I"),
+    ("mic_on_seconds", "I"),
+    ("mic_queue_dropped_ms", "I"),
+    ("mic_overruns", "I"),
+    ("receiver_gone_count", "I"),
+    ("bursts", "I"),
+    ("longest_burst_ms", "I"),
+    ("longest_hold_s", "I"),
+    ("memory_trial_sessions", "I"),
+    ("memory_trial_written_kib", "I"),
+    ("memory_trial_verified_kib", "I"),
+    ("memory_trial_bad_words", "I"),
+    ("battery_percent", "B"),
+    ("reason", "B"),
+]
+
+
+def watch_stats_v1(values) -> bytes:
+    fmt = "<BB" + "".join(code for _, code in WATCH_STATS_V1_FIELDS) + "H"
+    out = struct.pack(
+        fmt, MSG_WATCH_STATS, 1, *[values[name] for name, _ in WATCH_STATS_V1_FIELDS], 0)
+    assert len(out) == 104
+    return out
+
+
+def stream_time(stream_id, sequence, sample_index, wall_ms, flags=0) -> bytes:
+    return struct.pack("<BIIQQB", MSG_STREAM_TIME, stream_id, sequence, sample_index, wall_ms, flags)
+
+
+WATCH_STATS_V1_VALUES = {
+    "flags": 0x002B,  # bits 0, 1, 3, 5: spool in external RAM, trial running, capturing, trial on
+    "uptime_s": 86400,
+    "kernel_heap_free_bytes": 41232,
+    "spool_capacity_bytes": 2097152,
+    "spool_bytes": 65536,
+    "spool_high_water_bytes": 1048576,
+    "spool_frames_queued": 1500,
+    "spool_frames_unsent": 1200,
+    "spool_dropped_frames": 0,
+    "spool_check_failures": 0,
+    "captured_frames": 2500000,
+    "sent_frames": 2498500,
+    "suppressed_silence_frames": 120000,
+    "send_backpressure_events": 17,
+    "mic_on_seconds": 50000,
+    "mic_queue_dropped_ms": 0,
+    "mic_overruns": 0,
+    "receiver_gone_count": 3,
+    "bursts": 0,
+    "longest_burst_ms": 0,
+    "longest_hold_s": 0,
+    "memory_trial_sessions": 12,
+    "memory_trial_written_kib": 9000,
+    "memory_trial_verified_kib": 17000,
+    "memory_trial_bad_words": 0,
+    "battery_percent": 87,
+    "reason": 2,
+}
 
 
 def watch_action_result(action_id, status, value, text: bytes = b"") -> bytes:
@@ -1104,6 +1192,55 @@ def build_fixtures():
         "MOMENT_MARK one byte short of its 24",
     )
     add(
+        "receiver_options_stats_only",
+        receiver_options(0x31, RECEIVER_OPTIONS_FEATURE_WATCH_STATS, 0),
+        "control_in",
+        "parse",
+        {"request_token": 0x31, "features": 0x1, "max_hold_seconds": 0},
+        "Receiver asks for WATCH_STATS and nothing else: audio is still sent as it is captured",
+    )
+    add(
+        "receiver_options_held",
+        receiver_options(
+            0x32,
+            RECEIVER_OPTIONS_FEATURE_WATCH_STATS | RECEIVER_OPTIONS_FEATURE_STREAM_TIME,
+            300,
+        ),
+        "control_in",
+        "parse",
+        {"request_token": 0x32, "features": 0x3, "max_hold_seconds": 300},
+        "Receiver understands STREAM_TIME and lets the watch hold audio for up to five minutes",
+    )
+    add(
+        "receiver_options_truncated",
+        receiver_options(
+            0x32,
+            RECEIVER_OPTIONS_FEATURE_WATCH_STATS | RECEIVER_OPTIONS_FEATURE_STREAM_TIME,
+            300,
+        )[:-1],
+        "control_in",
+        "reject",
+        {},
+        "RECEIVER_OPTIONS one byte short of its 10",
+    )
+    add(
+        "watch_stats_v1",
+        watch_stats_v1(WATCH_STATS_V1_VALUES),
+        "control_out",
+        "parse",
+        {"stats_version": 1, **WATCH_STATS_V1_VALUES},
+        "Periodic statistics from a watch a day after boot: spool in external RAM, memory trial "
+        "running, microphone capturing",
+    )
+    add(
+        "watch_stats_truncated",
+        watch_stats_v1(WATCH_STATS_V1_VALUES)[:-1],
+        "control_out",
+        "reject",
+        {},
+        "WATCH_STATS version 1 one byte short of its 104",
+    )
+    add(
         "watch_action_result_text_truncated",
         watch_action_result(6, 1, 0, now_playing)[:-3],
         "control_out",
@@ -1301,6 +1438,25 @@ def build_fixtures():
         "parse",
         {"frame_count": 1, "frame_lengths": [200]},
         "Single frame at MAX_ENCODED_FRAME_BYTES (200)",
+    )
+    add(
+        "stream_time_anchor",
+        stream_time(0x2A, 15000, 4_800_000, 1_788_193_751_778),
+        "data",
+        "parse",
+        {
+            "stream_id": 0x2A, "sequence": 15000, "sample_index": 4_800_000,
+            "wall_ms": 1_788_193_751_778, "flags": 0,
+        },
+        "When frame 15000 of a stream was captured, on the watch's own clock",
+    )
+    add(
+        "stream_time_truncated",
+        stream_time(0x2A, 15000, 4_800_000, 1_788_193_751_778)[:-1],
+        "data",
+        "reject",
+        {},
+        "STREAM_TIME one byte short of its 26",
     )
     add(
         "stream_data_truncated_header",

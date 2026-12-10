@@ -869,3 +869,143 @@ data class WatchFindControl(val seconds: Int) {
         return byteArrayOf(16, seconds.toByte())
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Receiver options, watch statistics and stream time (Section 4.8). Requires
+// CAPABILITY_RECEIVER_OPTIONS.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What the receiver wants from the watch for this session. The watch forgets it when the link
+ * drops, so it is sent after every authorization and again whenever it changes.
+ */
+data class ReceiverOptions(
+    val requestToken: Int,
+    val features: UInt,
+    /** 0: send audio as captured. Above 0, and only with [FEATURE_STREAM_TIME]: hold up to this. */
+    val maxHoldSeconds: Int,
+) : ControlInMessage {
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.RECEIVER_OPTIONS_BYTES)
+        .u8(MessageId.RECEIVER_OPTIONS)
+        .u8(requestToken)
+        .u32(features)
+        .u16(maxHoldSeconds)
+        .u16(0)
+        .toByteArray()
+
+    companion object {
+        /** Send this receiver WATCH_STATS. */
+        const val FEATURE_WATCH_STATS: UInt = 1u
+        /** The receiver places audio by STREAM_TIME; the watch may only hold audio for it. */
+        const val FEATURE_STREAM_TIME: UInt = 2u
+    }
+}
+
+/**
+ * The watch's own counters and gauges. Version 1 is decoded into [v1]; any other
+ * [statsVersion] is kept only as [raw] (the message as received, msg_id included).
+ */
+class WatchStats private constructor(
+    val statsVersion: Int,
+    val raw: ByteArray,
+    val v1: V1?,
+) : ControlOutMessage {
+    /** A version-1 message, as the watch would send it. */
+    constructor(v1: V1) : this(1, v1.encode(), v1)
+
+    /** A message of a version this decoder does not know: kept as bytes. */
+    constructor(statsVersion: Int, raw: ByteArray) : this(statsVersion, raw, null)
+
+    /** WATCH_STATS version 1, in wire order. */
+    data class V1(
+        val flags: Int = 0,
+        val uptimeS: UInt = 0u,
+        val kernelHeapFreeBytes: UInt = 0u,
+        val spoolCapacityBytes: UInt = 0u,
+        val spoolBytes: UInt = 0u,
+        val spoolHighWaterBytes: UInt = 0u,
+        val spoolFramesQueued: UInt = 0u,
+        val spoolFramesUnsent: UInt = 0u,
+        val spoolDroppedFrames: UInt = 0u,
+        val spoolCheckFailures: UInt = 0u,
+        val capturedFrames: UInt = 0u,
+        val sentFrames: UInt = 0u,
+        val suppressedSilenceFrames: UInt = 0u,
+        val sendBackpressureEvents: UInt = 0u,
+        val micOnSeconds: UInt = 0u,
+        val micQueueDroppedMs: UInt = 0u,
+        val micOverruns: UInt = 0u,
+        val receiverGoneCount: UInt = 0u,
+        val bursts: UInt = 0u,
+        val longestBurstMs: UInt = 0u,
+        val longestHoldS: UInt = 0u,
+        val memoryTrialSessions: UInt = 0u,
+        val memoryTrialWrittenKib: UInt = 0u,
+        val memoryTrialVerifiedKib: UInt = 0u,
+        val memoryTrialBadWords: UInt = 0u,
+        val batteryPercent: Int = 0,
+        /** 1 session start, 2 periodic, 3 capture stopped, 4 a burst began; others unknown. */
+        val reasonRaw: Int = 0,
+    ) {
+        internal fun counters(): List<UInt> = listOf(
+            uptimeS, kernelHeapFreeBytes, spoolCapacityBytes, spoolBytes, spoolHighWaterBytes,
+            spoolFramesQueued, spoolFramesUnsent, spoolDroppedFrames, spoolCheckFailures,
+            capturedFrames, sentFrames, suppressedSilenceFrames, sendBackpressureEvents,
+            micOnSeconds, micQueueDroppedMs, micOverruns, receiverGoneCount, bursts,
+            longestBurstMs, longestHoldS, memoryTrialSessions, memoryTrialWrittenKib,
+            memoryTrialVerifiedKib, memoryTrialBadWords,
+        )
+
+        fun encode(): ByteArray {
+            val w = WireWriter(ProtocolConstants.WATCH_STATS_V1_BYTES)
+                .u8(MessageId.WATCH_STATS)
+                .u8(1)
+                .u16(flags)
+            counters().forEach { w.u32(it) }
+            return w.u8(batteryPercent).u8(reasonRaw).u16(0).toByteArray()
+        }
+    }
+
+    /** Version 1 re-encodes to its exact 104 bytes; anything else to the bytes received. */
+    override fun encode(): ByteArray = v1?.encode() ?: raw.copyOf()
+
+    override fun equals(other: Any?): Boolean = other is WatchStats &&
+        other.statsVersion == statsVersion && other.v1 == v1 && other.raw.contentEquals(raw)
+
+    override fun hashCode(): Int = (statsVersion * 31 + (v1?.hashCode() ?: 0)) * 31 + raw.contentHashCode()
+
+    override fun toString(): String = "WatchStats(v$statsVersion, ${raw.size} bytes)"
+
+    companion object {
+        const val FLAG_SPOOL_EXTERNAL_RAM: Int = 1 shl 0
+        const val FLAG_MEMORY_TRIAL_RUNNING: Int = 1 shl 1
+        const val FLAG_MEMORY_TRIAL_STOPPED: Int = 1 shl 2
+        const val FLAG_CAPTURING: Int = 1 shl 3
+        const val FLAG_HOLDING: Int = 1 shl 4
+        const val FLAG_MEMORY_TRIAL_ON: Int = 1 shl 5
+
+        internal fun decoded(v1: V1, raw: ByteArray): WatchStats = WatchStats(1, raw, v1)
+    }
+}
+
+/**
+ * When one frame of a stream was captured, on the watch's own clock (data channel). Sent only
+ * to a session that set [ReceiverOptions.FEATURE_STREAM_TIME], ahead of that frame's STREAM_DATA.
+ */
+data class StreamTime(
+    val streamId: UInt,
+    val sequence: UInt,
+    val sampleIndex: ULong,
+    /** Watch wall clock, UTC ms, at the end of the frame's capture; before 2020 = clock not set. */
+    val wallMs: ULong,
+    val flags: Int = 0,
+) : DataMessage {
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.STREAM_TIME_BYTES)
+        .u8(MessageId.STREAM_TIME)
+        .u32(streamId)
+        .u32(sequence)
+        .u64(sampleIndex)
+        .u64(wallMs)
+        .u8(flags)
+        .toByteArray()
+}

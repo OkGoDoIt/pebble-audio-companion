@@ -1,0 +1,12 @@
+{
+  "channel": "control_in",
+  "description": "Receiver understands STREAM_TIME and lets the watch hold audio for up to five minutes",
+  "expect": "parse",
+  "fields": {
+    "features": 3,
+    "max_hold_seconds": 300,
+    "request_token": 50
+  },
+  "name": "receiver_options_held",
+  "size": 10
+}

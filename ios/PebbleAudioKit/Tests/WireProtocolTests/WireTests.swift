@@ -194,6 +194,57 @@ import Testing
     }
 }
 
+/// Section 4.8 behaviour the golden fixtures do not pin: what a newer watch may send.
+@Suite struct ReceiverOptionsWireTests {
+    private func decodeStats(_ bytes: [UInt8]) throws -> WatchStats {
+        guard case .decoded(let message) = AudioCompanionProtocol.decodeControlOut(bytes) else {
+            throw GoldenFixtureTest.FixtureError("WATCH_STATS did not decode")
+        }
+        return try #require(message as? WatchStats)
+    }
+
+    private let sample = WatchStats.V1(
+        flags: 0x0011, uptimeS: 3_600, kernelHeapFreeBytes: 40_000, capturedFrames: 180_000,
+        sentFrames: 179_000, batteryPercent: 64, reasonRaw: 4)
+
+    // A later firmware may append fields to version 1; the first 104 bytes still read the same.
+    @Test func aLongerVersionOneStatsMessageIsAccepted() throws {
+        let bytes = WatchStats(v1: sample).encode() + [0xAA, 0xBB, 0xCC, 0xDD]
+        let stats = try decodeStats(bytes)
+        #expect(stats.statsVersion == 1)
+        #expect(stats.v1 == sample)
+        #expect(stats.raw == bytes)
+        #expect(stats.encode() == Array(bytes.prefix(ProtocolConstants.watchStatsV1Bytes)))
+    }
+
+    // An unknown version is not malformed: it is kept as bytes, whatever its length.
+    @Test func anUnknownStatsVersionIsKeptRaw() throws {
+        let bytes: [UInt8] = [UInt8(MessageId.watchStats), 2, 0x01, 0x02, 0x03]
+        let stats = try decodeStats(bytes)
+        #expect(stats.statsVersion == 2)
+        #expect(stats.v1 == nil)
+        #expect(stats.raw == bytes)
+        #expect(stats.encode() == bytes)
+
+        guard case .malformed = AudioCompanionProtocol.decodeControlOut([UInt8(MessageId.watchStats)]) else {
+            Issue.record("a WATCH_STATS with no version byte must be malformed")
+            return
+        }
+    }
+
+    @Test func receiverOptionsLongerThanTenBytesUseTheFirstTen() throws {
+        let options = ReceiverOptions(
+            requestToken: 7, features: ReceiverOptions.featureWatchStats, maxHoldSeconds: 0)
+        let bytes = options.encode()
+        #expect(bytes == [0x11, 7, 1, 0, 0, 0, 0, 0, 0, 0])
+        guard case .decoded(let message) = AudioCompanionProtocol.decodeControlIn(bytes + [9, 9]) else {
+            Issue.record("a longer RECEIVER_OPTIONS must decode")
+            return
+        }
+        #expect(message as? ReceiverOptions == options)
+    }
+}
+
 @Suite struct InfoSnapshotVersionTests {
     private static let v1: [UInt8] = [
         1, 1, 1, 3, 1, 0b011, 0, 0, 0, 0, 0, 0, 2, 0, 9, 4, 0, 0, 0, 0,

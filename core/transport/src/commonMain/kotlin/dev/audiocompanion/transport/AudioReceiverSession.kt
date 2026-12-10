@@ -32,6 +32,8 @@ import dev.audiocompanion.protocol.StreamData
 import dev.audiocompanion.protocol.StreamGap
 import dev.audiocompanion.protocol.StreamStart
 import dev.audiocompanion.protocol.StreamStop
+import dev.audiocompanion.protocol.StreamTime
+import dev.audiocompanion.protocol.WatchStats
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -505,6 +507,8 @@ class AudioReceiverSession(
             is PhoneMediaQuery -> Unit
             // Muse gadget pairing runs only in the iOS app; nothing here opens a window.
             is MuseSetupRx, is MuseSetupEvent, is PttEvent, is WatchActionResult -> Unit
+            // Only sent to a session that asked with RECEIVER_OPTIONS, which this one never does.
+            is WatchStats -> Unit
         }
     }
 
@@ -575,6 +579,8 @@ class AudioReceiverSession(
             is StreamData -> handleStreamData(message)
             // Push-to-talk runs only in the iOS app.
             is PttAudio -> Unit
+            // Only sent to a session that asked for stream time; never touches the stream.
+            is StreamTime -> Unit
             is StreamGap -> handleStreamGap(message)
             is StreamStop -> {
                 val ctx = stream ?: return

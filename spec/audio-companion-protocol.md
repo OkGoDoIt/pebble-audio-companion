@@ -51,7 +51,7 @@ A fixed 20-byte snapshot:
 | 4 | 1 | `codec_bitmap` | bit0 = Speex wideband |
 | 5 | 1 | `flags` | bit0 = a receiver authorization exists, bit1 = enabled pref on, bit2 = consent prompt pending, bit3 = `send_backpressure_events` is meaningful |
 | 6 | 2 | `reserved0` | 0 |
-| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6); other bits 0 |
+| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6), bit7 phone Focus (4.7), bit8 receiver options (4.8); other bits 0 |
 | 12 | 4 | `fw_version_packed` | `(major << 24) \| (minor << 16) \| patch`, diagnostics only |
 | 16 | 4 | `send_backpressure_events` | notifications the transport refused since service init; 0 unless `flags` bit3 is set |
 
@@ -90,6 +90,8 @@ flight; the watch answers every request with a response notification carrying th
 | `0x0D` | `ASSISTANT_UPDATE` | 6 + text |
 | `0x0E` | `WATCH_ACTION` | 5 + payload |
 | `0x0F` | `MOMENT_SAVED` | 11 |
+| `0x10` | `PHONE_FOCUS_STATE` | 3 (Section 4.7) |
+| `0x11` | `RECEIVER_OPTIONS` | 10 (Section 4.8) |
 
 `AUTH_REQUEST` (`0x01`):
 
@@ -154,6 +156,7 @@ already on, the watch may return `ACK(ok)` immediately.
 | `0x49` | `PTT_EVENT` | 8 |
 | `0x4A` | `WATCH_ACTION_RESULT` | 4 |
 | `0x4B` | `MOMENT_MARK` | 24 |
+| `0x4C` | `WATCH_STATS` | 104 for `stats_version` 1 (Section 4.8) |
 
 `AUTH_RESULT` (`0x41`): `u8 msg_id`, `u8 request_token`, `u8 status`, `u8 granted_proto_version`.
 Status: 0 ok, 1 pending-user-consent, 2 denied-mismatch, 3 denied-disabled, 4 invalid.
@@ -169,8 +172,8 @@ Unsolicited (no request token).
 
 `ACK` (`0x43`): `u8 msg_id`, `u8 request_token`, `u8 status` (0 ok, 1 rejected, 2 bad-state,
 3 busy — the watch could not send right now, try again shortly). Response to `CHECKPOINT`,
-`PAUSE_REQUEST`, `RESUME_REQUEST`, `RECEIVER_HEALTH`, `ENABLE_REQUEST`, `PHONE_MEDIA_STATE`, and
-the `MUSE_SETUP_*` requests.
+`PAUSE_REQUEST`, `RESUME_REQUEST`, `RECEIVER_HEALTH`, `ENABLE_REQUEST`, `PHONE_MEDIA_STATE`,
+`RECEIVER_OPTIONS`, and the `MUSE_SETUP_*` requests.
 
 `STATE_CHANGED` (`0x44`): `u8 msg_id`, `u8 service_state` (Section 7). Pushed on every service
 state transition while a control subscription exists.
@@ -480,6 +483,111 @@ not clear that override. Disconnect, receiver revocation, and reboot clear the p
 The phone reasserts the current value on reconnect. Receivers must capability-check before sending;
 older firmware must never receive a legacy manual Quiet Time fallback for Focus synchronization.
 
+### 4.8 Receiver options, watch statistics and stream time
+
+Info `watch_capabilities` bit 8 (`0x00000100`, `RECEIVER_OPTIONS`): the watch understands
+`RECEIVER_OPTIONS` and can send `WATCH_STATS` and `STREAM_TIME`. A receiver sends
+`RECEIVER_OPTIONS` only to a watch that sets this bit. Protocol version stays 1; a session that
+never sends `RECEIVER_OPTIONS` behaves exactly as before, whichever side is older.
+
+`RECEIVER_OPTIONS` (`0x11`, phone → watch, 10 bytes):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x11 |
+| 1 | 1 | `request_token` |
+| 2 | 4 | `features` |
+| 6 | 2 | `max_hold_seconds` |
+| 8 | 2 | `reserved`, 0 |
+
+`features` bit0 (`0x1`, `WATCH_STATS`): send this receiver `WATCH_STATS`. Bit1 (`0x2`,
+`STREAM_TIME`): the receiver understands `STREAM_TIME` and places audio by it; the watch may only
+hold audio for a receiver that sets this bit. Other bits are reserved: senders write 0, the watch
+ignores them.
+
+`max_hold_seconds`: 0 means send audio as it is captured (the default for a session that never
+sends this message). Above 0, the watch may hold audio for up to that many seconds before sending
+it, but only when bit1 is set.
+
+The watch answers with `ACK` (status ok), or `ERROR` unauthorized if the session is not
+authorized. A message longer than 10 bytes is accepted and its first 10 bytes used; a shorter one
+is malformed. The options belong to the session: they return to all-zero when the link drops,
+when Control is unsubscribed, and when the receiver is revoked. The receiver sends the message
+after every successful authorization and again whenever what it wants changes.
+
+`WATCH_STATS` (`0x4C`, watch → phone, 104 bytes for `stats_version` 1). Unsolicited, and sent
+only to a session that set `features` bit0.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x4C |
+| 1 | 1 | `stats_version` = 1 |
+| 2 | 2 | `flags` |
+| 4 | 4 | `uptime_s` |
+| 8 | 4 | `kernel_heap_free_bytes` |
+| 12 | 4 | `spool_capacity_bytes` |
+| 16 | 4 | `spool_bytes` |
+| 20 | 4 | `spool_high_water_bytes` |
+| 24 | 4 | `spool_frames_queued` |
+| 28 | 4 | `spool_frames_unsent` |
+| 32 | 4 | `spool_dropped_frames` |
+| 36 | 4 | `spool_check_failures` |
+| 40 | 4 | `captured_frames` |
+| 44 | 4 | `sent_frames` |
+| 48 | 4 | `suppressed_silence_frames` |
+| 52 | 4 | `send_backpressure_events` |
+| 56 | 4 | `mic_on_seconds` |
+| 60 | 4 | `mic_queue_dropped_ms` |
+| 64 | 4 | `mic_overruns` |
+| 68 | 4 | `receiver_gone_count` |
+| 72 | 4 | `bursts` |
+| 76 | 4 | `longest_burst_ms` |
+| 80 | 4 | `longest_hold_s` |
+| 84 | 4 | `memory_trial_sessions` |
+| 88 | 4 | `memory_trial_written_kib` |
+| 92 | 4 | `memory_trial_verified_kib` |
+| 96 | 4 | `memory_trial_bad_words` |
+| 100 | 1 | `battery_percent` |
+| 101 | 1 | `reason` |
+| 102 | 2 | `reserved`, 0 |
+
+`flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
+after a fault restart; bit3 microphone capturing for the recording; bit4 delivery is being held
+right now; bit5 memory trial switched on. Other bits reserved.
+
+`reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
+began. Receivers log unknown values as numbers.
+
+Counters are since watch boot, except the four `spool_*` gauges `spool_bytes`,
+`spool_frames_queued`, `spool_frames_unsent` and `spool_dropped_frames`, which restart with each
+stream. A decoder requires at least 104 bytes for `stats_version` 1 and ignores any beyond; for
+another `stats_version` it keeps the raw bytes (and a receiver logs them as hex).
+
+`STREAM_TIME` (`0x85`, data channel, watch → phone, 26 bytes). Sent only to a session that set
+`features` bit1. It says where the stream's capture clock stands on the watch's own clock, so
+audio that arrives late can still be placed.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x85 |
+| 1 | 4 | `stream_id` |
+| 5 | 4 | `sequence` |
+| 9 | 8 | `sample_index` |
+| 17 | 8 | `wall_ms` |
+| 25 | 1 | `flags`, 0 |
+
+`sequence` and `sample_index` are the next frame and sample the watch will count; `wall_ms` is the
+watch's wall clock (UTC ms since the Unix epoch) when sample `sample_index` was or will be
+captured, which is when the frame before it ended. The counters advance through pauses and
+skipped quiet as they always do, so a receiver maps any sample `s` of the stream to
+`wall_ms + (s - sample_index) * 1000 / sample_rate_hz`. The watch sends one right after every
+`STREAM_START`, ahead of any audio it held, when `RECEIVER_OPTIONS` asks for it, and every 30 s
+riding along with audio. A `wall_ms` before 2020-01-01 means the watch's clock was not set; the
+receiver then places the audio by arrival time, as it does without this message.
+
+A watch with room to hold minutes of audio (its spool in external RAM) does so only for a
+receiver that set bit1, since audio placed by arrival would be filed at the wrong time.
+
 ## 5. Data Channel
 
 One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
@@ -491,6 +599,7 @@ One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
 | `0x82` | `STREAM_GAP` | 26 |
 | `0x83` | `STREAM_STOP` | 22 |
 | `0x84` | `PTT_AUDIO` | 5 + frames (Section 4.4) |
+| `0x85` | `STREAM_TIME` | 26 (Section 4.8) |
 
 `STREAM_START` (`0x80`):
 

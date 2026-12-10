@@ -1,0 +1,14 @@
+{
+  "channel": "data",
+  "description": "When frame 15000 of a stream was captured, on the watch's own clock",
+  "expect": "parse",
+  "fields": {
+    "flags": 0,
+    "sample_index": 4800000,
+    "sequence": 15000,
+    "stream_id": 42,
+    "wall_ms": 1788193751778
+  },
+  "name": "stream_time_anchor",
+  "size": 26
+}

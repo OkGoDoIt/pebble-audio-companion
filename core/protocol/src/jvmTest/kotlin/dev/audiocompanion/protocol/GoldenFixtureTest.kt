@@ -207,6 +207,50 @@ class GoldenFixtureTest {
             "sample_index" to message.sampleIndex.toString(),
             "wall_ms" to message.wallMs.toString(),
         )
+        is ReceiverOptions -> mapOf(
+            "request_token" to message.requestToken.toString(),
+            "features" to message.features.toString(),
+            "max_hold_seconds" to message.maxHoldSeconds.toString(),
+        )
+        is WatchStats -> buildMap {
+            put("stats_version", message.statsVersion.toString())
+            message.v1?.let { v ->
+                put("flags", v.flags.toString())
+                put("uptime_s", v.uptimeS.toString())
+                put("kernel_heap_free_bytes", v.kernelHeapFreeBytes.toString())
+                put("spool_capacity_bytes", v.spoolCapacityBytes.toString())
+                put("spool_bytes", v.spoolBytes.toString())
+                put("spool_high_water_bytes", v.spoolHighWaterBytes.toString())
+                put("spool_frames_queued", v.spoolFramesQueued.toString())
+                put("spool_frames_unsent", v.spoolFramesUnsent.toString())
+                put("spool_dropped_frames", v.spoolDroppedFrames.toString())
+                put("spool_check_failures", v.spoolCheckFailures.toString())
+                put("captured_frames", v.capturedFrames.toString())
+                put("sent_frames", v.sentFrames.toString())
+                put("suppressed_silence_frames", v.suppressedSilenceFrames.toString())
+                put("send_backpressure_events", v.sendBackpressureEvents.toString())
+                put("mic_on_seconds", v.micOnSeconds.toString())
+                put("mic_queue_dropped_ms", v.micQueueDroppedMs.toString())
+                put("mic_overruns", v.micOverruns.toString())
+                put("receiver_gone_count", v.receiverGoneCount.toString())
+                put("bursts", v.bursts.toString())
+                put("longest_burst_ms", v.longestBurstMs.toString())
+                put("longest_hold_s", v.longestHoldS.toString())
+                put("memory_trial_sessions", v.memoryTrialSessions.toString())
+                put("memory_trial_written_kib", v.memoryTrialWrittenKib.toString())
+                put("memory_trial_verified_kib", v.memoryTrialVerifiedKib.toString())
+                put("memory_trial_bad_words", v.memoryTrialBadWords.toString())
+                put("battery_percent", v.batteryPercent.toString())
+                put("reason", v.reasonRaw.toString())
+            }
+        }
+        is StreamTime -> mapOf(
+            "stream_id" to message.streamId.toString(),
+            "sequence" to message.sequence.toString(),
+            "sample_index" to message.sampleIndex.toString(),
+            "wall_ms" to message.wallMs.toString(),
+            "flags" to message.flags.toString(),
+        )
         is WatchActionResult -> buildMap {
             put("action_id", message.actionId.toString())
             put("status", message.statusRaw.toString())
