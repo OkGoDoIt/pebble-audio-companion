@@ -127,6 +127,16 @@ private struct PebbleAppOpenInAnchor: UIViewControllerRepresentable {
         context.coordinator.present(from: controller, fileURL: fileURL)
     }
 
+    /// Present only from an anchor that is on screen. UIKit holds a popover's source view
+    /// weakly and aborts the app if it is gone when the transition begins (the 2026-12-10
+    /// crash, almost certainly the coverage strip's popover — see `CoverageStrip.swift`); an
+    /// anchor that has left its window, or not reached one yet, is the same hazard. Such an update waits for the next one, which
+    /// SwiftUI sends when the anchor moves into a window, plus one retry once the current
+    /// update has finished.
+    static func canPresent(from view: UIView) -> Bool {
+        view.window != nil && !view.bounds.isEmpty
+    }
+
     // An isolated conformance: UIKit has not marked this delegate protocol main-actor, but it
     // only ever calls it there, and the coordinator's state is main-actor state.
     @MainActor
@@ -137,10 +147,24 @@ private struct PebbleAppOpenInAnchor: UIViewControllerRepresentable {
         /// the presentation, and a released one takes its menu down with it.
         private var interaction: UIDocumentInteractionController?
         private var chosenApplication: String?
+        private var retryScheduled = false
 
         init(_ parent: PebbleAppOpenInAnchor) { self.parent = parent }
 
         func present(from controller: UIViewController, fileURL: URL) {
+            guard PebbleAppOpenInAnchor.canPresent(from: controller.view) else {
+                guard !retryScheduled else { return }
+                retryScheduled = true
+                Task { @MainActor [weak self, weak controller] in
+                    guard let self, let controller else { return }
+                    self.retryScheduled = false
+                    guard self.parent.isPresented, !self.isShowing,
+                        PebbleAppOpenInAnchor.canPresent(from: controller.view)
+                    else { return }
+                    self.present(from: controller, fileURL: fileURL)
+                }
+                return
+            }
             let interaction = UIDocumentInteractionController(url: fileURL)
             // Firmware leaves the UTI to be inferred from the `.pbz` extension. The Pebble app's
             // own imported type declaration supplies that mapping system-wide whenever it is

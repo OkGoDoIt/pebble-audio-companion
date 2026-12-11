@@ -282,19 +282,7 @@ struct TodayScreen: View {
                         poppedSpan = hit
                     }
                 }
-                .popover(item: $poppedSpan) { span in
-                    Text(span.popoverText ?? "")
-                        .font(AppFont.footnote)
-                        .foregroundStyle(Tokens.label)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .presentationCompactAdaptation(.popover)
-                        .task {
-                            // Q11: one line, auto-dismisses.
-                            try? await Task.sleep(for: .seconds(2.5))
-                            poppedSpan = nil
-                        }
-                }
+                .coverageCallout($poppedSpan)
             }
         }
     }

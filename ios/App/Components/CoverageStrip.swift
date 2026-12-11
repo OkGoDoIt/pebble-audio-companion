@@ -20,7 +20,8 @@ struct CoverageSpan: Equatable {
 // MARK: - Strip
 
 /// Day coverage strip: h12 r6 on the `track` background, spans laid out by fraction.
-/// Tapping reports the tapped span via `onSpanTap` (drives the Q11 explain-popover).
+/// Tapping reports the tapped span via `onSpanTap` (drives the Q11 explain-on-tap callout —
+/// `coverageCallout(_:)` below).
 struct CoverageStrip: View {
     let spans: [CoverageSpan]
     var showAxis: Bool = true
@@ -159,6 +160,134 @@ struct CoverageStrip: View {
             missingPct: pct(.missing),
             pausedPct: pct(.paused)
         )
+    }
+}
+
+// MARK: - Explain-on-tap callout (Q11)
+
+// Why this is drawn in the card and not presented with `.popover`:
+//
+// On 2026-12-10 the app aborted on the phone inside
+// `-[UIPopoverPresentationController presentationTransitionWillBegin]`, four seconds after it
+// came to the foreground, with no app frame on the stack: UIKit refusing a popover whose source
+// view was gone. These two strips were the app's only real popovers (every other presentation
+// is a sheet, a confirmation dialog on a stable card, or a ShareLink), so the presenter is
+// inferred, not read off the stack. A SwiftUI `.popover` with `.presentationCompactAdaptation(.popover)` is a real
+// UIKit popover, and it holds its anchor WEAKLY. Both strips that used one rebuild constantly —
+// the live conversation's timeline on every frame batch, Today's day strip whenever the
+// snapshot republishes (foregrounding is exactly when it does) — so a tap could schedule the
+// presentation and the anchor be replaced before the after-commit block ran it. No anchor to
+// hand UIKit fixes that; not using a presentation does. A one-line, self-dismissing label never
+// needed one: it is now a bubble over the card, positioned by `CoverageCalloutPlacement`,
+// and nothing about it can outlive or lose the view it points at.
+
+/// Where the callout sits over a strip of `stripWidth`: the bubble centred on the tapped span
+/// but clamped so it never runs past either end of the strip (the card clips anything that
+/// does), and the arrow on the span's middle, kept clear of the bubble's rounded corners.
+struct CoverageCalloutPlacement: Equatable {
+    var bubbleCenterX: CGFloat
+    var arrowX: CGFloat
+
+    static func place(
+        span: ClosedRange<Double>,
+        stripWidth: CGFloat,
+        bubbleWidth: CGFloat,
+        cornerInset: CGFloat = 12
+    ) -> CoverageCalloutPlacement {
+        guard stripWidth > 0 else { return CoverageCalloutPlacement(bubbleCenterX: 0, arrowX: 0) }
+        let middle = stripWidth * CGFloat((span.lowerBound + span.upperBound) / 2)
+        let half = min(max(bubbleWidth, 0), stripWidth) / 2
+        let center = min(max(middle, half), stripWidth - half)
+        let arrowLow = center - half + cornerInset
+        let arrowHigh = center + half - cornerInset
+        let arrow = arrowLow <= arrowHigh ? min(max(middle, arrowLow), arrowHigh) : center
+        return CoverageCalloutPlacement(bubbleCenterX: center, arrowX: arrow)
+    }
+}
+
+extension View {
+    /// Shows `item`'s explain line in a bubble just above this strip, pointing at its span, for
+    /// 2.5 seconds or until tapped. Apply it to a `CoverageStrip` that has room above it inside
+    /// its card (the headline row) — the bubble is drawn there, not presented.
+    func coverageCallout(_ item: Binding<CoverageSpanDisplay?>) -> some View {
+        modifier(CoverageCallout(item: item))
+    }
+}
+
+private struct CoverageCallout: ViewModifier {
+    @Binding var item: CoverageSpanDisplay?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var bubbleSize: CGSize = .zero
+
+    private static let arrow = CGSize(width: 12, height: 6)
+    /// Between the arrow's tip and the top of the strip.
+    private static let gap: CGFloat = 2
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .topLeading) {
+                GeometryReader { geo in
+                    if let item, let text = item.popoverText {
+                        let place = CoverageCalloutPlacement.place(
+                            span: item.span.range, stripWidth: geo.size.width,
+                            bubbleWidth: bubbleSize.width)
+                        ZStack(alignment: .topLeading) {
+                            bubble(text)
+                                .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                                    bubbleSize = $0
+                                }
+                                .position(
+                                    x: place.bubbleCenterX,
+                                    y: -(Self.gap + Self.arrow.height + bubbleSize.height / 2))
+                            CalloutArrow()
+                                .fill(Tokens.snackbarBg)
+                                .frame(width: Self.arrow.width, height: Self.arrow.height)
+                                .position(x: place.arrowX, y: -(Self.gap + Self.arrow.height / 2))
+                        }
+                        // Hidden for the one layout pass before the bubble has been measured,
+                        // so it never flashes at the wrong place.
+                        .opacity(bubbleSize == .zero ? 0 : 1)
+                        .contentShape(Rectangle())
+                        .onTapGesture { self.item = nil }
+                        .transition(.opacity)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: item?.id)
+            .task(id: item?.id) {
+                guard let text = item?.popoverText else { return }
+                // The strip is one VoiceOver element; the bubble is not focusable, so say it.
+                AccessibilityNotification.Announcement(text).post()
+                try? await Task.sleep(for: .seconds(2.5))
+                if !Task.isCancelled { item = nil }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { item = nil }
+            }
+    }
+
+    private func bubble(_ text: String) -> some View {
+        Text(text)
+            .font(AppFont.footnote)
+            .foregroundStyle(Tokens.onTint)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Tokens.snackbarBg)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The callout's downward arrow.
+private struct CalloutArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 

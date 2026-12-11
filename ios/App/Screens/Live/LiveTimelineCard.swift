@@ -44,18 +44,7 @@ struct LiveTimelineCard: View {
                     else { return }
                     poppedSpan = hit
                 }
-                .popover(item: $poppedSpan) { span in
-                    Text(span.popoverText ?? "")
-                        .font(AppFont.footnote)
-                        .foregroundStyle(Tokens.label)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .presentationCompactAdaptation(.popover)
-                        .task {
-                            try? await Task.sleep(for: .seconds(2.5))
-                            poppedSpan = nil
-                        }
-                }
+                .coverageCallout($poppedSpan)
                 axis
             }
         }
