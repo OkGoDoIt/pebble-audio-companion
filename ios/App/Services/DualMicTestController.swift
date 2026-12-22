@@ -49,26 +49,12 @@ final class DualMicTestController {
 
     // MARK: - Wiring
 
-    /// `keepAwake` is called while a test is under way, and at no other time.
-    func start(
-        receiver: ReceiverService, clock: any ReceiverClock,
-        keepAwake: @escaping @Sendable () -> Void
-    ) {
+    func start(receiver: ReceiverService, recorder: DualMicTestRecorder) {
         guard followers.isEmpty else { return }
         #if DEBUG
         if startPreview() { return }
         #endif
-        let store = DualMicClipStore(directory: DualMicClipStore.defaultDirectory())
-        follow(
-            store: store,
-            recorder: DualMicTestRecorder(
-                link: receiver, store: store, clock: clock,
-                watchFirmware: {
-                    receiver.watchFirmwareRevision.value ?? receiver.watchInfo.value?.fwVersionText
-                },
-                appBuild: "\(BuildInfo.gitRevision) \(BuildInfo.builtAtISO8601)",
-                keepAwake: keepAwake,
-                log: { AppRuntimeLog.shared.record("mictest  \($0)") }))
+        follow(recorder)
         followers.append(Task { [weak self] in
             for await state in receiver.state.stream() {
                 self?.update(\.connected, to: state == .authorized || state.isStreaming)
@@ -84,7 +70,8 @@ final class DualMicTestController {
         })
     }
 
-    private func follow(store: DualMicClipStore, recorder: DualMicTestRecorder) {
+    private func follow(_ recorder: DualMicTestRecorder) {
+        let store = recorder.store
         self.store = store
         self.recorder = recorder
         followers.append(Task { [weak self] in
@@ -156,8 +143,16 @@ final class DualMicTestController {
         Task { await recorder.cancel() }
     }
 
-    func delete(_ clip: DualMicClip) { store?.delete(clip) }
-    func deleteAll() { store?.deleteAll() }
+    func delete(_ clip: DualMicClip) {
+        store?.delete(clip)
+        // The card is not still about a clip that is gone.
+        if case .saved(let last) = phase, last.id == clip.id { phase = .idle }
+    }
+
+    func deleteAll() {
+        store?.deleteAll()
+        if case .saved = phase { phase = .idle }
+    }
 }
 
 #if DEBUG
@@ -190,8 +185,7 @@ extension DualMicTestController {
         if state != "empty" { Self.addSampleClips(to: store) }
         if state == "live" {
             follow(
-                store: store,
-                recorder: DualMicTestRecorder(
+                DualMicTestRecorder(
                     link: DualMicPreviewLink(), store: store, watchFirmware: { "v4.48.0-preview" },
                     appBuild: "preview"))
             return true

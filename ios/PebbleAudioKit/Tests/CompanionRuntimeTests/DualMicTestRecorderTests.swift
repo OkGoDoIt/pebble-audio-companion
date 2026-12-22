@@ -251,11 +251,7 @@ import zlib
             #expect(DualMicCondition.quietRoom.nextPassage(after: store.clips.value) == passage)
             try store.save(
                 pcm: Data(count: 8),
-                info: DualMicClipInfo(
-                    clipId: UInt32(index + 1), condition: .quietRoom, passage: passage, channels: 2,
-                    sampleRateHz: 16_000, frames: 2, gainMdb: 0, droppedMs: 0, overruns: 0,
-                    endDetail: 0, crc32: 0, crcOk: true, startWallMs: 0, watchFirmware: nil,
-                    appBuild: "test"),
+                info: .sample(clipId: UInt32(index + 1), passage: passage),
                 recordedAt: Date(timeIntervalSince1970: Double(1_750_000_000 + index * 60)))
         }
         #expect(DualMicCondition.quietRoom.nextPassage(after: store.clips.value) == passages[0])
@@ -269,6 +265,15 @@ import zlib
         store.deleteAll()
         #expect(store.clips.value.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: store.directory.path))
+    }
+}
+
+extension DualMicClipInfo {
+    static func sample(clipId: UInt32, passage: DualMicPassage? = nil) -> DualMicClipInfo {
+        DualMicClipInfo(
+            clipId: clipId, condition: .quietRoom, passage: passage, channels: 2,
+            sampleRateHz: 16_000, frames: 2, gainMdb: 0, droppedMs: 0, overruns: 0, endDetail: 0,
+            crc32: 0, crcOk: true, startWallMs: 0, watchFirmware: nil, appBuild: "test")
     }
 }
 
@@ -287,7 +292,7 @@ private final class IdSequence: @unchecked Sendable {
 }
 
 /// The watch's side of Section 4.9, with the faults a radio has.
-private final class FakeDualMicWatch: DualMicLink, @unchecked Sendable {
+final class FakeDualMicWatch: DualMicLink, @unchecked Sendable {
     struct Faults {
         /// Which DUAL_MIC_STATE messages never arrive, by order of sending.
         var loseStates: Set<Int> = []

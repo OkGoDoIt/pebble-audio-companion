@@ -94,7 +94,7 @@ public actor DualMicTestRecorder {
     static let detailNoMemory: UInt8 = 5
 
     private let link: any DualMicLink
-    private let store: DualMicClipStore
+    public nonisolated let store: DualMicClipStore
     private let clock: any ReceiverClock
     private let newClipId: @Sendable () -> UInt32
     private let watchFirmware: @Sendable () -> String?
@@ -175,6 +175,8 @@ public actor DualMicTestRecorder {
             while request.keepRecording && !finishRequested {
                 clip = try await recordOne(request, after: clip)
             }
+            // Cancelled while the watch was being told: the clip may be deleted by now.
+            try checkCancelled()
             outcome = .saved(clip)
         } catch let failure as Failure {
             log("failed: \(failure)")
@@ -207,6 +209,14 @@ public actor DualMicTestRecorder {
         guard running else { return }
         cancelled = true
         signal.complete(true)
+    }
+
+    /// "Delete All Recordings": every clip, and first the test under way, which saves nothing from
+    /// here on. It does not wait for the watch to hear of it.
+    public func deleteAllClips() {
+        cancel()
+        store.deleteAll()
+        if !running { phase.value = .idle }
     }
 
     /// `previous` is the clip before this one when recording on and on.
@@ -247,6 +257,8 @@ public actor DualMicTestRecorder {
         let crcOk = Self.crc32(pcm) == ready.crc32
         log("copied in \((clock.nowMs - copyStartedAtMs) / 1_000) s, CRC \(crcOk ? "ok" : "WRONG")")
 
+        // Nothing suspends between here and the save, so a cancelled test never leaves a file.
+        try checkCancelled()
         let info = DualMicClipInfo(
             clipId: clipId, condition: request.condition, passage: request.passage,
             channels: ready.channels, sampleRateHz: Int(ready.sampleRateHz),
@@ -275,6 +287,7 @@ public actor DualMicTestRecorder {
     private func start() async throws {
         let deadline = clock.nowMs + Self.startWaitMs
         while true {
+            try checkCancelled()
             // A lost ACK does not matter once the watch has named this clip.
             if latest != nil { break }
             let reply = await send(.start, seconds: seconds)
