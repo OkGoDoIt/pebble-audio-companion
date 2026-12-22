@@ -100,7 +100,11 @@ private struct DualMicTestCard: View {
                     header(Copy.MicTest.starting, dot: Tokens.neutralDot)
                     line(Copy.MicTest.line(test.condition, keepRecording: test.keepRecording))
                     script
-                    recordButton(Copy.MicTest.record)
+                    if test.repeats {
+                        finishButton(Copy.MicTest.stop)
+                    } else {
+                        recordButton(Copy.MicTest.record)
+                    }
                 case .recording(let endsAtMs):
                     recording(until: Date(timeIntervalSince1970: Double(endsAtMs) / 1_000))
                 case .copying(let percent, let waiting):
@@ -176,9 +180,9 @@ private struct DualMicTestCard: View {
                 script
                 ProgressView(value: total - left, total: total).tint(Tokens.tint)
                 if test.repeats {
-                    Button(Copy.MicTest.stop) { test.finish() }.buttonStyle(.borderedTint)
+                    finishButton(Copy.MicTest.stop)
                 } else if test.condition != .findMicrophones {
-                    Button(Copy.MicTest.done) { test.finish() }.buttonStyle(.borderedTint)
+                    finishButton(Copy.MicTest.done)
                 }
             }
         }
@@ -197,8 +201,14 @@ private struct DualMicTestCard: View {
         if waiting {
             Button(Copy.MicTest.cancel) { test.cancel() }.buttonStyle(.smallBordered)
         } else if test.repeats && !test.finishing {
-            Button(Copy.MicTest.stop) { test.finish() }.buttonStyle(.borderedTint)
+            finishButton(Copy.MicTest.stop)
         }
+    }
+
+    private func finishButton(_ title: String) -> some View {
+        Button(title) { test.finish() }
+            .buttonStyle(.borderedTint)
+            .disabled(test.finishing)
     }
 
     private var readyHeadline: String {

@@ -28,6 +28,7 @@ final class DualMicTestController {
     @ObservationIgnored private var store: DualMicClipStore?
     @ObservationIgnored private var recorder: DualMicTestRecorder?
     @ObservationIgnored private var followers: [Task<Void, Never>] = []
+    @ObservationIgnored private var keepsScreenOn = false
 
     /// Recording goes on, clip after clip, until Stop.
     var repeats: Bool { condition.canRepeat && keepRecording }
@@ -106,7 +107,8 @@ final class DualMicTestController {
     private func show(_ phase: DualMicTestRecorder.Phase) {
         // A recording is up to 48 seconds of reading without a touch, and the copy after it needs
         // the app running: the screen stays on for exactly that long.
-        if phase.isActive != UIApplication.shared.isIdleTimerDisabled {
+        if phase.isActive != keepsScreenOn {
+            keepsScreenOn = phase.isActive
             UIApplication.shared.isIdleTimerDisabled = phase.isActive
         }
         // Felt when the reading can stop. Not when it starts: that would be in the recording.
@@ -163,7 +165,8 @@ final class DualMicTestController {
 
 /// `-dualmic.preview <state>` opens the screen in one state without a watch, for reviewing it in
 /// the Simulator: ready, noisy, unavailable, recording, copying, waiting, saved, savedlost,
-/// failed, conversation, speaker, stopping, find, or empty. `live` runs the real recorder against a stand-in watch.
+/// failed, conversation, speaker, stopping, find, or empty. `live` runs the real recorder against
+/// a stand-in watch.
 enum DualMicPreview {
     static var state: String? {
         let args = ProcessInfo.processInfo.arguments
