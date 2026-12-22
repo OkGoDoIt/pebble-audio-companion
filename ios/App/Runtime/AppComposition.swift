@@ -1565,6 +1565,15 @@ final class AppComposition {
         Task { await lifecycle.handle(.didFinishLaunching) }
         today.start()
         FocusQuietTimeController.shared.start(receiver: receiver)
+        // The assertion carries a clip being copied through the phone being put down; the lease
+        // keeps the receiver awake with it. Both are renewed only while a test is running.
+        let micTestAwake = BackgroundActivityAssertion(log: AppRuntimeLog.runtimeLog)
+        DualMicTestController.shared.start(
+            receiver: receiver, clock: clock,
+            keepAwake: { [workInFlight] in
+                micTestAwake.renew()
+                workInFlight.extend()
+            })
         startHeartbeat()
 
         // iOS 27 surfaces and telemetry. Each lives in its own `AppComposition+<Feature>.swift`

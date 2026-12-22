@@ -271,6 +271,9 @@ struct SettingsDiagnosticsScreen: View {
             // called "Rebuild" needs to.
             ListCard {
                 SettingsPushRow(title: Copy.Muse.levelCheckRow) { MuseLevelCheckScreen() }
+                if DualMicTestController.shared.isAvailable {
+                    SettingsPushRow(title: Copy.MicTest.title) { DualMicTestScreen() }
+                }
             }
 
             ListCard {
