@@ -296,6 +296,12 @@ public actor ReceiverService {
         await session.setAssistantHandler(handler)
     }
 
+    public func setDualMicHandler(
+        _ handler: (@Sendable (AudioReceiverSession.DualMicInbound) -> Void)?
+    ) async {
+        await session.setDualMicHandler(handler)
+    }
+
     public func setMomentHandler(
         _ handler: (@Sendable (AudioReceiverSession.MarkedMoment) async -> Bool)?
     ) async {
