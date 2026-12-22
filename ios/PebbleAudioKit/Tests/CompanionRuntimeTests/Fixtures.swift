@@ -615,7 +615,7 @@ final class RuntimeFixture: @unchecked Sendable {
         diagnostics = DiagnosticsService(
             store: store,
             retention: retention,
-            tasks: { (try? queue.all()) ?? [] },
+            taskCounts: { (try? queue.stateCounts()) ?? [:] },
             isForeground: { foreground.value },
             clock: clock
         )

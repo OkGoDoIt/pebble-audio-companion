@@ -1,6 +1,8 @@
 import AppDB
 import Foundation
+import GRDB
 import Testing
+import os
 
 @testable import Transcription
 
@@ -146,6 +148,57 @@ import Testing
         #expect(try q.nextRunnable()?.segmentId == "seg-old-repair", "still backing off")
         clock.now += TranscriptionQueue.retryBackoffMs(attempts: 1)
         #expect(try q.nextRunnable()?.segmentId == "seg-tonight")
+    }
+
+    /// Two tasks made in the same millisecond keep the order they were added in, whichever of
+    /// them is the retry.
+    @Test func aTieBetweenPendingAndRetryGoesToTheLaterRow() throws {
+        for failedFirst in [true, false] {
+            let q = TranscriptionQueue(
+                database: try AppDatabase.inMemory(), nowMs: { [clock] in clock.now })
+            let created = clock.now
+            for id in failedFirst ? ["seg-failed", "seg-pending"] : ["seg-pending", "seg-failed"] {
+                try q.enqueue(id, createdAtMs: created)
+            }
+            try q.markRunning("seg-failed")
+            try q.markFailed("seg-failed", error: "x", retryable: true)
+            clock.now += TranscriptionQueue.retryBackoffMs(attempts: 1)
+            #expect(
+                try q.nextRunnable()?.segmentId == (failedFirst ? "seg-pending" : "seg-failed"))
+        }
+    }
+
+    /// What the pipeline asks between segments must not grow with the history. Every settled
+    /// recording keeps its row, and sorting all of them on each question wrote gigabytes a day.
+    @Test func whatIsWaitingIsFoundWithoutReadingTheHistory() throws {
+        let q = queue()
+        for index in 0..<50 {
+            try q.enqueue("seg-done-\(index)")
+            try q.markRunning("seg-done-\(index)")
+            try q.markComplete("seg-done-\(index)", result: routed())
+        }
+        try q.enqueue("seg-failed")
+        try q.markRunning("seg-failed")
+        try q.markFailed("seg-failed", error: "x", retryable: true)
+
+        let statements = StatementLog()
+        try db.writer.write { db in db.trace { statements.append($0.expandedDescription) } }
+        let retryAt = try q.nextRetryAtMs()
+        #expect(try q.nextRunnable() == nil)
+        let counts = try q.stateCounts()
+        try db.writer.write { db in db.trace(options: []) }
+
+        #expect(retryAt == clock.now + TranscriptionQueue.retryBackoffMs(attempts: 1))
+        #expect(counts == [.complete: 50, .failed: 1])
+        let reads = statements.all.filter { $0.hasPrefix("SELECT") }
+        #expect(!reads.isEmpty)
+        for sql in reads {
+            let plan = try db.reader.read { db in
+                try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \(sql)").map { $0["detail"] as String }
+            }.joined(separator: "; ")
+            #expect(plan.contains("transcription_tasks_state"), "\(sql): \(plan)")
+            #expect(!plan.contains("TEMP B-TREE"), "\(sql): \(plan)")
+        }
     }
 
     @Test func requeueForcesTerminalTaskBackToPending() throws {
@@ -379,4 +432,11 @@ import Testing
         // A new kind must be classified deliberately, not inherit a default.
         #expect(TranscriptionFailureKind.allCases.count == 15)
     }
+}
+
+/// SQL text as SQLite ran it.
+private final class StatementLog: Sendable {
+    private let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func append(_ line: String) { lines.withLock { $0.append(line) } }
+    var all: [String] { lines.withLock { $0 } }
 }

@@ -45,7 +45,7 @@ import Testing
             store: store, freeSpace: FakeFreeSpace(), nowMs: { clock.nowMs },
             config: RetentionConfig())
         let service = DiagnosticsService(
-            store: store, retention: retention, tasks: { [] }, isForeground: { true },
+            store: store, retention: retention, taskCounts: { [:] }, isForeground: { true },
             clock: clock)
         return (service, store)
     }

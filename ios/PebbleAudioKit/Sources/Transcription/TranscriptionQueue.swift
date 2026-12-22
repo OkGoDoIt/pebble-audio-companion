@@ -142,9 +142,24 @@ public final class TranscriptionQueue: Sendable {
         }
     }
 
+    /// Every task there has ever been, oldest first: thousands of rows. For a screen, or a pass
+    /// over the whole library; what the pipeline asks between segments is answered from the
+    /// waiting rows alone (`nextRunnable`, `nextRetryAtMs`, `stateCounts`).
     public func all() throws -> [TranscriptionTask] {
         try database.reader.read { db in
             try Self.orderedQuery.fetchAll(db)
+        }
+    }
+
+    /// How many tasks are in each state; a state with none is absent.
+    public func stateCounts() throws -> [TaskState: Int] {
+        try database.reader.read { db in
+            let rows = try Row.fetchAll(
+                db, sql: "SELECT state, COUNT(*) AS n FROM transcription_tasks GROUP BY state")
+            return rows.reduce(into: [:]) { counts, row in
+                guard let state = TaskState(rawValue: row["state"]) else { return }
+                counts[state] = row["n"]
+            }
         }
     }
 
@@ -157,21 +172,40 @@ public final class TranscriptionQueue: Sendable {
     /// Pending did not always beat Failed: when it did, a recording from minutes ago whose upload
     /// failed waited behind every old recording a repair had put back to Pending (20 of them on
     /// 2026-12-10, more every pass), so tonight's audio was the last thing heard.
+    ///
+    /// Asked several times a minute, so it reads only the rows that are waiting. It used to sort
+    /// the whole history each time, and on the phone a sort that size goes through a temporary
+    /// file: with 9,000 settled tasks that was most of the 4 GB a day iOS reported this app for
+    /// writing (2026-12-15, 12-17 and 12-19).
     public func nextRunnable() throws -> TranscriptionTask? {
-        // all() is ascending by createdAtMs, so last(where:) is the newest matching task.
         let now = nowMs()
-        return try all().last { task in
-            task.state == .pending
-                || (task.state == .failed && task.retryable
-                    && now >= task.updatedAtMs + Self.retryBackoffMs(attempts: task.attempts))
+        return try database.reader.read { db in
+            let newestFirst = Self.orderedQuery.reversed()
+            let pending = try newestFirst
+                .filter(Column("state") == TaskState.pending.rawValue)
+                .fetchOne(db)
+            let failed = try newestFirst
+                .filter(Column("state") == TaskState.failed.rawValue)
+                .filter(Column("retryable") == true)
+                .fetchAll(db)
+                .first { now >= $0.updatedAtMs + Self.retryBackoffMs(attempts: $0.attempts) }
+            guard let pending, let failed else { return pending ?? failed }
+            // The table's own order decides between them, ties included.
+            return try newestFirst
+                .filter([pending.segmentId, failed.segmentId].contains(Column("segmentId")))
+                .fetchOne(db)
         }
     }
 
     /// Soonest time a Failed-retryable task becomes runnable, or nil when nothing is waiting on
     /// backoff. Lets the worker sleep precisely instead of polling.
     public func nextRetryAtMs() throws -> Int64? {
-        try all()
-            .filter { $0.state == .failed && $0.retryable }
+        try database.reader.read { db in
+            try TranscriptionTask
+                .filter(Column("state") == TaskState.failed.rawValue)
+                .filter(Column("retryable") == true)
+                .fetchAll(db)
+        }
             .map { $0.updatedAtMs + Self.retryBackoffMs(attempts: $0.attempts) }
             .min()
     }

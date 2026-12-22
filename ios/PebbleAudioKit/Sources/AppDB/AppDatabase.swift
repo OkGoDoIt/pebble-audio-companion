@@ -107,6 +107,13 @@ public struct AppDatabase: Sendable {
     public static func open(at url: URL) throws -> AppDatabase {
         var config = Configuration()
         config.foreignKeysEnabled = true
+        // Sorts stay in memory. SQLite otherwise sends any sort past about a megabyte through a
+        // temporary file, so a query repeated all day wears the flash and counts against the
+        // app's daily write limit while changing nothing. The largest table sorted here is a few
+        // megabytes, and nothing runs VACUUM, which would need the whole database in memory.
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+        }
         // `observesSuspensionNotifications` stays off on purpose. GRDB's suspension makes every
         // write throw SQLITE_INTERRUPT/SQLITE_ABORT while the app is backgrounded, and this app's
         // whole purpose is to keep writing while backgrounded. It was only ever a mitigation for
@@ -942,6 +949,16 @@ public struct AppDatabase: Sendable {
         // again can hear it (`StandInRehearing`).
         migrator.registerMigration("transcription-stand-ins-v1") { db in
             try TranscriptReplacement.installStandIns(db)
+        }
+        // The pipeline asks what is waiting several times a minute, of a table that keeps a row for
+        // every recording ever made. In this order a state's rows come out already sorted.
+        migrator.registerMigration("transcription-tasks-by-state-v1") { db in
+            guard try db.tableExists("transcription_tasks") else { return }
+            try db.execute(
+                sql: """
+                    CREATE INDEX IF NOT EXISTS transcription_tasks_state
+                    ON transcription_tasks(state, createdAtMs)
+                    """)
         }
         try migrator.migrate(writer)
     }

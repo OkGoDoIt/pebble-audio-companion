@@ -89,7 +89,7 @@ public struct SupportReport: Equatable, Sendable {
 public final class DiagnosticsService: Sendable {
     private let store: SegmentStore
     private let retention: RetentionManager
-    private let tasks: @Sendable () async -> [TranscriptionTask]
+    private let taskCounts: @Sendable () async -> [TaskState: Int]
     private let isForeground: @Sendable () -> Bool
     private let clock: RuntimeClock
     /// Conversations still owed an AI pass, and whether one is running. Injected so this
@@ -121,7 +121,7 @@ public final class DiagnosticsService: Sendable {
     public init(
         store: SegmentStore,
         retention: RetentionManager,
-        tasks: @escaping @Sendable () async -> [TranscriptionTask],
+        taskCounts: @escaping @Sendable () async -> [TaskState: Int],
         isForeground: @escaping @Sendable () -> Bool,
         clock: RuntimeClock,
         enrichment: @escaping @Sendable () async -> (waiting: Int, running: Bool) = {
@@ -131,7 +131,7 @@ public final class DiagnosticsService: Sendable {
     ) {
         self.store = store
         self.retention = retention
-        self.tasks = tasks
+        self.taskCounts = taskCounts
         self.isForeground = isForeground
         self.clock = clock
         self.enrichment = enrichment
@@ -143,16 +143,15 @@ public final class DiagnosticsService: Sendable {
         let segments = await store.listSegments()
         let openId = await store.openSegmentId
         let writeFailure = await store.lastWriteFailure
-        let allTasks = await tasks()
+        let counts = await taskCounts()
         let ai = await enrichment()
         let cold = await coldStorage()
         let value = RuntimeDiagnostics(
             segmentCount: segments.count,
             openSegmentId: openId,
-            queuedTranscriptionTasks: allTasks.filter {
-                $0.state == .pending || $0.state == .running || $0.state == .uploading
-            }.count,
-            failedTranscriptionTasks: allTasks.filter { $0.state == .failed }.count,
+            queuedTranscriptionTasks: [.pending, .running, .uploading]
+                .reduce(0) { $0 + (counts[$1] ?? 0) },
+            failedTranscriptionTasks: counts[.failed] ?? 0,
             conversationsAwaitingEnrichment: ai.waiting,
             enrichmentRunning: ai.running,
             lowStorage: retention.lowStorage,

@@ -999,7 +999,7 @@ final class AppComposition {
         let diagnostics = DiagnosticsService(
             store: store,
             retention: retention,
-            tasks: { (try? queue.all()) ?? [] },
+            taskCounts: { (try? queue.stateCounts()) ?? [:] },
             isForeground: { foreground.value },
             clock: clock,
             enrichment: {
