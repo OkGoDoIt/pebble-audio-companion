@@ -1,0 +1,8 @@
+{
+  "channel": "data",
+  "description": "DUAL_MIC_AUDIO announcing 16 bytes but carrying 15",
+  "expect": "reject",
+  "fields": {},
+  "name": "dual_mic_audio_truncated",
+  "size": 26
+}

@@ -59,11 +59,19 @@ public enum ProtocolConstants {
     public static let capabilityPhoneFocus: UInt32 = 1 << 7
     /// RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8).
     public static let capabilityReceiverOptions: UInt32 = 1 << 8
+    /// The two-microphone test (Section 4.9), in firmware built for it.
+    public static let capabilityDualMicTest: UInt32 = 1 << 9
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     public static let receiverOptionsBytes: Int = 10
     public static let watchStatsV1Bytes: Int = 104
     public static let streamTimeBytes: Int = 26
+
+    // Two-microphone test (Section 4.9).
+    public static let dualMicTestBytes: Int = 16
+    public static let dualMicStateBytes: Int = 40
+    public static let dualMicAudioHeaderBytes: Int = 11
+    public static let dualMicTestMaxSeconds: Int = 48
 
     // Push-to-talk and watch actions (Sections 4.4, 4.5).
     public static let pttMaxSeconds: Int = 15
@@ -113,6 +121,7 @@ public enum MessageId {
     public static let momentSaved: Int = 0x0F
     public static let phoneFocusState: Int = 0x10
     public static let receiverOptions: Int = 0x11
+    public static let dualMicTest: Int = 0x12
 
     // Watch -> phone control notifications (0x41-0x7F).
     public static let authResult: Int = 0x41
@@ -127,6 +136,7 @@ public enum MessageId {
     public static let watchActionResult: Int = 0x4A
     public static let momentMark: Int = 0x4B
     public static let watchStats: Int = 0x4C
+    public static let dualMicState: Int = 0x4D
 
     // Watch -> phone data notifications (0x80-0x9F).
     public static let streamStart: Int = 0x80
@@ -135,4 +145,5 @@ public enum MessageId {
     public static let streamStop: Int = 0x83
     public static let pttAudio: Int = 0x84
     public static let streamTime: Int = 0x85
+    public static let dualMicAudio: Int = 0x86
 }

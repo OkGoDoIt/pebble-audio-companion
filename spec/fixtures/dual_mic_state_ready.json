@@ -1,0 +1,20 @@
+{
+  "channel": "control_out",
+  "description": "A finished clip of 40 seconds that lost 40 ms",
+  "expect": "parse",
+  "fields": {
+    "channels": 2,
+    "clip_id": 1515847681,
+    "crc32": 2309737967,
+    "detail": 0,
+    "dropped_ms": 40,
+    "gain_mdb": 30000,
+    "overruns": 1,
+    "phase": 2,
+    "sample_rate_hz": 16000,
+    "start_wall_ms": 1798000000123,
+    "total_bytes": 2560000
+  },
+  "name": "dual_mic_state_ready",
+  "size": 40
+}

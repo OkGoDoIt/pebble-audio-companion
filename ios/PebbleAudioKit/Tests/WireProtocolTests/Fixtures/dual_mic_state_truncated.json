@@ -1,0 +1,8 @@
+{
+  "channel": "control_out",
+  "description": "DUAL_MIC_STATE one byte short of its 40",
+  "expect": "reject",
+  "fields": {},
+  "name": "dual_mic_state_truncated",
+  "size": 39
+}

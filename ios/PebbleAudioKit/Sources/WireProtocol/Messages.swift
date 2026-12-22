@@ -1704,3 +1704,140 @@ public struct StreamTime: DataMessage, Equatable {
         return w.toBytes()
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Two-microphone test (Section 4.9). Requires `capabilityDualMicTest`.
+// ---------------------------------------------------------------------------------------------
+
+public enum DualMicOperation: UInt8, Sendable {
+    case start = 1
+    case stop = 2
+    case query = 3
+    case read = 4
+    case discard = 5
+}
+
+public struct DualMicTest: ControlInMessage, Equatable {
+    public let requestToken: Int
+    public let operationRaw: UInt8
+    public let seconds: Int
+    public let clipId: UInt32
+    public let offset: UInt32
+    public let length: UInt32
+
+    public init(
+        requestToken: Int, operationRaw: UInt8, seconds: Int = 0, clipId: UInt32 = 0,
+        offset: UInt32 = 0, length: UInt32 = 0
+    ) {
+        self.requestToken = requestToken
+        self.operationRaw = operationRaw
+        self.seconds = seconds
+        self.clipId = clipId
+        self.offset = offset
+        self.length = length
+    }
+
+    public init(
+        requestToken: Int, operation: DualMicOperation, seconds: Int = 0, clipId: UInt32 = 0,
+        offset: UInt32 = 0, length: UInt32 = 0
+    ) {
+        self.init(
+            requestToken: requestToken, operationRaw: operation.rawValue, seconds: seconds,
+            clipId: clipId, offset: offset, length: length)
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.dualMicTestBytes)
+        w.u8(MessageId.dualMicTest)
+        w.u8(requestToken)
+        w.u8(Int(operationRaw))
+        w.u8(seconds)
+        w.u32(clipId)
+        w.u32(offset)
+        w.u32(length)
+        return w.toBytes()
+    }
+}
+
+/// Where a two-microphone clip stands on the watch.
+public struct DualMicState: ControlOutMessage, Equatable {
+    public enum Phase: UInt8, Sendable {
+        case none = 0
+        case recording = 1
+        case ready = 2
+        case failed = 3
+    }
+
+    public let phaseRaw: UInt8
+    /// How a clip ended or why there is none; see Section 4.9.
+    public let detail: UInt8
+    public let channels: Int
+    public let clipId: UInt32
+    public let sampleRateHz: UInt32
+    public let totalBytes: UInt32
+    public let crc32: UInt32
+    public let droppedMs: UInt32
+    public let overruns: UInt32
+    public let gainMdb: Int32
+    public let startWallMs: UInt64
+
+    public var phase: Phase? { Phase(rawValue: phaseRaw) }
+
+    public init(
+        phaseRaw: UInt8, detail: UInt8, channels: Int, clipId: UInt32, sampleRateHz: UInt32,
+        totalBytes: UInt32, crc32: UInt32, droppedMs: UInt32, overruns: UInt32, gainMdb: Int32,
+        startWallMs: UInt64
+    ) {
+        self.phaseRaw = phaseRaw
+        self.detail = detail
+        self.channels = channels
+        self.clipId = clipId
+        self.sampleRateHz = sampleRateHz
+        self.totalBytes = totalBytes
+        self.crc32 = crc32
+        self.droppedMs = droppedMs
+        self.overruns = overruns
+        self.gainMdb = gainMdb
+        self.startWallMs = startWallMs
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.dualMicStateBytes)
+        w.u8(MessageId.dualMicState)
+        w.u8(Int(phaseRaw))
+        w.u8(Int(detail))
+        w.u8(channels)
+        w.u32(clipId)
+        w.u32(sampleRateHz)
+        w.u32(totalBytes)
+        w.u32(crc32)
+        w.u32(droppedMs)
+        w.u32(overruns)
+        w.u32(UInt32(bitPattern: gainMdb))
+        w.u64(startWallMs)
+        return w.toBytes()
+    }
+}
+
+/// A piece of a two-microphone clip: interleaved PCM16, from `offset`.
+public struct DualMicAudio: DataMessage, Equatable {
+    public let clipId: UInt32
+    public let offset: UInt32
+    public let data: [UInt8]
+
+    public init(clipId: UInt32, offset: UInt32, data: [UInt8]) {
+        self.clipId = clipId
+        self.offset = offset
+        self.data = data
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.dualMicAudioHeaderBytes + data.count)
+        w.u8(MessageId.dualMicAudio)
+        w.u32(clipId)
+        w.u32(offset)
+        w.u16(data.count)
+        w.bytes(data)
+        return w.toBytes()
+    }
+}

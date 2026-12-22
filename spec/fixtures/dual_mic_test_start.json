@@ -1,0 +1,15 @@
+{
+  "channel": "control_in",
+  "description": "Record both microphones for 40 seconds",
+  "expect": "parse",
+  "fields": {
+    "clip_id": 1515847681,
+    "length": 0,
+    "offset": 0,
+    "operation": 1,
+    "request_token": 81,
+    "seconds": 40
+  },
+  "name": "dual_mic_test_start",
+  "size": 16
+}

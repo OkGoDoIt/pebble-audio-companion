@@ -36,6 +36,7 @@ MSG_MUSE_SETUP_DISCONNECT = 0x0C
 MSG_ASSISTANT_UPDATE = 0x0D
 MSG_WATCH_ACTION = 0x0E
 MSG_RECEIVER_OPTIONS = 0x11
+MSG_DUAL_MIC_TEST = 0x12
 
 # Control message ids (watch -> phone)
 MSG_AUTH_RESULT = 0x41
@@ -50,6 +51,7 @@ MSG_PTT_EVENT = 0x49
 MSG_WATCH_ACTION_RESULT = 0x4A
 MSG_MOMENT_MARK = 0x4B
 MSG_WATCH_STATS = 0x4C
+MSG_DUAL_MIC_STATE = 0x4D
 
 # Data message ids (watch -> phone)
 MSG_STREAM_START = 0x80
@@ -58,6 +60,7 @@ MSG_STREAM_GAP = 0x82
 MSG_STREAM_STOP = 0x83
 MSG_PTT_AUDIO = 0x84
 MSG_STREAM_TIME = 0x85
+MSG_DUAL_MIC_AUDIO = 0x86
 
 RECEIVER_ID = bytes(range(32))  # deterministic test receiver id 00..1f
 
@@ -224,6 +227,25 @@ def watch_stats_v1(values) -> bytes:
 
 def stream_time(stream_id, sequence, sample_index, wall_ms, flags=0) -> bytes:
     return struct.pack("<BIIQQB", MSG_STREAM_TIME, stream_id, sequence, sample_index, wall_ms, flags)
+
+
+# Two-microphone test (Section 4.9)
+def dual_mic_test(token, operation, seconds=0, clip_id=0, offset=0, length=0) -> bytes:
+    return struct.pack(
+        "<BBBBIII", MSG_DUAL_MIC_TEST, token, operation, seconds, clip_id, offset, length)
+
+
+def dual_mic_state(phase, detail, clip_id, total_bytes, crc32, dropped_ms, overruns, gain_mdb,
+                   start_wall_ms) -> bytes:
+    out = struct.pack(
+        "<BBBBIIIIIIiQ", MSG_DUAL_MIC_STATE, phase, detail, 2, clip_id, 16000, total_bytes, crc32,
+        dropped_ms, overruns, gain_mdb, start_wall_ms)
+    assert len(out) == 40
+    return out
+
+
+def dual_mic_audio(clip_id, offset, data) -> bytes:
+    return struct.pack("<BIIH", MSG_DUAL_MIC_AUDIO, clip_id, offset, len(data)) + data
 
 
 WATCH_STATS_V1_VALUES = {
@@ -1224,6 +1246,51 @@ def build_fixtures():
         "RECEIVER_OPTIONS one byte short of its 10",
     )
     add(
+        "dual_mic_test_start",
+        dual_mic_test(0x51, 1, seconds=40, clip_id=0x5A5A0001),
+        "control_in",
+        "parse",
+        {"request_token": 0x51, "operation": 1, "seconds": 40, "clip_id": 0x5A5A0001,
+         "offset": 0, "length": 0},
+        "Record both microphones for 40 seconds",
+    )
+    add(
+        "dual_mic_test_read",
+        dual_mic_test(0x52, 4, clip_id=0x5A5A0001, offset=65536, length=32768),
+        "control_in",
+        "parse",
+        {"request_token": 0x52, "operation": 4, "seconds": 0, "clip_id": 0x5A5A0001,
+         "offset": 65536, "length": 32768},
+        "Read the third 32 KiB of a clip",
+    )
+    add(
+        "dual_mic_test_truncated",
+        dual_mic_test(0x52, 4, clip_id=0x5A5A0001, offset=65536, length=32768)[:-1],
+        "control_in",
+        "reject",
+        {},
+        "DUAL_MIC_TEST one byte short of its 16",
+    )
+    add(
+        "dual_mic_state_ready",
+        dual_mic_state(2, 0, 0x5A5A0001, 2_560_000, 0x89ABCDEF, 40, 1, 30_000, 1_798_000_000_123),
+        "control_out",
+        "parse",
+        {"phase": 2, "detail": 0, "channels": 2, "clip_id": 0x5A5A0001, "sample_rate_hz": 16000,
+         "total_bytes": 2_560_000, "crc32": 0x89ABCDEF, "dropped_ms": 40, "overruns": 1,
+         "gain_mdb": 30_000, "start_wall_ms": 1_798_000_000_123},
+        "A finished clip of 40 seconds that lost 40 ms",
+    )
+    add(
+        "dual_mic_state_truncated",
+        dual_mic_state(2, 0, 0x5A5A0001, 2_560_000, 0x89ABCDEF, 0, 0, 30_000,
+                       1_798_000_000_123)[:-1],
+        "control_out",
+        "reject",
+        {},
+        "DUAL_MIC_STATE one byte short of its 40",
+    )
+    add(
         "watch_stats_v1",
         watch_stats_v1(WATCH_STATS_V1_VALUES),
         "control_out",
@@ -1457,6 +1524,22 @@ def build_fixtures():
         "reject",
         {},
         "STREAM_TIME one byte short of its 26",
+    )
+    add(
+        "dual_mic_audio_16bytes",
+        dual_mic_audio(0x5A5A0001, 65536, bytes(range(16))),
+        "data",
+        "parse",
+        {"clip_id": 0x5A5A0001, "offset": 65536, "length": 16},
+        "Four samples of each microphone from the middle of a clip",
+    )
+    add(
+        "dual_mic_audio_truncated",
+        dual_mic_audio(0x5A5A0001, 65536, bytes(range(16)))[:-1],
+        "data",
+        "reject",
+        {},
+        "DUAL_MIC_AUDIO announcing 16 bytes but carrying 15",
     )
     add(
         "stream_data_truncated_header",

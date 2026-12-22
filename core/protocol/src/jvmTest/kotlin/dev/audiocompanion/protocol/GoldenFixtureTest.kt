@@ -244,6 +244,32 @@ class GoldenFixtureTest {
                 put("reason", v.reasonRaw.toString())
             }
         }
+        is DualMicTest -> mapOf(
+            "request_token" to message.requestToken.toString(),
+            "operation" to message.operation.toString(),
+            "seconds" to message.seconds.toString(),
+            "clip_id" to message.clipId.toString(),
+            "offset" to message.offset.toString(),
+            "length" to message.length.toString(),
+        )
+        is DualMicState -> mapOf(
+            "phase" to message.phase.toString(),
+            "detail" to message.detail.toString(),
+            "channels" to message.channels.toString(),
+            "clip_id" to message.clipId.toString(),
+            "sample_rate_hz" to message.sampleRateHz.toString(),
+            "total_bytes" to message.totalBytes.toString(),
+            "crc32" to message.crc32.toString(),
+            "dropped_ms" to message.droppedMs.toString(),
+            "overruns" to message.overruns.toString(),
+            "gain_mdb" to message.gainMdb.toString(),
+            "start_wall_ms" to message.startWallMs.toString(),
+        )
+        is DualMicAudio -> mapOf(
+            "clip_id" to message.clipId.toString(),
+            "offset" to message.offset.toString(),
+            "length" to message.data.size.toString(),
+        )
         is StreamTime -> mapOf(
             "stream_id" to message.streamId.toString(),
             "sequence" to message.sequence.toString(),

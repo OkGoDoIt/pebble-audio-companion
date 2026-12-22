@@ -155,6 +155,13 @@ object AudioCompanionProtocol {
                 r.u8()
                 ReceiverOptions(requestToken = r.u8(), features = r.u32(), maxHoldSeconds = r.u16())
             }
+            MessageId.DUAL_MIC_TEST -> sized(bytes, ProtocolConstants.DUAL_MIC_TEST_BYTES) { r ->
+                r.u8()
+                DualMicTest(
+                    requestToken = r.u8(), operation = r.u8(), seconds = r.u8(), clipId = r.u32(),
+                    offset = r.u32(), length = r.u32(),
+                )
+            }
             MessageId.MOMENT_SAVED -> sized(bytes, 11) { r ->
                 r.u8()
                 MomentSaved(requestToken = r.u8(), markId = r.u8(), wallMs = r.u64())
@@ -241,6 +248,15 @@ object AudioCompanionProtocol {
                 )
             }
             MessageId.WATCH_STATS -> decodeWatchStats(bytes)
+            MessageId.DUAL_MIC_STATE -> sized(bytes, ProtocolConstants.DUAL_MIC_STATE_BYTES) { r ->
+                r.u8()
+                DualMicState(
+                    phase = r.u8(), detail = r.u8(), channels = r.u8(), clipId = r.u32(),
+                    sampleRateHz = r.u32(), totalBytes = r.u32(), crc32 = r.u32(),
+                    droppedMs = r.u32(), overruns = r.u32(), gainMdb = r.u32().toInt(),
+                    startWallMs = r.u64(),
+                )
+            }
             MessageId.WATCH_ACTION_RESULT -> {
                 if (bytes.size < 4) return DecodeResult.Malformed("WATCH_ACTION_RESULT too short: ${bytes.size} < 4")
                 var text = ByteArray(0)
@@ -311,6 +327,21 @@ object AudioCompanionProtocol {
                     streamId = r.u32(), sequence = r.u32(), sampleIndex = r.u64(), wallMs = r.u64(),
                     flags = r.u8(),
                 )
+            }
+            MessageId.DUAL_MIC_AUDIO -> {
+                val header = ProtocolConstants.DUAL_MIC_AUDIO_HEADER_BYTES
+                if (bytes.size < header) {
+                    return DecodeResult.Malformed("DUAL_MIC_AUDIO too short: ${bytes.size} < $header")
+                }
+                val r = WireReader(bytes)
+                r.u8()
+                val clipId = r.u32()
+                val offset = r.u32()
+                val length = r.u16()
+                if (bytes.size < header + length) {
+                    return DecodeResult.Malformed("DUAL_MIC_AUDIO length $length does not fit ${bytes.size} bytes")
+                }
+                DecodeResult.Decoded(DualMicAudio(clipId, offset, bytes.copyOfRange(header, header + length)))
             }
             MessageId.STREAM_STOP -> sized(bytes, 22) { r ->
                 r.u8()

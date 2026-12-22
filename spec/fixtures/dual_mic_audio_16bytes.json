@@ -1,0 +1,12 @@
+{
+  "channel": "data",
+  "description": "Four samples of each microphone from the middle of a clip",
+  "expect": "parse",
+  "fields": {
+    "clip_id": 1515847681,
+    "length": 16,
+    "offset": 65536
+  },
+  "name": "dual_mic_audio_16bytes",
+  "size": 27
+}
