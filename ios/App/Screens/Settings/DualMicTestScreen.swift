@@ -80,7 +80,7 @@ private struct DualMicTestCard: View {
                     recordButton(Copy.MicTest.record)
                 case .saved(let clip) where !clip.info.crcOk || clip.lostAudio:
                     header(
-                        clip.info.crcOk ? Copy.MicTest.savedLostAudio : Copy.MicTest.savedFailedCheck,
+                        clip.info.crcOk ? Copy.MicTest.lostAudio : Copy.MicTest.failedCheck,
                         dot: Tokens.attention, trailing: passageNumber)
                     line(clip.info.passageId == nil ? nil : Copy.MicTest.readAgain)
                     script

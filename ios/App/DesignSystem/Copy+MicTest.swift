@@ -71,8 +71,6 @@ extension Copy {
         // Over
         static let saved = "Saved"
         static let savedNext = "Saved. Here’s the next one."
-        static let savedLostAudio = "Saved, but some audio was lost"
-        static let savedFailedCheck = "Saved, but it didn’t copy correctly"
         static let readAgain = "Delete the clip to read its passage again."
         static let allRead = "You’ve read them all"
         static let tryAgain = "Try Again"
@@ -95,7 +93,7 @@ extension Copy {
             }
         }
 
-        // Saved clips
+        // Saved clips. The two warnings are also the card's heading right after such a clip.
         static let savedClips = "Saved clips"
         static func clipDetail(_ clip: DualMicClip) -> String {
             var parts = [
