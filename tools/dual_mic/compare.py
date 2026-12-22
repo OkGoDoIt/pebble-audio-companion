@@ -8,7 +8,7 @@ made by simulate.py. A variant is `method@place`:
     @pcm    combined, never compressed: what the method itself is worth
     @watch  combined on the watch, then compressed once, as a recording is
     @app    each microphone compressed on its own, combined in the app (twice the data)
-    @app12  the same with 12.8 kbit/s for each
+    @watch16, @app16   the same two at 16.8 kbit/s, the higher rate being considered
     @sides  sum and difference compressed, then turned back into two and combined in the app
     vote@P  each microphone and the best beamformer transcribed on their own at P, words voted on
 
@@ -33,8 +33,9 @@ import speex_lab
 
 BASELINE = "mic0@watch"
 VOTERS = ("mic0", "mic1", "mvdr")
-MAIN = [f"{m}@{p}" for p in ("watch", "app") for m in fuse.METHODS] + ["vote@app"]
-PLACES = ("pcm", "watch", "app", "app12", "sides")
+MAIN = [f"{m}@{p}" for p in ("watch", "watch16") for m in fuse.METHODS] + [f"{m}@app16" for m in VOTERS] + ["vote@app16"]
+PLACES = ("pcm", "watch", "watch16", "app", "app16", "sides")
+RATES = {"watch": speex_lab.WATCH_BIT_RATE, "app": speex_lab.WATCH_BIT_RATE, "watch16": 16800, "app16": 16800}
 
 
 def load(path):
@@ -65,11 +66,10 @@ def render(job):
     method, place = variant.split("@")
     if place == "pcm":
         return speex_lab.boosted(fuse.fuse(method, pcm))
-    if place == "watch":
-        return speex_lab.round_trip(fuse.fuse(method, pcm))
-    if place in ("app", "app12"):
-        rate = 12800 if place == "app12" else speex_lab.WATCH_BIT_RATE
-        two = np.stack([speex_lab.round_trip(pcm[:, c], rate) for c in range(2)], -1)
+    if place in ("watch", "watch16"):
+        return speex_lab.round_trip(fuse.fuse(method, pcm), RATES[place])
+    if place in ("app", "app16"):
+        two = np.stack([speex_lab.round_trip(pcm[:, c], RATES[place]) for c in range(2)], -1)
     elif place == "sides":
         half = pcm.astype(np.float64)
         middle = speex_lab.round_trip((half[:, 0] + half[:, 1]) / 2).astype(np.float64)
