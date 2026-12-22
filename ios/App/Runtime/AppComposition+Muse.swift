@@ -54,6 +54,9 @@ enum MuseComposition {
         // The assertion alone is some thirty seconds; an answer that takes longer needs the
         // receiver to keep the app awake too.
         let lease = composition.workInFlight
+        // Held for a question only. `workInFlight` is also held while a recording is being sent,
+        // which is no reason to open a link to Muse.
+        let answering = AwakeLease()
         let receiver = composition.receiver
         let clock = composition.clock
         let foreground = composition.foregroundState
@@ -67,15 +70,15 @@ enum MuseComposition {
             keepAwake: {
                 awake.renew()
                 lease.extend()
+                answering.extend()
             },
-            // Muse's own messages are followed while the app is awake for a stretch: on screen,
-            // on the charger, or with audio arriving from the watch. Beside a quiet watch it
-            // runs a few seconds a minute, and a link opened then is closed again at once.
             mayFollow: {
-                if AppForegroundProbe.shared.isForeground || foreground.devicePower.isPluggedIn
-                    || lease.isHeld { return true }
-                guard let heard = receiver.streamEvidence.value.lastAudioAtMs else { return false }
-                return clock.nowMs - heard < 15_000
+                MuseFollowPolicy.mayFollow(
+                    foreground: AppForegroundProbe.shared.isForeground,
+                    pluggedIn: foreground.devicePower.isPluggedIn,
+                    answering: answering.isHeld,
+                    stream: receiver.streamEvidence.value,
+                    nowMs: clock.nowMs)
             },
             log: { AppRuntimeLog.shared.record("muse  \($0)") }
         )

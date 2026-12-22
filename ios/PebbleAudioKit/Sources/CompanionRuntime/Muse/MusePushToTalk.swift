@@ -831,9 +831,9 @@ public actor MusePushToTalk: MuseWatchSide {
         var pace = MuseRetryPace()
         var waiting = false
         while !Task.isCancelled, listening {
-            // Beside a quiet watch the app runs for about ten seconds a minute, and iOS closes
-            // its sockets each time it stops. A link opened then is a handshake over the
-            // phone's radio for nothing, so wait for a stretch awake.
+            // In the background the app often runs for only a few seconds at a time, and iOS
+            // closes its sockets each time it stops. A link opened then is a handshake over the
+            // phone's radio for nothing, so wait for a stretch awake (`MuseFollowPolicy`).
             guard mayFollow() else {
                 if !waiting { log("Muse messages: waiting until the app is awake for a while") }
                 waiting = true
@@ -1310,6 +1310,25 @@ private actor HeardBox {
     var best: String? {
         let text = (heard?.isEmpty == false ? heard : answer)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return text?.isEmpty == false ? text : nil
+    }
+}
+
+/// When Muse's own messages may be followed: only while the app is awake for a stretch, because
+/// iOS closes the link each time it suspends the app.
+public enum MuseFollowPolicy {
+    /// How recently audio must have arrived for live streaming to count as keeping the app awake.
+    static let liveAudioMs: Int64 = 15_000
+
+    /// - Parameter answering: a question from the watch is being answered, or just was. Sending a
+    ///   recording does not count: it keeps the app awake for seconds.
+    public static func mayFollow(
+        foreground: Bool, pluggedIn: Bool, answering: Bool, stream: StreamEvidence, nowMs: Int64
+    ) -> Bool {
+        if foreground || pluggedIn || answering { return true }
+        // Audio the watch held comes in a burst of some ten seconds every few minutes, and the
+        // app is suspended right after it.
+        guard stream.heldDelivery == nil, let heard = stream.lastAudioAtMs else { return false }
+        return nowMs - heard < liveAudioMs
     }
 }
 

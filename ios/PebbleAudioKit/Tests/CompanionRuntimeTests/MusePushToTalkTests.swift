@@ -760,6 +760,42 @@ struct MuseStreamedAnswerTests {
     }
 }
 
+// MARK: - When Muse's own messages are followed
+
+@Suite struct MuseFollowPolicyTests {
+    private static let nowMs: Int64 = 1_000_000
+
+    private func mayFollow(
+        foreground: Bool = false, pluggedIn: Bool = false, answering: Bool = false,
+        audioAgeMs: Int64? = 1_000, holding: Bool
+    ) -> Bool {
+        let stream = StreamEvidence(
+            lastAudioAtMs: audioAgeMs.map { Self.nowMs - $0 },
+            heldDelivery: holding
+                ? StreamEvidence.HeldDelivery(holdSeconds: 300, waitingSinceMs: Self.nowMs) : nil)
+        return MuseFollowPolicy.mayFollow(
+            foreground: foreground, pluggedIn: pluggedIn, answering: answering, stream: stream,
+            nowMs: Self.nowMs)
+    }
+
+    /// 2026-12-16: every five-minute burst opened a link that iOS closed seconds later.
+    @Test func aBurstOfHeldAudioIsNoReasonToLink() {
+        #expect(!mayFollow(holding: true))
+    }
+
+    @Test func liveAudioIsUntilItStops() {
+        #expect(mayFollow(holding: false))
+        #expect(!mayFollow(audioAgeMs: 15_000, holding: false))
+        #expect(!mayFollow(audioAgeMs: nil, holding: false))
+    }
+
+    @Test func screenChargerAndQuestionsCountDuringAHold() {
+        #expect(mayFollow(foreground: true, holding: true))
+        #expect(mayFollow(pluggedIn: true, holding: true))
+        #expect(mayFollow(answering: true, holding: true))
+    }
+}
+
 // MARK: - Fixture
 
 private final class PushToTalkFixture: @unchecked Sendable {
