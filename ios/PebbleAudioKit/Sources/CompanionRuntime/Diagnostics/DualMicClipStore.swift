@@ -1,6 +1,7 @@
 import AudioCodec
 import Foundation
 import Receiver
+import WireProtocol
 
 /// What a two-microphone clip was a recording of. The raw value is the clip's `condition`, in its
 /// file name and its JSON, so it never changes.
@@ -18,8 +19,10 @@ public enum DualMicCondition: String, CaseIterable, Codable, Sendable, Identifia
     /// How long a recording runs unless it is ended early.
     public var seconds: Int {
         switch self {
-        case .quietRoom, .noisyRoom, .walking, .acrossRoom: 40
-        case .conversation, .speakerPlayback: 48
+        case .quietRoom, .noisyRoom, .walking, .acrossRoom, .conversation, .speakerPlayback:
+            // All the watch will take: a passage is about 40 seconds of reading, and a slow
+            // reader is not cut off. Done ends it early.
+            ProtocolConstants.dualMicTestMaxSeconds
         case .findMicrophones: 15
         }
     }
