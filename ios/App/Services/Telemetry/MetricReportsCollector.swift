@@ -147,7 +147,17 @@ extension MetricReportSummary {
             perState: perState,
             terminations: terminations,
             crashes: crashes,
-            exceededStateLimit: report.environment?.hasExceededStateLimit ?? false)
+            exceededStateLimit: report.environment?.hasExceededStateLimit ?? false,
+            diskWritesMB: fullDay.flatMap { Self.diskWritesMB(in: $0.values) })
+    }
+
+    static func diskWritesMB(in values: [MetricResult]) -> Double? {
+        for value in values {
+            if case .logicalDiskWrites(let metric) = value {
+                return metric.value.converted(to: .megabytes).value
+            }
+        }
+        return nil
     }
 
     static func cpuSeconds(in values: [MetricResult]) -> Double? {

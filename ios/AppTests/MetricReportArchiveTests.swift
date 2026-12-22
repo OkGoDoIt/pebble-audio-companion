@@ -120,6 +120,16 @@ struct MetricReportSummaryTests {
                 == "metrickit day=2026-10-10 cpu_s=1224.0 per-state: capturing-bg=?/1407 idle-bg=0.0/5 terminations=0 crash=0")
     }
 
+    @Test("the day's disk writes are on the line when the report has them")
+    func diskWrites() {
+        let summary = MetricReportSummary(
+            day: "2026-12-20", totalCpuSeconds: 5631, perState: [], terminations: 0, crashes: 0,
+            diskWritesMB: 4686.4)
+        #expect(
+            summary.logLine
+                == "metrickit day=2026-12-20 cpu_s=5631.0 per-state: none terminations=0 crash=0 writes_mb=4686")
+    }
+
     @Test("no states of ours in the report reads `none`, not an empty tail")
     func noStates() {
         let summary = MetricReportSummary(day: "2026-09-17", totalCpuSeconds: 0, perState: [], terminations: 0, crashes: 0)

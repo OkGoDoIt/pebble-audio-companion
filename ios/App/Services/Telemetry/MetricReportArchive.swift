@@ -103,6 +103,10 @@ struct MetricReportSummary: Equatable, Sendable {
     /// True when MetricKit hit its state-aggregation cap and folded some states into the full
     /// day — the per-state numbers are then a lower bound, and the line says so.
     var exceededStateLimit: Bool = false
+    /// Megabytes the app wrote over the whole day, or nil when the report has no figure. iOS
+    /// files a report against an app past about 1,074 MB a day; this one wrote 4,000 to 6,000
+    /// for weeks (found 2026-12-22) with nothing in the log to say so.
+    var diskWritesMB: Double?
 
     /// `metrickit day=2026-09-17 cpu_s=402.8 per-state: capturing-bg=312.5/720 idle-fg=40.3/30
     /// terminations=3 crash=1` — cpu-seconds per state over the minutes spent in it, so %/hour
@@ -118,6 +122,7 @@ struct MetricReportSummary: Equatable, Sendable {
             }
         }
         line += " terminations=\(terminations) crash=\(crashes)"
+        if let diskWritesMB { line += " writes_mb=\(Int(diskWritesMB.rounded()))" }
         if exceededStateLimit { line += " state-limit-exceeded" }
         return line
     }
