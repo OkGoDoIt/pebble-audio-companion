@@ -57,6 +57,35 @@ import Testing
         #expect(try SpeexSilence.frame() == silence)
     }
 
+    /// The watch records at 16.8 kbps since 2026-12-22; the fixture above is the 9.8 kbps of every
+    /// recording before that. A frame says which it is, so one decoder plays both. What takes the
+    /// rate from the recording is the silence that replaces deleted audio and the upload.
+    @Test func recordingsAtTheHigherRateDecodeSilenceAndUpload() throws {
+        let input = [UInt8](try SpeexFixture.inputPcm())
+        let pcm = stride(from: 0, to: 50 * 640, by: 2).map {
+            Int16(bitPattern: UInt16(input[$0]) | (UInt16(input[$0 + 1]) << 8))
+        }
+        let encoder = try SpeexFrameEncoder(bitRateBps: 16_800)
+        var frames = try (0..<50).map { try encoder.encodeFrame(Array(pcm[($0 * 320)..<(($0 + 1) * 320)])) }
+        #expect(Set(frames.map(\.count)) == [42])
+
+        // Old and new frames through the same decoder.
+        let old = try SpeexFrameDecoder().decodeAll(frames: try fixtureFrames())
+        let new = try SpeexFrameDecoder().decodeAll(frames: frames)
+        #expect(old.count == new.count)
+        #expect(new.contains { $0 != 0 })
+
+        let silence = try SpeexSilence.frame(bitRateBps: 16_800)
+        #expect(silence.count == 42)
+        for index in 10..<30 { frames[index] = Data(silence) }
+        let silenced = try SpeexFrameDecoder().decodeAll(frames: frames)
+        #expect(silenced[(15 * 640)..<(30 * 640)].allSatisfy { $0 == 0 })
+
+        let ogg = try OggSpeex.encode(
+            frames: frames, sampleRateHz: 16_000, frameSamples: 320, bitRateBps: 16_800)
+        #expect(ogg.count > 50 * 42)
+    }
+
     /// One frame stands for any number in a row only if the encoder has no start-up on zero
     /// input: its first frame and its later ones must be the same bytes.
     @Test func zeroInputEncodesToTheSameFrameEveryTime() throws {

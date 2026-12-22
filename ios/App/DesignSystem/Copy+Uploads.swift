@@ -11,7 +11,8 @@ import Foundation
 //   information, and this is a product where the person is entitled to know exactly what it costs
 //   them. Both numbers are measured on this user's own library. Uncompressed WAV is 115 MB per
 //   hour of audio (32,000 B/s at 16 kHz — 141 MB/day, 12.38 GB over 88 days). The watch's own
-//   Speex frames repackaged are a deterministic 4.08% of that: **4.7 MB per hour**. FLAC — the
+//   Speex frames repackaged are a deterministic share of that: **7.8 MB per hour** at the 16.8 kbps
+//   the watch records at (4.7 MB from firmware that still records at 9.8 kbps). FLAC — the
 //   container the synchronous path uses, since it only ever has decoded PCM — measured 29-34% on
 //   four real segments, mean 31%: **about 35 MB per hour**, and content-dependent because it
 //   actually compresses. Both are stated, because which one applies depends on which path ran and
@@ -24,7 +25,7 @@ import Foundation
 extension Copy.Settings.TranscriptionAI {
     static let uploadNetwork = "Upload Audio"
     static let uploadNetworkFooter =
-        "Cloud transcription sends each recording to your provider — about 5 MB per hour of audio, "
+        "Cloud transcription sends each recording to your provider — about 8 MB per hour of audio, "
         + "or around 35 MB if your provider needs it re-encoded. On Wi-Fi Only, recordings wait "
         + "for Wi-Fi instead. Nothing is lost while they wait."
 }
