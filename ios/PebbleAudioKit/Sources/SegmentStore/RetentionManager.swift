@@ -129,6 +129,16 @@ public final class RetentionManager: ReceiverPolicy, Sendable {
         // The cap is on what this phone holds, so a recording whose audio has moved to iCloud is
         // not a candidate: deleting it frees nothing here. They used to be, and being the oldest
         // transcribed audio they went first, every one of them, without the total moving.
+        //
+        // The store's own total settles the usual case, a library under its cap. Asking the file
+        // system about every log took a look at 7,640 files on every launch to learn that nothing
+        // had to go. Recovery has already checked those sizes against the files, and a total that
+        // is over is still measured file by file below before anything is deleted.
+        let openBytes: Int64
+        if let openId { openBytes = await store.logSizeBytes(openId) } else { openBytes = 0 }
+        if await store.closedAudioBytesOnPhone() + openBytes <= config.maxTotalBytes {
+            return deleted
+        }
         segments = await store.listSegments()
         var localBytes: [String: Int64] = [:]
         for meta in segments {
