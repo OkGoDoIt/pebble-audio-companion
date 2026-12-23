@@ -105,6 +105,30 @@ public struct MuseDeviceAPI: Sendable {
         return Tokens(accessToken: access, refreshToken: refresh)
     }
 
+    struct WakeAnswer: Sendable, Equatable {
+        /// Nil when no HTTP response arrived.
+        var status: Int?
+        /// The wait a 429 or a 503 asked for, in seconds.
+        var retryAfter: TimeInterval?
+    }
+
+    /// Asks for a suspended VM to be started (`MuseWaker` decides when). A VM already up answers
+    /// 200 too. Only the id is sent.
+    func wakeVM(id: String, accessToken: String, apiRoot: URL) async -> WakeAnswer {
+        var request = URLRequest(url: apiRoot.appending(path: "vm/wake"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.httpBody = MuseJSON.object(["vm_id": .string(id)]).compactData()
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("1.0.0", forHTTPHeaderField: "X-API-Version")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse
+        else { return WakeAnswer() }
+        let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+        return WakeAnswer(
+            status: http.statusCode, retryAfter: [429, 503].contains(http.statusCode) ? wait : nil)
+    }
+
     private func perform(_ request: URLRequest) async throws(Failure) -> Data {
         let data: Data
         let response: URLResponse

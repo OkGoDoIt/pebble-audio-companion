@@ -257,12 +257,66 @@ struct MuseLinkSessionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func refusedUpgradeReportsTheStatus() async throws {
-        // Nothing listens on this port's /v1/noise with a valid WebSocket; a plain HTTP 401 server
-        // would be needed to see 401, so just check a dead endpoint fails fast and cleanly.
+    func aDeadEndpointFailsCleanly() async throws {
         let session = MuseLinkSession(
             url: URL(string: "ws://127.0.0.1:9/v1/noise?vm_id=x")!, vmAuthToken: "t", device: nil, commandHandler: nil)
         await #expect(throws: (any Error).self) { try await session.connect() }
         #expect(await session.outcome != nil)
     }
+
+    // A refusal's status used to be dropped unless it was 401 or 403, so two days of 502s read as
+    // "bad response from the server".
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (401, MuseLinkSession.Failure.upgradeRejected(status: 401)),
+        (403, .upgradeRejected(status: 403)),
+        (502, .vmUnreachable(status: 502)),
+        (503, .vmUnreachable(status: 503)),
+    ])
+    func aRefusedUpgradeNamesItsStatus(status: Int, failure: MuseLinkSession.Failure) async throws {
+        let server = try RefusingServer(status: status)
+        let port = try await server.start()
+        defer { server.stop() }
+        let lines = Calls()
+        let session = MuseLinkSession(
+            url: URL(string: "ws://127.0.0.1:\(port)/v1/noise?vm_id=x")!, vmAuthToken: "t", device: nil,
+            commandHandler: nil, trace: { lines.append($0) })
+        await #expect(throws: failure) { try await session.connect() }
+        #expect(lines.all == ["VM refused the connection: HTTP \(status)"])
+    }
+}
+
+/// An HTTP server that answers every request with one status.
+private final class RefusingServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "refusing-server")
+
+    init(status: Int) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [queue] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _, _, _, _ in
+                let head = "HTTP/1.1 \(status) No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+    }
+
+    func start() async throws -> UInt16 {
+        try await withCheckedThrowingContinuation { (ready: CheckedContinuation<UInt16, Error>) in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    ready.resume(returning: listener.port!.rawValue)
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    ready.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
 }

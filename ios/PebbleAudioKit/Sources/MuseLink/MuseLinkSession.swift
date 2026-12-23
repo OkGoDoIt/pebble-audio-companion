@@ -54,12 +54,19 @@ public actor MuseLinkSession {
 
     public enum Failure: Error, Equatable, Sendable {
         case upgradeRejected(status: Int)
+        /// Muse's edge couldn't reach the VM (502, 503 or 504): suspended, most likely, until
+        /// something wakes it (`MuseWaker`).
+        case vmUnreachable(status: Int)
         case notConnected
         case timedOut(String)
         case streamReset(String)
         case http(status: Int, path: String)
         case protocolError(String)
         case sessionEnded
+
+        public var isVMUnreachable: Bool {
+            if case .vmUnreachable = self { true } else { false }
+        }
     }
 
     /// The acknowledgement of a chat request.
@@ -180,10 +187,17 @@ public actor MuseLinkSession {
         } catch {
             deadline.cancel()
             socket.cancel(with: .goingAway, reason: nil)
-            if let http = socket.response as? HTTPURLResponse, [401, 403].contains(http.statusCode) {
+            if let http = socket.response as? HTTPURLResponse, http.statusCode != 101 {
                 note("VM refused the connection: HTTP \(http.statusCode)")
-                outcome = http.statusCode == 401 ? .authRejected : .forbidden
-                throw Failure.upgradeRejected(status: http.statusCode)
+                switch http.statusCode {
+                case 401, 403:
+                    outcome = http.statusCode == 401 ? .authRejected : .forbidden
+                    throw Failure.upgradeRejected(status: http.statusCode)
+                case 502, 503, 504:
+                    outcome = .closed
+                    throw Failure.vmUnreachable(status: http.statusCode)
+                default: break
+                }
             }
             outcome = .closed
             if ContinuousClock.now - started >= Self.handshakeTimeout { throw Failure.timedOut("Noise handshake") }
