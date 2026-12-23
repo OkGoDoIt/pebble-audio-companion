@@ -108,10 +108,11 @@ public struct SegmentStoreConfig: Sendable {
 ///   record shape as the firmware spool and the STREAM_DATA frame entry.
 /// - `segments/<segment_id>.meta.json` — written via temp file + atomic rename.
 /// - `quarantine/` — orphan files swept aside by `recover()`.
-/// - `segments_index.json` — the recovery index: every sidecar as `recover()` last left it, with
-///   the size and modification time of the sidecar and the size of its log. The next launch
-///   trusts an entry only while both files are exactly as recorded, and reads everything else.
-///   A cache, never the truth: absent, unreadable or stale, recovery reads the sidecars.
+/// - `segments_index.bin` — the recovery index (`RecoveryIndex`): every sidecar as `recover()`
+///   last left it, with the size and modification time of the sidecar and the size of its log.
+///   The next launch trusts an entry only while both files are exactly as recorded, and reads
+///   everything else. A cache, never the truth: absent, unreadable or stale, recovery reads the
+///   sidecars.
 ///
 /// Single-writer: one receiver session drives it, matching ReceiverSession's sequential
 /// message handling; the actor serializes cross-task reads.
@@ -176,6 +177,14 @@ public actor SegmentStore: SegmentSink {
     /// continuation lookups), which makes launch and steady-state O(library)-file-reads and
     /// starves the app. Nil until first built (lazily on first read, or by `recover()`).
     private var metaIndex: [String: SegmentMeta]?
+
+    private struct LoadedRecoveryIndex {
+        var index: RecoveryIndex
+        /// Read from the file older builds wrote, so it is replaced whatever has changed.
+        var isLegacy: Bool
+    }
+    /// Held only between the first read of the library and the end of `recover()`.
+    private var loadedRecoveryIndex: LoadedRecoveryIndex?
     private var audioOnPhoneBytes: Int64?
     private var newlyClosedIds: Set<String> = []
 
@@ -866,7 +875,7 @@ public actor SegmentStore: SegmentSink {
     private func buildIndexFromDisk() -> [String: SegmentMeta] {
         guard fm.fileExists(atPath: segmentsDir.path) else { return [:] }
         let scan = scanSegmentsDirectory()
-        let cached = loadRecoveryIndex()
+        let cached = loadRecoveryIndex()?.index
         var map: [String: SegmentMeta] = [:]
         for (id, stamp) in scan.metas {
             if let entry = cached?.entries[id], entry.metaStamp == stamp,
@@ -1275,7 +1284,8 @@ public actor SegmentStore: SegmentSink {
         // write never completed; either way the temp is garbage.
         for tmp in scan.temps { try removeIfExists(tmp) }
 
-        let cached = loadRecoveryIndex()
+        let loaded = loadRecoveryIndex()
+        let cached = loaded?.index
         var index: [String: SegmentMeta] = [:]
         var entries: [String: RecoveryIndex.Entry] = [:]
         var trusted = 0
@@ -1369,7 +1379,11 @@ public actor SegmentStore: SegmentSink {
         metaIndex = index
         audioOnPhoneBytes = nil
         log("recover: \(index.count) segment(s), \(trusted) from the index, \(index.count - trusted) read")
-        saveRecoveryIndex(RecoveryIndex(entries: entries))
+        if shouldSaveRecoveryIndex(entries, trusted: trusted, over: loaded) {
+            saveRecoveryIndex(RecoveryIndex(entries: entries))
+        }
+        // `metaIndex` is what everything reads from here on.
+        loadedRecoveryIndex = nil
     }
 
     /// fsync one file by path. Best effort: a file that cannot be opened has nothing to sync.
@@ -1416,29 +1430,6 @@ public actor SegmentStore: SegmentSink {
 
     // --- the recovery index -------------------------------------------------------------------
 
-    /// A file's size and modification time, the two facts one directory listing yields for free
-    /// and that together say "nobody has written this since". Microseconds: `Date` cannot carry a
-    /// 2026 timestamp to the nanosecond, and the value only ever has to equal itself.
-    struct FileStamp: Codable, Equatable, Sendable {
-        var bytes: Int64
-        var modifiedUs: Int64
-    }
-
-    /// What `recover()` leaves behind for the next launch. See the layout note at the top.
-    struct RecoveryIndex: Codable, Sendable {
-        static let currentVersion = 1
-        var version = RecoveryIndex.currentVersion
-        var entries: [String: Entry]
-
-        struct Entry: Codable, Sendable {
-            /// The sidecar as recovery last left it (reconciled and gap-normalized).
-            var meta: SegmentMeta
-            var metaStamp: FileStamp
-            /// The log's size when the entry was recorded; nil for a sidecar whose log is gone.
-            var logBytes: Int64?
-        }
-    }
-
     struct DirectoryScan {
         /// Segment id -> log size.
         var logs: [String: Int64] = [:]
@@ -1447,7 +1438,9 @@ public actor SegmentStore: SegmentSink {
         var temps: [URL] = []
     }
 
-    private var recoveryIndexURL: URL { root.appendingPathComponent("segments_index.json") }
+    private var recoveryIndexURL: URL { root.appendingPathComponent("segments_index.bin") }
+    /// What builds before 2026-12-22 wrote. Read when there is no newer file, then removed.
+    private var legacyRecoveryIndexURL: URL { root.appendingPathComponent("segments_index.json") }
 
     /// One listing, with the attributes the index is validated against. This is the whole of the
     /// per-file I/O a launch pays for a segment nothing has touched.
@@ -1481,24 +1474,45 @@ public actor SegmentStore: SegmentSink {
         return FileStamp(bytes: Int64(bytes), modifiedUs: Int64((modified * 1_000_000).rounded()))
     }
 
-    private func loadRecoveryIndex() -> RecoveryIndex? {
-        guard let data = try? Data(contentsOf: recoveryIndexURL),
-            let index = try? JSONDecoder().decode(RecoveryIndex.self, from: data),
-            index.version == RecoveryIndex.currentVersion
-        else { return nil }
-        return index
+    /// The index on disk, decoded at most once per launch: the early coverage snapshot reads the
+    /// library before `recover()` does, and each used to decode the whole file for itself.
+    private func loadRecoveryIndex() -> LoadedRecoveryIndex? {
+        if let loadedRecoveryIndex { return loadedRecoveryIndex }
+        if let data = try? Data(contentsOf: recoveryIndexURL),
+            let index = RecoveryIndex(encoded: data)
+        {
+            loadedRecoveryIndex = LoadedRecoveryIndex(index: index, isLegacy: false)
+        } else if let data = try? Data(contentsOf: legacyRecoveryIndexURL),
+            let index = RecoveryIndex(legacyJSON: data)
+        {
+            loadedRecoveryIndex = LoadedRecoveryIndex(index: index, isLegacy: true)
+        }
+        return loadedRecoveryIndex
     }
+
+    /// Whether the index is worth writing again. A launch usually finds a handful of sidecars
+    /// changed since the last one, and reading those again next time costs far less than encoding
+    /// and writing the whole library now. Proportional, so a small library is always current.
+    private func shouldSaveRecoveryIndex(
+        _ entries: [String: RecoveryIndex.Entry], trusted: Int, over cached: LoadedRecoveryIndex?
+    ) -> Bool {
+        guard let cached, !cached.isLegacy else { return true }
+        // Read from disk this time, or gone since: whichever is more.
+        let changed = max(entries.count, cached.index.entries.count) - trusted
+        return changed * Self.recoveryIndexSlack > entries.count
+    }
+
+    /// One part in this many of the library may be out of date before the index is rewritten:
+    /// about 60 sidecars on the phone's 7,640.
+    static let recoveryIndexSlack = 128
 
     /// Best effort: a cache that fails to write costs the next launch a full read, nothing more.
     private func saveRecoveryIndex(_ index: RecoveryIndex) {
         do {
-            let tmp = root.appendingPathComponent("segments_index.json.tmp")
-            let encoder = JSONEncoder()
-            // Deterministic bytes: the same library produces the same file, so the migration
-            // importer's idempotency check (a byte-for-byte snapshot of the root) holds.
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(index).write(to: tmp)
+            let tmp = root.appendingPathComponent("segments_index.bin.tmp")
+            try index.encoded().write(to: tmp)
             try atomicMove(from: tmp, to: recoveryIndexURL)
+            try removeIfExists(legacyRecoveryIndexURL)
         } catch {
             log("recover: could not write the recovery index: \(error)")
         }
