@@ -4,7 +4,7 @@ import WireProtocol
 
 @testable import SegmentStore
 
-// The recovery index — `segments_index.json` — lets a launch skip reading the sidecar of every
+// The recovery index — `segments_index.bin` — lets a launch skip reading the sidecar of every
 // segment nothing has touched since the previous recovery. These pin the two properties it must
 // have: it is TRUSTED only while both files are byte-for-byte as recorded, and being wrong is
 // impossible by construction — anything changed, new, open, missing or unreadable is read from
@@ -75,7 +75,7 @@ import WireProtocol
 
         try await makeStore(root, recorder).recover()
         #expect(recorder.last.map { [$0.trusted, $0.read] } == [0, 3])
-        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("segments_index.json").path))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("segments_index.bin").path))
 
         try await makeStore(root, recorder).recover()
         #expect(recorder.last.map { [$0.trusted, $0.read] } == [3, 0])
@@ -159,19 +159,26 @@ import WireProtocol
         let ids = try await recordClosedSegments(makeStore(root, recorder), count: 2)
         try await makeStore(root, recorder).recover()
 
-        let indexURL = root.appendingPathComponent("segments_index.json")
-        try Data("not json".utf8).write(to: indexURL)
+        let indexURL = root.appendingPathComponent("segments_index.bin")
+        try Data("not an index".utf8).write(to: indexURL)
         let store = makeStore(root, recorder)
         try await store.recover()
         #expect(recorder.last.map { [$0.trusted, $0.read] } == [0, 2])
         #expect(Set(await store.listSegments().map(\.segmentId)) == Set(ids))
 
         // A future version of the file is not ours to interpret either.
-        var text = try String(contentsOf: indexURL, encoding: .utf8)
-        text = text.replacingOccurrences(of: "\"version\":1", with: "\"version\":99")
-        try text.write(to: indexURL, atomically: true, encoding: .utf8)
+        let good = try Data(contentsOf: indexURL)
+        var future = good
+        future[4] = 99
+        try future.write(to: indexURL)
         try await makeStore(root, recorder).recover()
         #expect(recorder.last.map { [$0.trusted, $0.read] } == [0, 2])
+
+        // Cut short, or damaged where there is no JSON to fail to parse.
+        #expect(RecoveryIndex(encoded: good) != nil)
+        #expect(RecoveryIndex(encoded: good.dropLast()) == nil)
+        #expect(RecoveryIndex(encoded: Data(good.prefix(20))) == nil)
+        #expect(RecoveryIndex(encoded: Data()) == nil)
     }
 
     @Test("a read before recovery trusts the index too, and never writes")
@@ -180,7 +187,7 @@ import WireProtocol
         let recorder = Recorder()
         let ids = try await recordClosedSegments(makeStore(root, recorder), count: 2)
         try await makeStore(root, recorder).recover()
-        let indexURL = root.appendingPathComponent("segments_index.json")
+        let indexURL = root.appendingPathComponent("segments_index.bin")
         let before = try Data(contentsOf: indexURL)
 
         // `listSegments` before `recover()` is what the early coverage snapshot does at launch.
@@ -188,5 +195,103 @@ import WireProtocol
         #expect(Set(await store.listSegments().map(\.segmentId)) == Set(ids))
         #expect(try Data(contentsOf: indexURL) == before)
         #expect(recorder.lines.filter { $0.hasPrefix("recover:") }.count == 1)
+    }
+
+    @Test("every shape of gap record survives the packed file, and damage to it is noticed")
+    func gapRecordsRoundTrip() throws {
+        func gap(
+            _ sequence: UInt32, _ count: UInt32, _ sample: UInt64, _ origin: String,
+            reason: Int? = nil, drops: UInt32? = nil
+        ) -> GapMeta {
+            GapMeta(
+                firstMissingSequence: sequence, missingFrameCount: count,
+                firstMissingSampleIndex: sample, origin: origin, reasonRaw: reason,
+                watchDropCounter: drops)
+        }
+        let shapes: [GapMeta] = [
+            gap(4_948_725, 1, 1_583_592_000, GapMeta.originWatch, reason: 8, drops: 5_576),
+            gap(4_948_727, 6, 1_583_592_640, GapMeta.originWatch, reason: 8, drops: 5_576),
+            // Backwards, and at both ends of every field.
+            gap(3, 1, 960, GapMeta.originSequenceSkip),
+            gap(.max, .max, .max, GapMeta.originWatch, reason: .max, drops: .max),
+            gap(0, 0, 0, GapMeta.originWatch, reason: .min, drops: 0),
+            gap(1, 1, 320, GapMeta.originWatch),
+            gap(2, 1, 640, "something a later build adds \u{1F399}", reason: -1),
+            gap(5, 1, 1_600, "", drops: 7),
+        ]
+        func entry(_ id: String, _ gaps: [GapMeta], logBytes: Int64?) -> RecoveryIndex.Entry {
+            RecoveryIndex.Entry(
+                meta: SegmentMeta(
+                    segmentId: id, streamId: 7, protocolVersion: 1, codecIdRaw: 1, channels: 1,
+                    frameSamples: 320, sampleRateHz: 16_000, bitRateBps: 9_800, frameDurationMs: 20,
+                    startTimeMs: 1_781_000_000_000, startMonotonicMs: 5,
+                    receivedAtMs: 1_781_000_000_000, gaps: gaps, closeReason: .rotated),
+                metaStamp: FileStamp(bytes: 900, modifiedUs: 1_797_961_205_358_123),
+                logBytes: logBytes)
+        }
+        let index = RecoveryIndex(entries: [
+            "b": entry("b", shapes, logBytes: 12), "a": entry("a", [], logBytes: nil),
+            "c": entry("c", shapes.reversed(), logBytes: 0),
+        ])
+        let file = try index.encoded()
+        #expect(RecoveryIndex(encoded: file) == index)
+        #expect(try index.encoded() == file)
+
+        for at in stride(from: file.count - 1, to: file.count - 40, by: -1) {
+            var damaged = file
+            damaged[at] ^= 0x10
+            #expect(RecoveryIndex(encoded: damaged) == nil, "byte \(at)")
+        }
+    }
+
+    @Test("the file older builds wrote is trusted once, then replaced")
+    func legacyIndexIsReadAndReplaced() async throws {
+        struct Legacy: Encodable {
+            var version = 1
+            var entries: [String: RecoveryIndex.Entry]
+        }
+        let root = try makeTempRoot("recovery-index")
+        let recorder = Recorder()
+        _ = try await recordClosedSegments(makeStore(root, recorder), count: 3)
+        try await makeStore(root, recorder).recover()
+        let current = root.appendingPathComponent("segments_index.bin")
+        let old = root.appendingPathComponent("segments_index.json")
+        let index = try #require(RecoveryIndex(encoded: Data(contentsOf: current)))
+        try JSONEncoder().encode(Legacy(entries: index.entries)).write(to: old)
+        try FileManager.default.removeItem(at: current)
+
+        try await makeStore(root, recorder).recover()
+        #expect(recorder.last.map { [$0.trusted, $0.read] } == [3, 0])
+        #expect(FileManager.default.fileExists(atPath: current.path))
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+    }
+
+    @Test("one changed recording in a large library does not rewrite the index")
+    func fewChangesLeaveTheFileAlone() async throws {
+        let root = try makeTempRoot("recovery-index")
+        let recorder = Recorder()
+        let count = SegmentStore.recoveryIndexSlack * 2
+        let ids = try await recordClosedSegments(makeStore(root, recorder), count: count)
+        try await makeStore(root, recorder).recover()
+        let indexURL = root.appendingPathComponent("segments_index.bin")
+        let before = try Data(contentsOf: indexURL)
+
+        // The change is read from disk every launch until the file is worth writing again.
+        try await makeStore(root, recorder).updateTranscriptionState(ids[0], .complete)
+        for _ in 0..<2 {
+            let store = makeStore(root, recorder)
+            try await store.recover()
+            #expect(recorder.last.map { [$0.trusted, $0.read] } == [count - 1, 1])
+            #expect(await store.readMeta(ids[0])?.transcriptionState == .complete)
+            #expect(try Data(contentsOf: indexURL) == before)
+        }
+
+        for id in ids[1...3] {
+            try await makeStore(root, recorder).updateTranscriptionState(id, .complete)
+        }
+        try await makeStore(root, recorder).recover()
+        #expect(try Data(contentsOf: indexURL) != before)
+        try await makeStore(root, recorder).recover()
+        #expect(recorder.last.map { [$0.trusted, $0.read] } == [count, 0])
     }
 }

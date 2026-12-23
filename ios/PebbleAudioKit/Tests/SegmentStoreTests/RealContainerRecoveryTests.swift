@@ -59,7 +59,14 @@ struct RealContainerRecoveryTests {
         try await again.recover()
         let secondMs = Date().timeIntervalSince(first) * 1000
 
-        print("real-recovery: \(count) segments; first \(Int(firstMs)) ms, second \(Int(secondMs)) ms")
+        // The index is the library, byte for byte: what the second launch took from it is what
+        // the first read from the sidecars.
+        #expect(await again.listSegments() == store.listSegments())
+        let indexURL = root.appendingPathComponent("segments_index.bin")
+        let indexBytes = try Data(contentsOf: indexURL).count
+        #expect(indexBytes < count * 2_000, "\(indexBytes) bytes for \(count) segments")
+
+        print("real-recovery: \(count) segments; first \(Int(firstMs)) ms, second \(Int(secondMs)) ms; index \(indexBytes / 1024) KB")
         #expect(await again.listSegments().count == count)
         // The second launch took every segment from the index and read no sidecar.
         let last = lines.lines.last { $0.hasPrefix("recover: ") } ?? ""
