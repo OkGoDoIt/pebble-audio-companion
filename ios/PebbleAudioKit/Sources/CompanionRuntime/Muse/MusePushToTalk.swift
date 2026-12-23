@@ -101,6 +101,8 @@ public actor MusePushToTalk: MuseWatchSide {
     static let maxChoiceRounds = 5
     /// The picker's heading when Muse's answer names no question.
     static let choiceQuestion = "Your answer"
+    /// On the watch while a suspended Muse starts.
+    static let wakingMuse = "Waking Muse"
     /// Beside a single button: not picking it.
     static let leaveIt = "Not now"
     /// Fewer frames than this (1 s, the press included) is not a question: it is a hold that
@@ -130,6 +132,8 @@ public actor MusePushToTalk: MuseWatchSide {
         var opening: Task<any MuseVoiceConversation, Error>?
         var finished = false
         var needsReplay = false
+        /// Muse was asleep when this was asked, and is being woken for it.
+        var wakingMuse = false
         var sentAnswer = ""
         var answerText = ""
         var heard: String?
@@ -349,7 +353,7 @@ public actor MusePushToTalk: MuseWatchSide {
             return
         }
         // Ready by the release: tokens, a VM and a link take a second or two.
-        current.opening = Task { try await self.readyConversation() }
+        current.opening = Task { try await self.readyConversation(for: current.serial) }
         Task { await tools.questionBegan() }
     }
 
@@ -398,9 +402,10 @@ public actor MusePushToTalk: MuseWatchSide {
                 + "\(missing) missing, speech \(level.speechLevelDBFS.map { String(format: "%.0f", $0) } ?? "-") dBFS, "
                 + "boosted \(String(format: "%.0f", level.gainDB)) dB, limited \(level.limitedSamples)")
 
+        if current.wakingMuse { await showStatus(Self.wakingMuse) }
         let conversation: any MuseVoiceConversation
         do {
-            conversation = try await (current.opening ?? Task { try await self.readyConversation() }).value
+            conversation = try await (current.opening ?? Task { try await self.readyConversation(for: current.serial) }).value
         } catch {
             fail(current, Self.assistantError(error), seconds: level.durationSeconds, missing: missing, level: level)
             return
@@ -490,7 +495,7 @@ public actor MusePushToTalk: MuseWatchSide {
                     + " new one (\(old.prefix(8)) -> \(new.prefix(8)))")
                 self.conversation = nil
                 await conversation.close()
-                conversation = try await readyConversation()
+                conversation = try await readyConversation(for: serial)
             }
         }
     }
@@ -589,7 +594,7 @@ public actor MusePushToTalk: MuseWatchSide {
         let serial = current.serial
         let done: Bool
         do {
-            let conversation = try await readyConversation()
+            let conversation = try await readyConversation(for: serial)
             done = try await conversation.reply(text: option.reply, timeout: Self.answerTimeout) { [weak self] event in
                 await self?.relay(event, serial: serial)
             }
@@ -658,7 +663,7 @@ public actor MusePushToTalk: MuseWatchSide {
             let serial = current.serial
             let done: Bool
             do {
-                let conversation = try await readyConversation()
+                let conversation = try await readyConversation(for: serial)
                 done = try await conversation.reply(text: picked, timeout: Self.answerTimeout) { [weak self] event in
                     await self?.relay(event, serial: serial)
                 }
@@ -764,8 +769,10 @@ public actor MusePushToTalk: MuseWatchSide {
             answer: answer.isEmpty ? nil : answer, tools: current.tools)
     }
 
-    /// The open link, or a new one.
-    private func readyConversation() async throws -> any MuseVoiceConversation {
+    /// The open link, or a new one. `question` is the serial of the one waiting for it: a
+    /// suspended Muse is woken for a question, which can take a while, and the phone stays awake
+    /// for that. Muse's own messages are not worth waking it: a sleeping Muse is writing none.
+    private func readyConversation(for question: Int? = nil) async throws -> any MuseVoiceConversation {
         idleClose?.cancel()
         let prefs = preferences.current.value
         let commands = MuseTools.commands(for: prefs, hasData: hasData)
@@ -775,8 +782,19 @@ public actor MusePushToTalk: MuseWatchSide {
         }
         conversation = nil
         let chatID: String? = prefs.chatPlace == .watchChat ? preferences.watchChatID() : nil
+        let keepAwake = self.keepAwake
+        let awake = question == nil ? nil : Task {
+            while !Task.isCancelled {
+                keepAwake()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        defer { awake?.cancel() }
+        var onWaking: (@Sendable () async -> Void)?
+        if let question { onWaking = { [weak self] in await self?.museIsWaking(question) } }
         let opened = try await connector.open(
-            chatID: chatID, commands: commands
+            chatID: chatID, commands: commands,
+            onWaking: onWaking
         ) { [weak self] command, params, _, invocationID in
             guard let self else { return ["ok": false, "error": "The watch is not available."] }
             return await self.runCommandFromMuse(command, params, invocationID: invocationID)
@@ -784,6 +802,14 @@ public actor MusePushToTalk: MuseWatchSide {
         conversation = opened
         registeredCommands = commands
         return opened
+    }
+
+    /// Muse was asleep. Said on the watch once its button is up: until then it is listening.
+    private func museIsWaking(_ serial: Int) async {
+        guard let turn, turn.serial == serial, !turn.finished else { return }
+        turn.wakingMuse = true
+        log("question \(turn.id): Muse was asleep; waking it")
+        if turn.frameCount != nil || turn.trigger == .followUp { await showStatus(Self.wakingMuse) }
     }
 
     private func scheduleIdleClose() {
@@ -986,7 +1012,7 @@ public actor MusePushToTalk: MuseWatchSide {
         let conversation: any MuseVoiceConversation
         do {
             conversation = try await connector.open(
-                chatID: UUID().uuidString.lowercased(), commands: [:]
+                chatID: UUID().uuidString.lowercased(), commands: [:], onWaking: {}
             ) { _, _, _, _ in ["ok": false, "error": "unsupported command"] }
         } catch {
             log("level check: could not reach Muse: \(error)")

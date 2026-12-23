@@ -105,8 +105,11 @@ extension MuseVoiceConversation {
 public protocol MuseVoiceConnector: Sendable {
     var isPaired: Bool { get }
     /// `commands` registers the gadget's watch actions (`commands_v2`); empty for none.
+    /// `onWaking` is for someone waiting on Muse: a suspended Muse is woken, and it is called
+    /// once if that takes time. Nil leaves Muse asleep and fails.
     func open(
-        chatID: String?, commands: MuseJSON, handler: @escaping MuseLinkSession.CommandHandler
+        chatID: String?, commands: MuseJSON, onWaking: (@Sendable () async -> Void)?,
+        handler: @escaping MuseLinkSession.CommandHandler
     ) async throws(MuseQuestionFailure) -> any MuseVoiceConversation
 }
 

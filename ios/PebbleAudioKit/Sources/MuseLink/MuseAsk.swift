@@ -26,17 +26,65 @@ public struct MuseAsk: Sendable {
         self.userAgent = userAgent
     }
 
-    /// - Parameters:
-    ///   - credentials: shared owner of token rotation and persistence.
-    ///   - trace: every step as a line of text (never tokens).
+    /// How a suspended Muse is brought back for someone who is waiting for it.
+    public struct Waking: Sendable {
+        let waker: MuseWaker
+        /// Called once, when Muse turns out to be asleep.
+        let onWaking: @Sendable () async -> Void
+        /// How long to keep trying. The watch gives a question up after 90 s of silence.
+        let patience: Duration
+        let retryDelay: Duration
+
+        public init(
+            waker: MuseWaker, patience: Duration = .seconds(60), retryDelay: Duration = .seconds(2),
+            onWaking: @escaping @Sendable () async -> Void
+        ) {
+            self.waker = waker
+            self.patience = patience
+            self.retryDelay = retryDelay
+            self.onWaking = onWaking
+        }
+    }
+
     /// The first steps of every question: fresh tokens, a leased VM, and a link open to it. With
     /// `device`, the link is registered as that gadget so Muse can call its commands.
+    ///
+    /// - Parameters:
+    ///   - credentials: shared owner of token rotation and persistence.
+    ///   - waking: wakes a suspended Muse and waits for it; nil leaves it asleep and fails.
+    ///   - trace: every step as a line of text (never tokens).
     public func openSession(
         credentials: any MuseCredentialProvider,
         device: MuseLinkSession.Device? = nil,
         commandHandler: MuseLinkSession.CommandHandler? = nil,
+        waking: Waking? = nil,
         trace: (@Sendable (String) -> Void)? = nil
     ) async throws -> MuseLinkSession {
+        let began = ContinuousClock.now
+        var announced = false
+        while true {
+            // The lease is looked up again each time: a machine that has just started has a new
+            // bearer.
+            let (current, vm) = try await lease(credentials: credentials, trace: trace)
+            do {
+                return try await connect(
+                    to: vm, current: current, device: device, commandHandler: commandHandler, trace: trace)
+            } catch let failure as MuseLinkSession.Failure {
+                guard case .vmUnreachable = failure, let waking,
+                    ContinuousClock.now - began < waking.patience,
+                    await waking.waker.wake(
+                        vm, accessToken: current.accessToken, apiRoot: current.apiRoot, trace: trace)
+                else { throw failure }
+                if !announced { await waking.onWaking() }
+                announced = true
+                try await Task.sleep(for: waking.retryDelay)
+            }
+        }
+    }
+
+    private func lease(
+        credentials: any MuseCredentialProvider, trace: (@Sendable (String) -> Void)?
+    ) async throws -> (MuseGadgetCredentials, MuseVM) {
         var current = try await credentials.current()
         try Task.checkCancellation()
 
@@ -57,7 +105,13 @@ public struct MuseAsk: Sendable {
         guard let vm = vms.first(where: \.isDefault) ?? vms.first else { throw Failure.noVM }
         try Task.checkCancellation()
         trace?("VM \(vm.vmName.isEmpty ? vm.vmID : vm.vmName)")
+        return (current, vm)
+    }
 
+    private func connect(
+        to vm: MuseVM, current: MuseGadgetCredentials, device: MuseLinkSession.Device?,
+        commandHandler: MuseLinkSession.CommandHandler?, trace: (@Sendable (String) -> Void)?
+    ) async throws -> MuseLinkSession {
         let session = try MuseLinkSession(
             noiseHost: current.noiseHost, vmID: vm.linkVMID, vmAuthToken: vm.vmAuthToken,
             device: device, commandHandler: commandHandler, userAgent: userAgent, trace: trace)

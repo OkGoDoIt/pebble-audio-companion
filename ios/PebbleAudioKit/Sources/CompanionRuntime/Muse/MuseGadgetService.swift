@@ -70,6 +70,7 @@ public actor MuseGadgetService {
     private let secrets: any MuseSecrets
     private let api: MuseDeviceAPI
     private let credentials: MuseCredentialStore
+    private let waker: MuseWaker
     private let network: any MuseSetupNetwork
     private let log: @Sendable (String) -> Void
 
@@ -113,6 +114,7 @@ public actor MuseGadgetService {
         self.log = log
         let credentials = MuseCredentialStore(secrets: secrets, api: api, log: log)
         self.credentials = credentials
+        waker = MuseWaker(api: api)
         pairedName = credentials.pairedName
         reconnectRequired = credentials.reconnectRequired
         hasSDKToken = StateSubject(secrets.sdkToken() != nil)
@@ -382,12 +384,14 @@ extension MuseGadgetService: MuseVoiceConnector {
     /// A link for questions asked on the watch. With `commands`, the gadget registers them so
     /// Muse can act on the watch; if Muse won't take the registration, the link opens without.
     public func open(
-        chatID: String?, commands: MuseJSON, handler: @escaping MuseLinkSession.CommandHandler
+        chatID: String?, commands: MuseJSON, onWaking: (@Sendable () async -> Void)?,
+        handler: @escaping MuseLinkSession.CommandHandler
     ) async throws(MuseQuestionFailure) -> any MuseVoiceConversation {
         guard let saved = secrets.credentials(), isPaired else { throw .notSetUp }
         let credentials = self.credentials
         let log = self.log
         let ask = MuseAsk(api: api)
+        let waking = onWaking.map { MuseAsk.Waking(waker: waker, onWaking: $0) }
         let identity = saved.identity
         let device = (commands.object?.isEmpty ?? true)
             ? nil
@@ -398,13 +402,14 @@ extension MuseGadgetService: MuseVoiceConnector {
             try await ask.openSession(
                 credentials: credentials, device: device,
                 commandHandler: device == nil ? nil : handler,
+                waking: waking,
                 trace: { log("Muse voice: \($0)") })
         }
         do {
             let session: MuseLinkSession
             do {
                 session = try await attempt(device)
-            } catch let failure as MuseLinkSession.Failure where device != nil {
+            } catch let failure as MuseLinkSession.Failure where device != nil && !failure.isVMUnreachable {
                 log("Muse voice: registering the watch's actions failed (\(failure)); asking without them")
                 session = try await attempt(nil)
             }

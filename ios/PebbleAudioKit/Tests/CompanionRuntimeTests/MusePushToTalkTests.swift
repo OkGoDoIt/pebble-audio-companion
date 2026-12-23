@@ -199,6 +199,32 @@ struct MusePushToTalkTests {
         #expect(fx.muse.notes.isEmpty)
     }
 
+    // Meta suspends Muse when nothing uses it, and refuses connections until something wakes it
+    // (2026-12-22: refused for most of two days).
+    @Test func aQuestionWakesASleepingMuseAndSaysSo() async throws {
+        let fx = PushToTalkFixture()
+        await fx.start()
+        fx.muse.asleep = true
+        fx.muse.script = [.heard("what time is it"), .answer("Two.")]
+        try fx.ask(turn: 9, seconds: 2)
+        #expect(await fx.waitUntil(seconds: 6) { fx.link.updates().last?.kind == .done })
+        let updates = fx.link.updates()
+        #expect(updates.first?.kind == .status)
+        #expect(updates.first.map { String(decoding: $0.text, as: UTF8.self) } == MusePushToTalk.wakingMuse)
+        #expect(updates.contains { $0.kind == .answer })
+        #expect(fx.muse.notes.count == 1)
+    }
+
+    @Test func followingMusesMessagesLeavesASleepingMuseAsleep() async throws {
+        let fx = PushToTalkFixture(listening: true)
+        fx.muse.asleep = true
+        await fx.start()
+        #expect(await fx.waitUntil { fx.muse.refusedAsleep > 0 })
+        #expect(fx.muse.asleep)
+        #expect(fx.muse.opens == 0)
+        #expect(fx.link.updates().isEmpty)
+    }
+
     @Test func museUnreachableEndsTheQuestionPlainly() async throws {
         let fx = PushToTalkFixture()
         fx.muse.openFailure = .unreachable
@@ -975,6 +1001,8 @@ private final class FakeMuse: MuseVoiceConnector, @unchecked Sendable {
     private var _replies: [String] = []
     private var _opens = 0
     private var _openFailure: MuseQuestionFailure?
+    private var _asleep = false
+    private var _refusedAsleep = 0
     private var _done = true
     private var _chat: [([MuseChatMessage], Set<String>)] = []
     private var _following = 0
@@ -1031,10 +1059,30 @@ private final class FakeMuse: MuseVoiceConnector, @unchecked Sendable {
         lock.withLock { _askFailures.isEmpty ? nil : _askFailures.removeFirst() }
     }
 
+    /// Muse is asleep: an open that may wake it does, one that may not fails.
+    var asleep: Bool {
+        get { lock.withLock { _asleep } }
+        set { lock.withLock { _asleep = newValue } }
+    }
+    private(set) var refusedAsleep: Int {
+        get { lock.withLock { _refusedAsleep } }
+        set { lock.withLock { _refusedAsleep = newValue } }
+    }
+
     func open(
-        chatID: String?, commands: MuseJSON, handler: @escaping MuseLinkSession.CommandHandler
+        chatID: String?, commands: MuseJSON, onWaking: (@Sendable () async -> Void)?,
+        handler: @escaping MuseLinkSession.CommandHandler
     ) async throws(MuseQuestionFailure) -> any MuseVoiceConversation {
         if let failure = openFailure { throw failure }
+        if asleep {
+            guard let onWaking else {
+                refusedAsleep += 1
+                throw .unreachable
+            }
+            await onWaking()
+            try? await Task.sleep(for: .milliseconds(300))
+            asleep = false
+        }
         lock.withLock {
             _opens += 1
             _chatIDs.append(chatID)
