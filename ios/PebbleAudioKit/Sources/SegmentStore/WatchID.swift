@@ -20,8 +20,3 @@ public struct WatchID: RawRepresentable, Hashable, Codable, Sendable, CustomStri
 
     public var description: String { rawValue }
 }
-
-extension SegmentMeta {
-    /// The watch that made this recording.
-    public var watch: WatchID { WatchID(stored: watchId) }
-}

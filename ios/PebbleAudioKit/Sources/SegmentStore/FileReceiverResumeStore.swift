@@ -34,15 +34,19 @@ extension ResumeStateJson: Codable {
 /// Persisted receiver resume state (`receiver_state.json`, plan 6.2 step 5): survives process
 /// death so a reconnect can resume from the last stream id/sequence. Written via temp file +
 /// atomic rename.
+///
+/// One file per watch: each has its own stream, and a second watch writing here would send the
+/// first back to the start of its spool. The first watch keeps the file it always had.
 public final class FileReceiverResumeStore: ReceiverResumeStore, Sendable {
     private let root: URL
     private let path: URL
     private let tmpPath: URL
 
-    public init(root: URL) {
+    public init(root: URL, watch: WatchID = .first) {
         self.root = root
-        self.path = root.appendingPathComponent("receiver_state.json")
-        self.tmpPath = root.appendingPathComponent("receiver_state.json.tmp")
+        let name = "receiver_state\(watch.stored.map { "-\($0)" } ?? "").json"
+        self.path = root.appendingPathComponent(name)
+        self.tmpPath = root.appendingPathComponent("\(name).tmp")
     }
 
     public func save(_ state: ReceiverResumeState) async {

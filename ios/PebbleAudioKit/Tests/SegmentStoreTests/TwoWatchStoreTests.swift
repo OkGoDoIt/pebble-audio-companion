@@ -51,8 +51,8 @@ import WireProtocol
         #expect(await store.openSegmentIds == [firstId, secondId])
         #expect(await store.readFrames(firstId).count == 3)
         #expect(await store.readFrames(secondId).count == 5)
-        #expect(await store.readMeta(firstId)?.watch == .first)
-        #expect(await store.readMeta(secondId)?.watch == second)
+        #expect(await store.readMeta(firstId)?.watchId == nil)
+        #expect(await store.readMeta(secondId)?.watchId == "w2")
 
         // A watch's own new stream still ends its old recording, and only that one.
         try await sinks.first.openSegment(
@@ -102,7 +102,7 @@ import WireProtocol
 
         let rotated = try #require(await store.openSegmentId(of: second))
         #expect(rotated != secondId)
-        #expect(await store.readMeta(rotated)?.watch == second)
+        #expect(await store.readMeta(rotated)?.watchId == "w2")
         #expect(await store.openSegmentIds == [firstId, rotated])
     }
 

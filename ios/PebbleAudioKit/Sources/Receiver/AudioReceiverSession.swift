@@ -69,6 +69,9 @@ public struct ReceiverConfig: Sendable {
     /// 32 random bytes generated once per app install (spec Section 6).
     public let receiverId: [UInt8]
     public let receiverName: String
+    /// The watch this receiver is for. Every watch is given the same `receiverId`: it is this
+    /// phone they accept.
+    public let watch: WatchID
     public let protoVersion: Int
     /// Send a checkpoint once this much appended audio has accumulated.
     ///
@@ -108,6 +111,7 @@ public struct ReceiverConfig: Sendable {
     public init(
         receiverId: [UInt8],
         receiverName: String,
+        watch: WatchID = .first,
         protoVersion: Int = ProtocolConstants.protocolVersion,
         checkpointAudioMs: Int64 = 3_000,
         checkpointMinIntervalMs: Int64 = 3_000,
@@ -123,6 +127,7 @@ public struct ReceiverConfig: Sendable {
         )
         self.receiverId = receiverId
         self.receiverName = receiverName
+        self.watch = watch
         self.protoVersion = protoVersion
         self.checkpointAudioMs = checkpointAudioMs
         self.checkpointMinIntervalMs = checkpointMinIntervalMs
@@ -2031,7 +2036,9 @@ public actor AudioReceiverSession {
             onAudioClock = false
         }
         return MarkedMoment(
-            id: "watch-\(mark.wallMs)-\(mark.markId)", wallMs: wallMs, onAudioClock: onAudioClock,
+            // Each watch counts its own marks, so two can use the same number at the same moment.
+            id: "watch-\(config.watch.stored.map { "\($0)-" } ?? "")\(mark.wallMs)-\(mark.markId)",
+            wallMs: wallMs, onAudioClock: onAudioClock,
             receivedAtMs: now, wasRecording: mark.whileRecording)
     }
 

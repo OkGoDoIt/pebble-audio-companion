@@ -295,7 +295,7 @@ public actor SegmentStore {
     /// failed still continues the same sequence space. One lookup over the in-memory index, once
     /// per RESUME.
     private func storedExtent(ofStream streamId: UInt32, watch: WatchID) -> StreamContinuation? {
-        var metas = ensureIndex().values.filter { $0.streamId == streamId && $0.watch == watch }
+        var metas = ensureIndex().values.filter { $0.streamId == streamId && $0.watchId == watch.stored }
         if let open = openByWatch[watch], open.meta.streamId == streamId {
             // The live meta, not the last flushed copy: its counters move on every append.
             metas.removeAll { $0.segmentId == open.meta.segmentId }
@@ -339,7 +339,7 @@ public actor SegmentStore {
         }
         let recentlyInterrupted = listSegments().reversed().filter { meta -> Bool in
             guard let closedAt = meta.closedAtMs else { return false }
-            return meta.watch == watch
+            return meta.watchId == watch.stored
                 && meta.closeReason?.kind == CloseReasonMeta.kindInterrupted
                 && receivedAtMs >= closedAt
                 && receivedAtMs - closedAt <= config.continueInterruptedWithinMs
@@ -398,7 +398,7 @@ public actor SegmentStore {
         watch: WatchID
     ) -> Bool {
         meta.streamId == start.streamId
-            && meta.watch == watch
+            && meta.watchId == watch.stored
             && meta.protocolVersion == start.protocolVersion
             && meta.codecIdRaw == start.codecIdRaw
             && meta.channels == start.channels
@@ -424,8 +424,8 @@ public actor SegmentStore {
         switch true {
         case meta.streamId != start.streamId:
             return "streamId \(meta.streamId) != \(start.streamId)"
-        case meta.watch != watch:
-            return "watch \(meta.watch) != \(watch)"
+        case meta.watchId != watch.stored:
+            return "watch \(WatchID(stored: meta.watchId)) != \(watch)"
         case meta.protocolVersion != start.protocolVersion:
             return "protocolVersion \(meta.protocolVersion) != \(start.protocolVersion)"
         case meta.codecIdRaw != start.codecIdRaw:

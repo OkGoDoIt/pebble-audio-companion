@@ -162,6 +162,9 @@ struct PausedSampleClockTests {
         try await store.add(
             Moment(id: "watch-\(marked)-7", wallMs: marked - 910_000, onAudioClock: true, createdAtMs: marked))
         try await store.add(
+            Moment(id: "watch-w2-\(marked)-7", wallMs: marked - 910_000, onAudioClock: true,
+                   createdAtMs: marked + 1))
+        try await store.add(
             Moment(id: "watch-\(marked + 60_000)-8", wallMs: marked + 59_000, onAudioClock: true,
                    createdAtMs: marked + 60_000))
         try await store.add(
@@ -175,7 +178,7 @@ struct PausedSampleClockTests {
             try await database.writer.write { try MomentStore.repairPausedClockMarks($0) }
         }
         let read = try await store.moments(fromWallMs: 0, to: .max)
-        #expect(read.map(\.wallMs) == [marked, marked + 59_000, marked + 100_000])
+        #expect(read.map(\.wallMs) == [marked, marked, marked + 59_000, marked + 100_000])
         #expect(read[0].review == nil)
         #expect(read[0].reviewState == "pending")
     }

@@ -1,4 +1,5 @@
 import Foundation
+import SegmentStore
 import Testing
 import WireProtocol
 
@@ -108,6 +109,43 @@ import WireProtocol
         #expect(fx.link.acceptedCount == 1)
     }
 
+    /// With two links on one phone, a watch that is connected and has the service is still not
+    /// free for the taking.
+    @Test("a link never takes a watch another link is for")
+    func anotherLinksWatchIsNotTaken() {
+        let w2 = WatchID(rawValue: "w2")
+        let both = [
+            KnownWatch(id: .first, peripheralId: first.id, name: first.name, hasAccepted: true),
+            KnownWatch(id: w2, peripheralId: second.id, name: second.name, hasAccepted: true),
+        ]
+        #expect(!WatchPeerChoice.belongsToAnother(first, than: .first, among: both))
+        #expect(WatchPeerChoice.belongsToAnother(second, than: .first, among: both))
+        #expect(WatchPeerChoice.belongsToAnother(first, than: w2, among: both))
+        // Paired again: known by its name, to both sides.
+        let renumbered = WatchPeer(id: UUID(), name: second.name)
+        #expect(WatchPeerChoice.belongsToAnother(renumbered, than: .first, among: both))
+        #expect(!WatchPeerChoice.belongsToAnother(renumbered, than: w2, among: both))
+        // The first place, empty since its watch was removed, would take any watch but that one.
+        let oneLeft = [KnownWatch(id: .first), both[1]]
+        #expect(WatchPeerChoice.belongsToAnother(second, than: .first, among: oneLeft))
+        #expect(!WatchPeerChoice.belongsToAnother(first, than: .first, among: oneLeft))
+    }
+
+    @Test("two watches given the same name each keep their own link")
+    func twoWatchesWithOneName() {
+        let w2 = WatchID(rawValue: "w2")
+        let one = WatchPeer(id: UUID(), name: "Dana's Watch")
+        let other = WatchPeer(id: UUID(), name: "Dana's Watch")
+        let both = [
+            KnownWatch(id: .first, peripheralId: one.id, name: one.name, hasAccepted: true),
+            KnownWatch(id: w2, peripheralId: other.id, name: other.name, hasAccepted: true),
+        ]
+        #expect(!WatchPeerChoice.belongsToAnother(one, than: .first, among: both))
+        #expect(!WatchPeerChoice.belongsToAnother(other, than: w2, among: both))
+        #expect(WatchPeerChoice.belongsToAnother(other, than: .first, among: both))
+        #expect(WatchPeerChoice.belongsToAnother(one, than: w2, among: both))
+    }
+
     #if canImport(CoreBluetooth)
     @Test("forgetting the watch frees the link to take another one")
     func forgettingClearsTheMemory() async throws {
@@ -118,7 +156,8 @@ import WireProtocol
         defaults.set(first.id.uuidString, forKey: keys[0])
         defaults.set(first.name, forKey: keys[1])
         defaults.set(true, forKey: keys[2])
-        let link = CoreBluetoothAudioGattLink(restoreIdentifier: nil, defaults: defaults)
+        let central = WatchCentral(registry: WatchRegistry(defaults: defaults), restoreIdentifier: nil)
+        let link = central.link(for: .first)
         #expect(link.deviceName.value == first.name)
 
         var names = link.deviceName.stream().makeAsyncIterator()

@@ -1,13 +1,17 @@
 import Foundation
+import SegmentStore
 
-/// A watch as the link knows it before talking to it: this phone's identifier for it, and the
-/// name it goes by.
+/// A watch as the link knows it before talking to it: this phone's identifier for it, the name it
+/// goes by, and its serial number's stand-in where something has said it.
 struct WatchPeer: Equatable, Sendable {
     let id: UUID
     let name: String?
+    /// See `WatchHardware.serialHash`. Often unknown: a connected watch does not advertise it.
+    let serialHash: String?
 
-    init(id: UUID, name: String? = nil) {
+    init(id: UUID, name: String? = nil, serialHash: String? = nil) {
         self.id = id
+        self.serialHash = serialHash
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = trimmed?.isEmpty == false ? trimmed : nil
     }
@@ -62,14 +66,30 @@ enum WatchPeerChoice: Equatable {
             .map { .connected($0.id) } ?? .scan
     }
 
+    /// Whether `peer` is a watch some other link is for. Such a one is never taken, even by a link
+    /// that has no watch yet and would take any. Where only a name tells and both have it, whoever
+    /// dials first keeps it.
+    static func belongsToAnother(
+        _ peer: WatchPeer, than watch: WatchID, among known: [KnownWatch]
+    ) -> Bool {
+        let own = known.first { $0.id == watch }
+        if own?.peripheralId == peer.id { return false }
+        let others = known.filter { $0.id != watch }.compactMap(\.peer)
+        if others.contains(where: { $0.id == peer.id }) { return true }
+        if let mine = own?.boundPeer, accepts(peer, bound: mine) { return false }
+        return others.contains { accepts(peer, bound: $0) }
+    }
+
     /// Whether `peer` may be used while the link belongs to `bound`.
     ///
     /// The identifier is this phone's own number for the watch, not the watch's: another phone
     /// (a restored backup) has a different one, and pairing the watch again may assign a new one.
-    /// The name covers both, because a watch's default name ends in its own address.
+    /// The name covers both, because a watch's default name ends in its own address. A name the
+    /// person chose can be on two watches, so where both serial numbers are known, they decide.
     static func accepts(_ peer: WatchPeer, bound: WatchPeer?) -> Bool {
         guard let bound else { return true }
         if peer.id == bound.id { return true }
+        if let serial = peer.serialHash, let known = bound.serialHash { return serial == known }
         guard let name = bound.name else { return false }
         return peer.name == name
     }

@@ -188,22 +188,24 @@ public actor ReceiverService {
         self.backgroundWake = backgroundWake
 
         // Sink chain, innermost first.
+        let watch = config.watch
         let durable: any SegmentSink
         if let liveMonitor {
             durable = TeeSegmentSink(
                 store: store,
+                watch: watch,
                 monitor: liveMonitor,
                 nowMs: { clock.nowMs },
                 tap: liveAudioTap,
                 onSegmentClosed: onStoreEvent
             )
         } else {
-            durable = store.sink(for: .first)
+            durable = store.sink(for: watch)
         }
 
         let observed = LossObservingSink(
             downstream: durable,
-            openSegmentId: { await store.openSegmentId(of: .first) },
+            openSegmentId: { await store.openSegmentId(of: watch) },
             onGapPersisted: { segmentId, gap in
                 guard let lossEvaluator, let meta = await store.readMeta(segmentId) else { return }
                 _ = await lossEvaluator.gapPersisted(
@@ -269,6 +271,8 @@ public actor ReceiverService {
     public nonisolated var watchFirmwareRevision: StateSubject<String?> {
         link.watchFirmwareRevision
     }
+    /// Which watch it is, from what it has said about itself. Nothing known until it has.
+    public nonisolated var watchHardware: StateSubject<WatchHardware> { link.watchHardware }
     /// Control messages the session has written to the watch. Telemetry for the heartbeat.
     public nonisolated var outboundControlCount: StateSubject<Int> { session.outboundControlCount }
     public nonisolated var captureIntent: CaptureIntent { intentBox.value }
