@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>One screen</title>
+<link rel="stylesheet" href="design.css"><style>body{margin:0}</style></head>
+<body><script src="screens.js"></script><script>
+// phone.html?d=A&s=settings-two&w=375&t=dark&ax=1
+const q = new URLSearchParams(location.search);
+document.body.style.background = q.get('t') === 'dark' ? '#000' : '#F2F2F7';
+document.body.innerHTML = phoneHTML(q.get('d') || 'A', q.get('s') || 'settings-two', { w: +(q.get('w') || 375), theme: q.get('t') || 'light', ax: q.has('ax') });
+</script></body></html>

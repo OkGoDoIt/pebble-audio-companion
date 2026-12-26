@@ -1,0 +1,179 @@
+/* Two watches: phone screens on the app's own tokens.
+   Colors, spacing, and radii are ios/App/DesignSystem/Tokens.swift, name for name. Type is AppFont at
+   Dynamic Type Large, and at the largest accessibility size under .ax5. Component measurements are
+   from the SwiftUI source (Card, ListCard, StatusCard, WatchIconTile, WatchFaceMock, Snackbar) and
+   were checked against simulator screenshots of the shipped app. */
+
+.phone {
+  /* Tokens.swift, light */
+  --tint: #5B5BD6; --captured: #B9B9EE; --capturedInk: #2B2B7A; --onTint: #FFFFFF;
+  --tintFill10: rgba(91, 91, 214, .10); --tintFill12: rgba(91, 91, 214, .12); --tintFill18: rgba(91, 91, 214, .18);
+  --tintBorder: rgba(91, 91, 214, .40); --tintSoft: #C9C9F0;
+  --good: #34C759; --missing: #FF9500; --attention: #FF9F0A; --destructive: #FF3B30; --neutralDot: #8A8A8E;
+  --label: #1C1C1E; --secondaryBody: #3C3C43; --tertiary: #6E6E73; --meta: #8A8A8E; --faint: #B0B0B6;
+  --chevron: #C7C7CC; --quiet: #D1D1D6; --hairline: rgba(60, 60, 67, .18); --cardBorder: rgba(60, 60, 67, .22);
+  --track: #ECECF1; --ground: #F2F2F7; --surface: #FFFFFF; --snackbarBg: #1C1C1E;
+  /* Illustration tones: fixed in both appearances */
+  --watchStrap: #D9D9DE; --watchBezel: #1C1C1E; --watchScreen: #FFFFFF; --watchScreenMuted: #8A8A8E;
+  /* iOS 26 system chrome, read off the screenshots */
+  --switchOff: #C4C4C7; --glass: rgba(250, 250, 254, .82); --glassEdge: rgba(0, 0, 0, .10); --glassOn: rgba(60, 60, 67, .12);
+  --glassShadow: 0 6px 22px rgba(0, 0, 0, .10); --sysInk: #000; --backdrop: #ABABB0;
+  /* The one addition: a hairline that keeps the fixed dark case visible on a dark card */
+  --watchEdge: transparent; --watchButton: #1C1C1E;
+}
+.phone[data-theme="dark"] {
+  --tint: #7D7DE8; --captured: #55558A; --capturedInk: #E0E0FF;
+  --tintFill10: rgba(125, 125, 232, .24); --tintFill12: rgba(125, 125, 232, .26); --tintFill18: rgba(125, 125, 232, .34);
+  --tintBorder: rgba(125, 125, 232, .55); --tintSoft: #4A4A85;
+  --good: #30D158; --missing: #FF9F0A; --attention: #FFB340; --destructive: #FF453A; --neutralDot: #98989D;
+  --label: #F2F2F7; --secondaryBody: #D1D1D6; --tertiary: #AEAEB2; --meta: #98989D; --faint: #7C7C80;
+  --chevron: #48484A; --quiet: #48484A; --hairline: rgba(84, 84, 88, .40); --cardBorder: rgba(84, 84, 88, .48);
+  --track: #2C2C2E; --ground: #000000; --surface: #1C1C1E; --snackbarBg: #2C2C2E;
+  --switchOff: #5A5A5F; --glass: rgba(34, 34, 36, .86); --glassEdge: rgba(255, 255, 255, .14); --glassOn: rgba(255, 255, 255, .12);
+  --glassShadow: 0 6px 22px rgba(0, 0, 0, .5); --sysInk: #FFF; --backdrop: #000;
+  --watchEdge: rgba(255, 255, 255, .28); --watchButton: #48484A;
+}
+
+/* ── AppFont ─────────────────────────────────────────────────────────────────────────────────────
+   SwiftUI lays a line of text out at the font's own height (1.193 × size) and steps further lines by
+   the text style's leading. --s is the size, --l the leading; the margins take back the difference. */
+.t { font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; font-size: calc(var(--s) * 1px); line-height: calc(var(--l) * 1px);
+  margin: calc((var(--s) * 1.193 - var(--l)) * .5px) 0; display: block; min-width: 0; overflow-wrap: break-word; }
+.tabTitle { --s: 34; --l: 41; font-weight: 700; }
+.screenTitle { --s: 28; --l: 34; font-weight: 700; }
+.sectionTitle { --s: 20; --l: 25; font-weight: 700; }
+.headline { --s: 17; --l: 22; font-weight: 600; }
+.bodyPlain { --s: 17; --l: 22; }
+.rowTitle { --s: 16; --l: 21; font-weight: 600; }
+.callout { --s: 16; --l: 21; }
+.cardHead { --s: 15; --l: 20; font-weight: 600; }
+.subBody { --s: 15; --l: 20; }
+.footnote { --s: 13; --l: 18; }
+.sectionHeader { --s: 13; --l: 18; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; }
+.chip { --s: 13; --l: 18; font-weight: 500; }
+.caption { --s: 12; --l: 16; }
+.legend { --s: 11; --l: 13; }
+.smallButton { --s: 14; --l: 16.7; font-weight: 600; }
+.ax5 .tabTitle { --s: 60; } .ax5 .rowTitle, .ax5 .callout { --s: 51; } .ax5 .headline, .ax5 .bodyPlain { --s: 53; }
+.ax5 .sectionTitle { --s: 55; } .ax5 .subBody, .ax5 .cardHead { --s: 49; } .ax5 .footnote, .ax5 .chip { --s: 44; }
+.ax5 .t { line-height: 1.193; margin: 0; }
+
+.c-label { color: var(--label); } .c-body { color: var(--secondaryBody); } .c-ter { color: var(--tertiary); } .c-meta { color: var(--meta); }
+.c-faint { color: var(--faint); } .c-tint { color: var(--tint); } .c-good { color: var(--good); } .c-att { color: var(--attention); }
+.c-miss { color: var(--missing); } .c-des { color: var(--destructive); }
+.center { text-align: center; } .num { font-variant-numeric: tabular-nums; }
+
+/* ── The phone ─────────────────────────────────────────────────────────────────────────────────── */
+.phone { position: relative; width: calc(var(--w) * 1px); min-height: calc(var(--h) * 1px); background: var(--ground); color: var(--label);
+  overflow: hidden; -webkit-font-smoothing: antialiased; text-align: left; flex: none; display: flex; flex-direction: column; }
+.phone * { box-sizing: border-box; }
+.phone.fixed { height: calc(var(--h) * 1px); }
+.phone button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: inherit; cursor: pointer; display: block; min-width: 0; }
+.phone button:focus-visible { outline: 3px solid var(--tint); outline-offset: 2px; border-radius: 8px; }
+.sys { position: absolute; inset: 0 0 auto 0; height: calc(var(--safe) * 1px); color: var(--sysInk); z-index: 5; pointer-events: none; }
+.sys .clock { position: absolute; left: 0; width: 34%; text-align: center; bottom: 12px; font: 600 17px/20px -apple-system, system-ui; }
+.sys .icons { position: absolute; right: 24px; bottom: 15px; display: flex; gap: 6px; align-items: center; }
+.sys svg { display: block; }
+
+.screen { display: flex; flex-direction: column; gap: 12px; padding: calc(var(--safe) * 1px + 4px) 16px 104px; flex: 1; }
+.titleRow { padding-top: 2px; }
+.pushed { padding-top: calc(var(--safe) * 1px + 54px + 4px); }
+.pushed .navTitle { padding-bottom: 11.4px; margin-bottom: -12px; }
+.back { position: absolute !important; left: 15px; top: calc(var(--safe) * 1px); width: 44px; height: 44px; border-radius: 22px !important; background: var(--glass) !important;
+  box-shadow: 0 0 0 .5px var(--glassEdge), var(--glassShadow); color: var(--sysInk) !important; z-index: 3; }
+.phone .back { display: grid; place-items: center; } .back svg { width: 11px; height: 20px; margin-right: 2px; display: block; }
+
+.tabbar { position: absolute; left: 21px; right: 21px; bottom: 21px; height: 62px; border-radius: 31px; background: var(--glass); backdrop-filter: blur(14px) saturate(1.4);
+  box-shadow: 0 0 0 .5px var(--glassEdge), var(--glassShadow); display: flex; padding: 4px; color: var(--sysInk); z-index: 4; }
+.tabbar span.tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 600 10px/12px -apple-system, system-ui; border-radius: 27px; margin: 0 -5px; }
+.tabbar span.tab:first-child { margin-left: 0; } .tabbar span.tab:last-child { margin-right: 0; }
+.tabbar .on { background: var(--glassOn); color: var(--tint); }
+.tabbar svg { width: 25px; height: 25px; display: block; }
+
+/* ── Cards and rows ───────────────────────────────────────────────────────────────────────────── */
+.card { background: var(--surface); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.list { background: var(--surface); border-radius: 12px; display: flex; flex-direction: column; }
+.list > * { padding: 12px 16px !important; position: relative; width: 100%; }
+.list > * + *::before { content: ""; position: absolute; left: 16px; right: 16px; top: 0; height: .5px; background: var(--hairline); }
+.row { display: flex !important; align-items: center; gap: 10px; }
+.row.top { align-items: flex-start; gap: 12px; }
+.grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hstack { display: flex; align-items: center; gap: 8px; } .vstack { display: flex; flex-direction: column; }
+.chev { width: 7.5px; height: 13px; flex: none; color: var(--chevron); display: block; }
+.row .value { text-align: right; white-space: nowrap; flex: none; }
+.ax5 .row.stack { flex-wrap: wrap; } .ax5 .row.stack .value { order: 3; width: 100%; text-align: left; white-space: normal; margin-top: -6px; }
+.footer { padding: 0 4px; }
+.footer .t { line-height: 20px; }
+
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: currentColor; } .dot.s { width: 8px; height: 8px; } .dot.l { width: 7px; height: 7px; }
+.dot.good { color: var(--good); } .dot.neutral { color: var(--neutralDot); } .dot.tint { color: var(--tint); } .dot.att { color: var(--attention); }
+.switch { width: 63px; height: 28px; border-radius: 14px; background: var(--switchOff); position: relative; flex: none; }
+.switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 37px; height: 24px; border-radius: 12px; background: #fff; }
+.switch.on { background: var(--good); } .switch.on::after { left: 24px; }
+
+.primary { width: 100%; min-height: 50px; border-radius: 14px !important; background: var(--tint) !important; color: var(--onTint) !important; padding: 14px 16px !important; text-align: center !important; }
+.bordered { width: 100%; min-height: 44px; border-radius: 11px !important; box-shadow: inset 0 0 0 1px var(--tintBorder); color: var(--tint) !important; padding: 11px 14px !important; text-align: center !important; }
+.smallBordered { min-height: 36px; border-radius: 10px !important; box-shadow: inset 0 0 0 1px var(--tintBorder); color: var(--tint) !important; padding: 9px 14px !important; }
+.linkButton { min-height: 44px; display: flex !important; align-items: center; color: var(--tint) !important; }
+
+/* ── Watch, as a tile (B and C) ───────────────────────────────────────────────────────────────── */
+.tile { flex: none; display: grid; place-items: center; background: var(--tintFill12); color: var(--tint); }
+.tile svg, .glyph { display: block; }
+.tile.s36 { width: 36px; height: 36px; border-radius: 9px; } .tile.s44 { width: 44px; height: 44px; border-radius: 11px; }
+.tile.s52 { width: 52px; height: 52px; border-radius: 13px; }
+.tile.solid { background: var(--tint); color: var(--onTint); }
+.tile.away { background: none; color: var(--meta); box-shadow: inset 0 0 0 1.5px var(--chevron); }
+.glyph { flex: none; }
+
+/* ── Watch, as an object (A) ──────────────────────────────────────────────────────────────────── */
+.shelf { display: grid !important; grid-template-columns: 1fr 1fr; padding: 0 !important; }
+.shelf > * { padding: 18px 8px 14px !important; display: flex !important; flex-direction: column; align-items: center; gap: 3px; position: relative; text-align: center !important; width: 100%; }
+.shelf > * + *::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: .5px; background: var(--hairline); }
+.shelf .obj { margin-bottom: 9px; }
+.shelf .name { display: flex; align-items: center; gap: 6px; }
+.obj { display: block; flex: none; }
+.obj .strap { fill: var(--watchStrap); } .obj .case { fill: var(--watchBezel); stroke: var(--watchEdge); stroke-width: 1.2; }
+.obj .btn { fill: var(--watchButton); } .obj .glass { fill: var(--watchScreen); } .obj .bars { fill: #5B5BD6; }
+.obj .time { fill: var(--watchBezel); font: 600 20px -apple-system, system-ui; text-anchor: middle; letter-spacing: -.3px; }
+.obj .bolt { fill: #34C759; }
+.obj.away { opacity: .42; } .obj.away .glass { fill: #D1D1D6; }
+.obj .slot { fill: none; stroke: var(--chevron); stroke-width: 2; stroke-dasharray: 5 4; } .obj .plus { stroke: var(--tint); stroke-width: 3.2; stroke-linecap: round; }
+.batt { display: flex; align-items: center; gap: 5px; color: var(--meta); }
+.batt svg { display: block; }
+.ax5 .shelf { grid-template-columns: 1fr; } .ax5 .shelf > * { padding: 16px !important; display: grid !important; grid-template-columns: 72px 1fr; column-gap: 14px; justify-items: start; text-align: left !important; }
+.ax5 .shelf > * + *::before { left: 16px; right: 16px; top: 0; bottom: auto; width: auto; height: .5px; }
+.ax5 .shelf .obj { grid-row: 1 / span 3; margin: 6px 0 0; width: 72px; height: 90px; }
+.ax5 .shelf .hstack { gap: 10px !important; } .ax5 .batt { gap: 10px; } .ax5 .batt svg { width: 50px; height: 24px; }
+.phone .list > .vstack { display: flex; }
+.ax5 .linkButton { margin: 0 !important; } .ax5 .shelf .name, .ax5 .shelf .hstack, .ax5 .shelf .batt { grid-column: 2; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pair > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* ── Live minute, coverage ────────────────────────────────────────────────────────────────────── */
+.wave { height: 32px; display: flex; align-items: flex-end; gap: 1px; }
+.wave i { flex: 1; display: flex; justify-content: center; } .wave i::before { content: ""; width: 2px; height: var(--b); border-radius: 1px; background: var(--k); }
+.legendRow { display: flex; flex-wrap: wrap; gap: 6px 14px; } .legendRow span { display: flex; align-items: center; gap: 5px; }
+.strip { height: 12px; border-radius: 6px; background: var(--track); position: relative; overflow: hidden; } .strip i { position: absolute; top: 0; bottom: 0; }
+.axis { position: relative; height: 12px; margin-top: -4px; } .axis > span { position: absolute; top: 0; white-space: nowrap; transform: translateX(-50%); }
+
+/* ── Sheets, the on-watch prompt, snackbar ────────────────────────────────────────────────────── */
+.sheetHost { background: var(--backdrop); }
+.sheet { margin-top: calc(var(--safe) * 1px + 6px); flex: 1; background: var(--ground); border-radius: 16px 16px 0 0; display: flex; flex-direction: column; position: relative; }
+.sheet .cancel { align-self: flex-end; padding: 8px 16px 0 !important; min-height: 44px; color: var(--tint) !important; }
+.sheet .body { flex: 1; display: flex; flex-direction: column; padding: 0 16px; }
+.sheet .mid { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 0 16px; }
+.sheet .end { padding: 12px 24px 40px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.wait { display: flex; gap: 8px; align-items: baseline; max-width: 300px; } .wait .dot { transform: translateY(-1px); } .wait .t { line-height: 21px; }
+.spin { width: 16px; height: 16px; flex: none; color: var(--meta); }
+.option { background: var(--surface) !important; border-radius: 14px !important; box-shadow: inset 0 0 0 1px var(--cardBorder); padding: 18px 10px 14px !important; display: flex !important; flex-direction: column; align-items: center; gap: 4px; text-align: center !important; }
+.mock { position: relative; } .mock svg { display: block; }
+.mock .say { position: absolute; color: #1C1C1E; }
+.heroBadge { position: relative; }
+.heroBadge .badge { position: absolute; right: -2px; bottom: 2px; width: 26px; height: 26px; border-radius: 50%; background: var(--good); color: #fff; box-shadow: 0 0 0 3px var(--ground); display: grid; place-items: center; }
+.snack { position: absolute; left: 16px; right: 16px; bottom: 91px; min-height: 44px; border-radius: 12px; background: var(--snackbarBg); color: #fff; padding: 12px 16px; display: flex; align-items: center; z-index: 4; }
+.quietLine { display: flex !important; align-items: center; gap: 8px; } .quietLine.btn { gap: 12px; }
+
+/* ── Glyph panel ──────────────────────────────────────────────────────────────────────────────── */
+.phone.panel { min-height: 0; padding: 20px 16px; gap: 12px; }
+.panel .glyphRow { display: flex; align-items: flex-end; justify-content: space-around; gap: 12px; }
+.panel .glyphRow > div { display: flex; flex-direction: column; align-items: center; gap: 8px; }

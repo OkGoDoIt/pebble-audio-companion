@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Contact sheet</title>
+<link rel="stylesheet" href="design.css">
+<style>
+  body { margin: 0; background: #DDDDE3; color: #1C1C1E; font: 15px/20px -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  #sheet { width: max-content; padding: 32px; }
+  #sheet > h1 { font-size: 34px; line-height: 41px; margin: 0; } .line { font-size: 20px; line-height: 28px; margin: 4px 0 24px; color: #5E5E64; }
+  #sheet > h2 { font-size: 20px; line-height: 25px; margin: 26px 0 10px; }
+  .r { display: flex; gap: 16px; align-items: flex-start; } figure { margin: 0; } figcaption { font-size: 13px; line-height: 18px; margin-bottom: 6px; color: #5E5E64; }
+  .phone { zoom: .5; border-radius: 26px; } .clip { width: max-content; overflow: hidden; border-radius: 13px; } .clip .phone { border-radius: 0; }
+</style>
+</head>
+<body><div id="sheet"></div>
+<script src="screens.js"></script>
+<script>
+// sheet.html?d=A: every state of one direction on one sheet. tools/shoot.mjs saves it as contact-A.png.
+const d = new URLSearchParams(location.search).get('d') || 'A', D = DIRECTIONS[d];
+const screens = SCREENS.filter(([id]) => id !== 'glyphs');
+const row = (w, theme) => `<h2>${w} points, ${theme}</h2><div class="r">${screens.map(([id, , t]) => `<figure><figcaption>${t}</figcaption>${phoneHTML(d, id, { w, theme })}</figure>`).join('')}</div>`;
+const last = ['light', 'dark'].map((theme) => `<figure><figcaption>The two watches, drawn</figcaption>${phoneHTML(d, 'glyphs', { theme })}</figure>`).join('')
+  + ['light', 'dark'].map((theme) => `<figure><figcaption>Settings, two watches, largest text</figcaption><div class="clip" style="height:560px">${phoneHTML(d, 'settings-two', { theme, ax: true })}</div></figure>`).join('');
+document.getElementById('sheet').innerHTML = `<h1>${d} · ${D.name}</h1><p class="line">${D.line}</p>${row(375, 'light')}${row(375, 'dark')}${row(430, 'light')}${row(430, 'dark')}<h2>Drawings and largest text</h2><div class="r">${last}</div>`;
+</script></body></html>
