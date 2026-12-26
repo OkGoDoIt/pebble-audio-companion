@@ -90,19 +90,32 @@ public struct FirmwareHandoff: Codable, Sendable, Equatable {
     }
 }
 
+/// What this app remembers about each watch between launches: the build it last handed over for
+/// it, and which watch its owner said it is.
+///
+/// Kept per watch, because a build sent to one says nothing about another.
 public protocol FirmwareHandoffLogging: Sendable {
-    var last: FirmwareHandoff? { get }
-    func record(_ handoff: FirmwareHandoff)
-    func forget()
+    func last(for watch: ConnectedWatchIdentity) -> FirmwareHandoff?
+    func record(_ handoff: FirmwareHandoff, for watch: ConnectedWatchIdentity)
+    func forget(for watch: ConnectedWatchIdentity)
+
+    /// The answer to "Which watch do you have?".
+    func answer(for watch: ConnectedWatchIdentity) -> FirmwareHardware?
+    /// Nil takes the answer back, so the question is asked again.
+    func setAnswer(_ hardware: FirmwareHardware?, for watch: ConnectedWatchIdentity)
 }
 
-/// `UserDefaults`, because this is a single small fact that has to survive a relaunch and is
-/// worthless if it survives an app reinstall.
+/// `UserDefaults`, because these are a few small facts that have to survive a relaunch and are
+/// worthless if they survive an app reinstall.
 ///
 /// `@unchecked Sendable` because `UserDefaults` is documented as thread-safe but is not marked
 /// `Sendable`; nothing else is stored here.
 public final class UserDefaultsFirmwareHandoffLog: FirmwareHandoffLogging, @unchecked Sendable {
-    public static let defaultsKey = "firmwareLastHandoff"
+    /// The one record kept before there was a second kind of watch. Every build this app could
+    /// send then was a Pebble Time 2's, so a Time 2 with no record of its own reads it.
+    public static let singleRecordKey = "firmwareLastHandoff"
+    public static let recordsKey = "firmwareHandoffsByWatch"
+    public static let answersKey = "firmwareWatchAnswers"
 
     private let defaults: UserDefaults
 
@@ -110,38 +123,49 @@ public final class UserDefaultsFirmwareHandoffLog: FirmwareHandoffLogging, @unch
         self.defaults = defaults
     }
 
-    public var last: FirmwareHandoff? {
-        guard let data = defaults.data(forKey: Self.defaultsKey) else { return nil }
-        return try? JSONDecoder().decode(FirmwareHandoff.self, from: data)
+    /// Where a watch's record lives. A watch that cannot be told from others of its kind yet
+    /// shares one record with them.
+    private func key(_ watch: ConnectedWatchIdentity) -> String? {
+        watch.watchId ?? watch.hardware?.hwrev
     }
 
-    public func record(_ handoff: FirmwareHandoff) {
-        guard let data = try? JSONEncoder().encode(handoff) else { return }
-        defaults.set(data, forKey: Self.defaultsKey)
+    private var records: [String: FirmwareHandoff] {
+        get {
+            defaults.data(forKey: Self.recordsKey)
+                .flatMap { try? JSONDecoder().decode([String: FirmwareHandoff].self, from: $0) } ?? [:]
+        }
+        set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            defaults.set(data, forKey: Self.recordsKey)
+        }
     }
 
-    public func forget() {
-        defaults.removeObject(forKey: Self.defaultsKey)
-    }
-}
-
-/// Tests and previews.
-public final class InMemoryFirmwareHandoffLog: FirmwareHandoffLogging, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: FirmwareHandoff?
-
-    public init(_ initial: FirmwareHandoff? = nil) { stored = initial }
-
-    public var last: FirmwareHandoff? {
-        lock.lock(); defer { lock.unlock() }
-        return stored
+    public func last(for watch: ConnectedWatchIdentity) -> FirmwareHandoff? {
+        if let key = key(watch), let own = records[key] { return own }
+        guard watch.hardware == .obelixPVT else { return nil }
+        return defaults.data(forKey: Self.singleRecordKey)
+            .flatMap { try? JSONDecoder().decode(FirmwareHandoff.self, from: $0) }
     }
 
-    public func record(_ handoff: FirmwareHandoff) {
-        lock.lock(); stored = handoff; lock.unlock()
+    public func record(_ handoff: FirmwareHandoff, for watch: ConnectedWatchIdentity) {
+        guard let key = key(watch) else { return }
+        records[key] = handoff
     }
 
-    public func forget() {
-        lock.lock(); stored = nil; lock.unlock()
+    public func forget(for watch: ConnectedWatchIdentity) {
+        if let key = key(watch) { records[key] = nil }
+        if watch.hardware == .obelixPVT { defaults.removeObject(forKey: Self.singleRecordKey) }
+    }
+
+    public func answer(for watch: ConnectedWatchIdentity) -> FirmwareHardware? {
+        guard let id = watch.watchId else { return nil }
+        return FirmwareHardware(defaults.dictionary(forKey: Self.answersKey)?[id] as? String)
+    }
+
+    public func setAnswer(_ hardware: FirmwareHardware?, for watch: ConnectedWatchIdentity) {
+        guard let id = watch.watchId else { return }
+        var answers = defaults.dictionary(forKey: Self.answersKey) ?? [:]
+        answers[id] = hardware?.hwrev
+        defaults.set(answers, forKey: Self.answersKey)
     }
 }

@@ -24,6 +24,7 @@ struct SettingsWatchScreen: View {
     /// the download on its own instead of needing a second tap.
     @State private var updateAwaitingDownload = false
     @State private var confirmUpdate = false
+    @State private var askWhichWatch = false
     @State private var showOpenInMenu = false
     @State private var showNoOpenerAlert = false
     /// The result of the last hand-off from this screen. Cleared by the next tap.
@@ -83,7 +84,7 @@ struct SettingsWatchScreen: View {
         // refreshes the same model) must not blank the answer and take the Update Watch row,
         // and the Open In menu anchored to it, away mid-flow.
         .task { if firmware.availability == nil { await firmware.refresh() } }
-        .onChange(of: watch.firmwareRevision) { firmware.reevaluate() }
+        .onChange(of: watch.identity) { firmware.reevaluate() }
         .onChange(of: firmware.download) { _, download in
             guard updateAwaitingDownload, !download.isBusy else { return }
             updateAwaitingDownload = false
@@ -190,6 +191,22 @@ struct SettingsWatchScreen: View {
                     subtitle: Copy.FirmwareInstall.settingsRowLine
                 ) {
                     showFirmwareInstall = true
+                }
+            } else if firmware.availability == .watchUnknown {
+                TintActionRow(
+                    title: Copy.Firmware.chooseWatch, subtitle: Copy.Firmware.chooseWatchLine
+                ) {
+                    askWhichWatch = true
+                }
+                .confirmationDialog(
+                    Copy.FirmwareInstall.whichWatchTitle, isPresented: $askWhichWatch,
+                    titleVisibility: .visible
+                ) {
+                    ForEach(FirmwareHardware.choices, id: \.self) { hardware in
+                        Button(hardware.displayName ?? hardware.hwrev) {
+                            firmware.chooseWatch(hardware)
+                        }
+                    }
                 }
             } else if let update = offeredUpdate {
                 TintActionRow(

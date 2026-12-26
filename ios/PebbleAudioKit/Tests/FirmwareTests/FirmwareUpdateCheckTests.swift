@@ -22,10 +22,10 @@ struct FirmwareUpdateCheckTests {
         )
     }
 
-    @Test("With nothing known about the watch, the newest release is offered but not pushed")
+    @Test("With nothing known about what is installed, the newest release is offered but not pushed")
     func unknownInstalled() throws {
         let feed = FirmwareFeed(releases: [try release("4.9"), try release("4.10")])
-        let result = FirmwareUpdateCheck.evaluate(feed: feed)
+        let result = FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT)
         #expect(result == .available(try release("4.10")))
         // `.available` is an offer, not a claim that it is an upgrade — it must not badge.
         #expect(result.isUpdate == false)
@@ -35,7 +35,7 @@ struct FirmwareUpdateCheckTests {
     func update() throws {
         let feed = FirmwareFeed(releases: [try release("4.36.1")])
         let installed = try #require(FirmwareVersion("4.36.0"))
-        let result = FirmwareUpdateCheck.evaluate(feed: feed, installed: installed)
+        let result = FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT, installed: installed)
         #expect(result == .update(try release("4.36.1"), from: installed))
         #expect(result.isUpdate)
     }
@@ -44,7 +44,7 @@ struct FirmwareUpdateCheckTests {
     func upToDate() throws {
         let feed = FirmwareFeed(releases: [try release("v4.36")])
         let installed = try #require(FirmwareVersion("4.36.0"))
-        let result = FirmwareUpdateCheck.evaluate(feed: feed, installed: installed)
+        let result = FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT, installed: installed)
         #expect(result == .upToDate(try release("v4.36"), installed: installed))
         #expect(result.isUpdate == false)
     }
@@ -53,7 +53,7 @@ struct FirmwareUpdateCheckTests {
     func installedIsNewer() throws {
         let feed = FirmwareFeed(releases: [try release("4.36.1")])
         let installed = try #require(FirmwareVersion("4.37.0"))
-        let result = FirmwareUpdateCheck.evaluate(feed: feed, installed: installed)
+        let result = FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT, installed: installed)
         #expect(result == .installedIsNewer(try release("4.36.1"), installed: installed))
         #expect(result.isUpdate == false)
     }
@@ -61,35 +61,39 @@ struct FirmwareUpdateCheckTests {
     @Test("Prereleases are invisible unless asked for")
     func prereleasesAreOptIn() throws {
         let feed = FirmwareFeed(releases: [try release("4.36.1"), try release("4.37.0-rc.1", prerelease: true)])
-        #expect(FirmwareUpdateCheck.evaluate(feed: feed).release?.version.raw == "4.36.1")
+        #expect(FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT).release?.version.raw == "4.36.1")
         #expect(
-            FirmwareUpdateCheck.evaluate(feed: feed, includePrereleases: true).release?.version.raw
+            FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT, includePrereleases: true).release?.version.raw
                 == "4.37.0-rc.1"
         )
     }
 
     @Test("An empty or entirely-prerelease feed offers nothing")
     func noReleases() throws {
-        #expect(FirmwareUpdateCheck.evaluate(feed: FirmwareFeed(releases: [])) == .noReleases)
+        #expect(FirmwareUpdateCheck.evaluate(feed: FirmwareFeed(releases: []), hardware: .obelixPVT) == .noReleases)
         let onlyPre = FirmwareFeed(releases: [try release("4.37.0-rc.1", prerelease: true)])
-        #expect(FirmwareUpdateCheck.evaluate(feed: onlyPre) == .noReleases)
+        #expect(FirmwareUpdateCheck.evaluate(feed: onlyPre, hardware: .obelixPVT) == .noReleases)
     }
 
-    @Test("A known board filters; an unknown board does not hide everything")
-    func boardFiltering() throws {
-        let feed = FirmwareFeed(releases: [
-            try release("4.36.1", board: "obelix"),
-            try release("4.40.0", board: "asterix"),
-        ])
-        // The app does not know the board today, so nothing is filtered and the newest wins.
-        // The screen names the board it is offering — that is what keeps this honest.
-        #expect(FirmwareUpdateCheck.evaluate(feed: feed).release?.board == FirmwareBoard("asterix"))
-        // When a board IS known, only that board's builds are candidates.
-        #expect(
-            FirmwareUpdateCheck.evaluate(feed: feed, board: .pebbleTime2).release?.version.raw
-                == "4.36.1"
-        )
-        #expect(FirmwareUpdateCheck.evaluate(feed: feed, board: FirmwareBoard("nothing")) == .noReleases)
+    @Test("A watch is offered only the build for its own hardware, and an unknown one is asked about")
+    func hardwareFiltering() throws {
+        let feed = try FirmwareFeed.decode(firmwareFixture("feed_two_boards.json"))
+        func offer(_ hardware: FirmwareHardware?) -> FirmwareAvailability {
+            FirmwareUpdateCheck.evaluate(feed: feed, hardware: hardware)
+        }
+        #expect(offer(.obelixPVT).release?.hardware == .obelixPVT)
+        // Not the newer Time 2 build, and not the one that names no hardware.
+        #expect(offer(.getafixDVT2).release?.version.raw == "v4.48.0-1690-g5d4c3b2a1")
+        // The other revision of the same watch has nothing built for it.
+        #expect(offer(.getafixDVT) == .noReleases)
+        #expect(offer(nil) == .watchUnknown)
+        #expect(offer(nil).release == nil)
+        // A feed from before the Round 2 has nothing for one.
+        let old = try FirmwareFeed.decode(firmwareFixture("feed_valid.json"))
+        #expect(FirmwareUpdateCheck.evaluate(feed: old, hardware: .getafixDVT2) == .noReleases)
+        #expect(FirmwareUpdateCheck.evaluate(feed: old, hardware: .obelixPVT).release != nil)
+        // With nothing published there is nothing to ask about.
+        #expect(FirmwareUpdateCheck.evaluate(feed: FirmwareFeed(releases: []), hardware: nil) == .noReleases)
     }
 
     @Test("Version wins over publish date; the date only breaks a version tie")
@@ -101,24 +105,23 @@ struct FirmwareUpdateCheckTests {
             try release("4.9", publishedAt: new),
             try release("4.10", publishedAt: old),
         ])
-        #expect(FirmwareUpdateCheck.evaluate(feed: feed).release?.version.raw == "4.10")
+        #expect(FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT).release?.version.raw == "4.10")
 
         let tie = FirmwareFeed(releases: [
-            try release("4.10", board: "obelix", publishedAt: old),
-            try release("4.10", board: "asterix", publishedAt: new),
+            try release("4.10", publishedAt: old),
+            try release("4.10", publishedAt: new),
         ])
-        #expect(FirmwareUpdateCheck.evaluate(feed: tie).release?.board == FirmwareBoard("asterix"))
+        #expect(FirmwareUpdateCheck.evaluate(feed: tie, hardware: .obelixPVT).release?.publishedAt == new)
     }
 
     @Test("The decision over the real fixture feed")
     func overFixture() throws {
         let feed = try FirmwareFeed.decode(firmwareFixture("feed_valid.json"))
-        // Newest non-prerelease is 4.36.1 (two boards publish it; either is version-correct).
-        let offered = try #require(FirmwareUpdateCheck.evaluate(feed: feed).release)
+        let offered = try #require(FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT).release)
         #expect(offered.version.raw == "v4.36.1")
 
         let installed = try #require(FirmwareVersion("v4.10"))
-        let result = FirmwareUpdateCheck.evaluate(feed: feed, board: .pebbleTime2, installed: installed)
+        let result = FirmwareUpdateCheck.evaluate(feed: feed, hardware: .obelixPVT, installed: installed)
         #expect(result.isUpdate)
         #expect(result.release?.version.raw == "v4.36.1")
         #expect(result.release?.board == .pebbleTime2)

@@ -1,5 +1,6 @@
 import AppDB
 import CompanionRuntime
+import Firmware
 import Foundation
 import Intelligence
 import Observation
@@ -57,6 +58,8 @@ protocol WatchStatusSource: AnyObject {
     /// The exact build ("v4.41.0-678-g49b06928d") from the watch's Device Information Service.
     /// Nil until it has been read. `firmwareVersion` is major.minor.patch only.
     var firmwareRevision: String? { get }
+    /// Everything known about which watch this is, for offering it the right firmware.
+    var identity: ConnectedWatchIdentity { get }
     /// The watch's own reported state — approved vocabulary ("Recording", "Paused", …).
     var watchReports: String { get }
     var isConnected: Bool { get }
@@ -72,10 +75,19 @@ protocol WatchStatusSource: AnyObject {
 @MainActor
 @Observable
 final class MockWatchStatusSource: WatchStatusSource {
-    var deviceName = "Pebble Time 2"
+    var deviceName = "Pebble 4F21"
     var batteryPercent: Int? = 78
     var firmwareVersion: String? = "v4.36"
     var firmwareRevision: String? = "v4.36.0-12-g1a2b3c4d5"
+    /// `-demo.watch getafix_dvt2` stages a Pebble Round 2, and `-demo.watch unknown` a watch that
+    /// has not said which one it is.
+    var identity: ConnectedWatchIdentity {
+        let staged = UserDefaults.standard.string(forKey: "demo.watch") ?? "obelix_pvt"
+        return ConnectedWatchIdentity(
+            watchId: "demo-\(staged)", hardwareRevision: staged == "unknown" ? nil : staged,
+            firmwareRevision: needsAudioFirmware ? nil : firmwareRevision
+        )
+    }
     var watchReports = Copy.Status.recording
     var isConnected = true
     /// `-demo.needsFirmware` stages a watch whose audio firmware was replaced.

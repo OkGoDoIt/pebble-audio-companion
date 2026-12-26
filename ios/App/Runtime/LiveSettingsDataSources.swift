@@ -2,6 +2,7 @@ import AppDB
 import CompanionRuntime
 import Contacts
 import EventKit
+import Firmware
 import Foundation
 import Intelligence
 import LiveAudio
@@ -245,6 +246,11 @@ final class LiveWatchStatusSource: WatchStatusSource {
     private(set) var watchReports = watchServiceStateLabel(nil)
     private(set) var isConnected = false
     private(set) var needsAudioFirmware = false
+    /// Only the build so far, so the firmware screens ask which watch this is, and have nothing
+    /// to remember the answer by. The rest is the link's and the watch registry's to give.
+    var identity: ConnectedWatchIdentity {
+        ConnectedWatchIdentity(firmwareRevision: firmwareRevision)
+    }
 
     init(composition: AppComposition) {
         self.composition = composition
@@ -296,7 +302,7 @@ final class LiveWatchStatusSource: WatchStatusSource {
                 batteryPercent = percent
             }
         }
-        // The watch's own advertised name ("Pebble Time 2 4F21"), so someone with two watches
+        // The watch's own advertised name ("Pebble 4F21"), so someone with two watches
         // can tell which one is bound. It falls back to the generic word only while no watch
         // has ever been seen — never as a stand-in for one that has.
         Task { [weak self] in

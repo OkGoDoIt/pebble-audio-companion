@@ -56,7 +56,7 @@ struct FirmwareUpdateModelTests {
         fetcher: any FirmwareFeedFetching,
         downloader: any FirmwareAssetDownloading = StubDownloader(bytes: Data()),
         staging: FirmwareStagingArea,
-        handoffLog: any FirmwareHandoffLogging = InMemoryFirmwareHandoffLog(),
+        handoffLog: (any FirmwareHandoffLogging)? = nil,
         watchReported: String? = nil
     ) -> FirmwareUpdateModel {
         FirmwareUpdateModel(
@@ -64,10 +64,25 @@ struct FirmwareUpdateModelTests {
             fetcher: fetcher,
             downloader: downloader,
             staging: staging,
-            handoffLog: handoffLog,
+            handoffLog: handoffLog ?? log(),
             cache: nil,
-            watchReportedVersion: { watchReported }
+            watch: { Self.time2(running: watchReported) }
         )
+    }
+
+    private static func time2(running build: String? = nil) -> ConnectedWatchIdentity {
+        ConnectedWatchIdentity(
+            watchId: "time-2", hardwareRevision: "obelix_pvt", firmwareRevision: build
+        )
+    }
+
+    /// A store of its own for each test. `last` is the hand-off a Time 2 starts with.
+    private func log(_ last: FirmwareHandoff? = nil) -> UserDefaultsFirmwareHandoffLog {
+        let log = UserDefaultsFirmwareHandoffLog(
+            defaults: UserDefaults(suiteName: "fw-model-\(UUID().uuidString)")!
+        )
+        if let last { log.record(last, for: Self.time2()) }
+        return log
     }
 
     @Test("With no feed configured the whole feature is inert — and never calls the network")
@@ -91,7 +106,7 @@ struct FirmwareUpdateModelTests {
         #expect(subject.availability == .notConfigured)
     }
 
-    @Test("A fetched feed with nothing known offers the newest build")
+    @Test("A fetched feed with nothing known about the build offers the newest build")
     func offersNewest() async throws {
         let directory = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -109,7 +124,7 @@ struct FirmwareUpdateModelTests {
     func watchReportedWins() async throws {
         let directory = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let log = InMemoryFirmwareHandoffLog(
+        let handoffs = log(
             FirmwareHandoff(
                 releaseId: "obelix/v4.10", version: "v4.10", board: "obelix",
                 handedOffAt: Date(), destination: .openedInApp,
@@ -119,7 +134,7 @@ struct FirmwareUpdateModelTests {
         let subject = model(
             fetcher: StubFetcher(result: .success(try feed())),
             staging: FirmwareStagingArea(directory: directory),
-            handoffLog: log,
+            handoffLog: handoffs,
             watchReported: "v4.36.1"
         )
         #expect(subject.known?.source == .watchReported)
@@ -136,7 +151,7 @@ struct FirmwareUpdateModelTests {
         let directory = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let at = Date(timeIntervalSince1970: 1_780_000_000)
-        let log = InMemoryFirmwareHandoffLog(
+        let handoffs = log(
             FirmwareHandoff(
                 releaseId: "obelix/v4.10", version: "v4.10", board: "obelix", handedOffAt: at
             )
@@ -144,7 +159,7 @@ struct FirmwareUpdateModelTests {
         let subject = model(
             fetcher: StubFetcher(result: .success(try feed())),
             staging: FirmwareStagingArea(directory: directory),
-            handoffLog: log
+            handoffLog: handoffs
         )
         #expect(subject.known?.source == .handedOff(at))
         #expect(subject.known?.isFromWatch == false)
@@ -156,7 +171,7 @@ struct FirmwareUpdateModelTests {
     func savingToFilesFormsNoBelief() async throws {
         let directory = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let log = InMemoryFirmwareHandoffLog(
+        let handoffs = log(
             FirmwareHandoff(
                 releaseId: "obelix/v4.36.1", version: "v4.36.1", board: "obelix",
                 handedOffAt: Date(), destination: .savedToFiles
@@ -165,7 +180,7 @@ struct FirmwareUpdateModelTests {
         let subject = model(
             fetcher: StubFetcher(result: .success(try feed())),
             staging: FirmwareStagingArea(directory: directory),
-            handoffLog: log
+            handoffLog: handoffs
         )
         // Exporting a file says nothing about the watch, so the offer must still stand.
         #expect(subject.known == nil)
@@ -293,20 +308,21 @@ struct FirmwareUpdateModelTests {
     func handoffUpdatesTheOffer() async throws {
         let directory = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let log = InMemoryFirmwareHandoffLog()
+        let handoffs = log()
         let subject = model(
             fetcher: StubFetcher(result: .success(try feed())),
             staging: FirmwareStagingArea(directory: directory),
-            handoffLog: log
+            handoffLog: handoffs
         )
         await subject.refresh()
         let offered = try #require(subject.availability?.release)
 
+        subject.startDownload()
         subject.recordHandoff(
-            of: offered, destination: .openedInApp, openedIn: PebbleAppHandoff.bundleIdentifier
+            destination: .openedInApp, openedIn: PebbleAppHandoff.bundleIdentifier
         )
-        #expect(log.last?.version == offered.version.raw)
-        #expect(PebbleAppHandoff.isPebbleApp(log.last?.openedIn))
+        #expect(handoffs.last(for: Self.time2())?.version == offered.version.raw)
+        #expect(PebbleAppHandoff.isPebbleApp(handoffs.last(for: Self.time2())?.openedIn))
         #expect(subject.availability?.isUpdate == false)
         if case .upToDate = try #require(subject.availability) {} else {
             Issue.record("expected up-to-date after handing over the offered build")
@@ -327,9 +343,9 @@ struct FirmwareUpdateModelTests {
             fetcher: StubFetcher(result: .success(try feed())),
             downloader: StubDownloader(bytes: Data()),
             staging: FirmwareStagingArea(directory: directory),
-            handoffLog: InMemoryFirmwareHandoffLog(),
+            handoffLog: log(),
             cache: nil,
-            watchReportedVersion: { box.value }
+            watch: { Self.time2(running: box.value) }
         )
         await subject.refresh()
         #expect(subject.availability?.isUpdate == false)  // nothing known yet
@@ -340,8 +356,9 @@ struct FirmwareUpdateModelTests {
 
         // A hand-off does not outrank the watch: until it reports the new build, the offer stands.
         let offered = try #require(subject.availability?.release)
+        subject.startDownload()
         subject.recordHandoff(
-            of: offered, destination: .openedInApp, openedIn: PebbleAppHandoff.bundleIdentifier
+            destination: .openedInApp, openedIn: PebbleAppHandoff.bundleIdentifier
         )
         #expect(subject.availability?.isUpdate == true)
 
@@ -359,11 +376,156 @@ struct FirmwareUpdateModelTests {
         #expect(!PebbleAppHandoff.isPebbleApp("dev.audiocompanion.app"))
     }
 
+    // MARK: Two watches
+
+    private static let round2 = ConnectedWatchIdentity(
+        watchId: "round-2", hardwareRevision: "getafix_dvt2"
+    )
+
+    /// A build of each watch, with real digests over one set of bytes.
+    private func bothReleases(_ bytes: Data, in directory: URL) throws -> FirmwareFeed {
+        let digest = try FirmwareChecksum.sha256Hex(ofFileAt: try writeTemp(bytes, in: directory))
+        func release(_ board: FirmwareBoard, _ hardware: FirmwareHardware) throws -> FirmwareRelease {
+            FirmwareRelease(
+                version: try #require(FirmwareVersion("v4.48.0-1700-g1a2b3c4d5")), board: board,
+                hardware: hardware, assetURL: URL(string: "https://example.invalid/fw.pbz")!,
+                sizeBytes: Int64(bytes.count), sha256: digest
+            )
+        }
+        return FirmwareFeed(releases: [
+            try release(.pebbleTime2, .obelixPVT), try release(.pebbleRound2, .getafixDVT2),
+        ])
+    }
+
+    @Test("Another watch connecting takes back the file that was ready for the first")
+    func watchSwap() async throws {
+        let directory = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bytes = Data("PK\u{03}\u{04} pretend pbz".utf8)
+        let box = WatchBox(Self.time2())
+        let handoffs = log()
+        let subject = FirmwareUpdateModel(
+            source: URL(string: "https://example.invalid/firmware.json"),
+            fetcher: StubFetcher(result: .success(try bothReleases(bytes, in: directory))),
+            downloader: StubDownloader(bytes: bytes),
+            staging: FirmwareStagingArea(directory: directory.appendingPathComponent("staged")),
+            handoffLog: handoffs, cache: nil, watch: { box.value }
+        )
+        await subject.refresh()
+        subject.startDownload()
+        try await settle { subject.download.verifiedFile != nil }
+        #expect(subject.download.verifiedFile?.lastPathComponent.hasSuffix("-obelix.pbz") == true)
+
+        box.value = Self.round2
+        subject.reevaluate()
+        #expect(subject.availability?.release?.hardware == .getafixDVT2)
+        #expect(subject.download == .idle)
+
+        // The iOS menu was already open on the Time 2's file: that is what was sent, and to it.
+        subject.recordHandoff(openedIn: PebbleAppHandoff.bundleIdentifier)
+        #expect(handoffs.last(for: Self.time2())?.releaseId.hasPrefix("obelix/") == true)
+        #expect(handoffs.last(for: Self.round2) == nil)
+        #expect(subject.lastHandoff == nil)
+
+        subject.startDownload()
+        try await settle { subject.download.verifiedFile != nil }
+        #expect(subject.download.verifiedFile?.lastPathComponent.hasSuffix("-getafix_dvt2.pbz") == true)
+        // The same watch reporting its build is not a change of watch.
+        box.value.firmwareRevision = "v4.48.0-1690-g5d4c3b2a1"
+        subject.reevaluate()
+        #expect(subject.availability?.isUpdate == true)
+        #expect(subject.download.verifiedFile != nil)
+    }
+
+    @Test("A watch that has not named itself is offered nothing until its owner does")
+    func unknownWatchIsAskedAbout() async throws {
+        let directory = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handoffs = log()
+        let feed = try FirmwareFeed.decode(firmwareFixture("feed_two_boards.json"))
+        func model(_ box: WatchBox) -> FirmwareUpdateModel {
+            FirmwareUpdateModel(
+                source: URL(string: "https://example.invalid/firmware.json"),
+                fetcher: StubFetcher(result: .success(feed)),
+                downloader: StubDownloader(bytes: Data()),
+                staging: FirmwareStagingArea(directory: directory),
+                handoffLog: handoffs, cache: nil, watch: { box.value }
+            )
+        }
+        let box = WatchBox(ConnectedWatchIdentity(watchId: "quiet", hardwareRevision: ""))
+        let subject = model(box)
+        await subject.refresh()
+        #expect(subject.availability == .watchUnknown)
+        subject.startDownload()
+        #expect(subject.download == .idle)
+
+        subject.chooseWatch(.getafixDVT2)
+        #expect(subject.availability?.release?.hardware == .getafixDVT2)
+        #expect(subject.isHardwareAnswered)
+        // Remembered for that watch, and for no other.
+        let later = model(box)
+        await later.refresh()
+        #expect(later.availability?.release?.hardware == .getafixDVT2)
+        let stranger = model(WatchBox(ConnectedWatchIdentity(watchId: "stranger")))
+        await stranger.refresh()
+        #expect(stranger.availability == .watchUnknown)
+
+        // Sent on that answer, the build counts as this watch's until the answer is taken back:
+        // then it was another watch's file, whatever its version, and the question returns.
+        subject.startDownload()
+        subject.recordHandoff(openedIn: PebbleAppHandoff.bundleIdentifier)
+        #expect(subject.known?.version.raw == "v4.48.0-1690-g5d4c3b2a1")
+        subject.chooseWatch(nil)
+        #expect(subject.known == nil)
+        #expect(subject.availability == .watchUnknown)
+
+        // The watch's own word settles it for good.
+        subject.chooseWatch(.getafixDVT2)
+        box.value.hardwareRevision = "obelix_pvt"
+        subject.reevaluate()
+        #expect(subject.availability?.release?.hardware == .obelixPVT)
+        #expect(!subject.isHardwareAnswered)
+
+        // A watch there is nothing to remember by is asked about again next time.
+        let unnamed = WatchBox(ConnectedWatchIdentity())
+        let once = model(unnamed)
+        await once.refresh()
+        once.chooseWatch(.obelixPVT)
+        #expect(once.availability?.release?.hardware == .obelixPVT)
+        let again = model(unnamed)
+        await again.refresh()
+        #expect(again.availability == .watchUnknown)
+    }
+
+    @Test("The one record from before the Round 2 is the Time 2's, and nobody else's")
+    func singleRecordMigrates() throws {
+        let defaults = UserDefaults(suiteName: "fw-model-\(UUID().uuidString)")!
+        let old = FirmwareHandoff(
+            releaseId: "obelix/v4.10", version: "v4.10", board: "obelix",
+            handedOffAt: Date(timeIntervalSince1970: 1_780_000_000)
+        )
+        defaults.set(try JSONEncoder().encode(old), forKey: "firmwareLastHandoff")
+        let handoffs = UserDefaultsFirmwareHandoffLog(defaults: defaults)
+        #expect(handoffs.last(for: Self.time2()) == old)
+        #expect(handoffs.last(for: Self.round2) == nil)
+        #expect(handoffs.last(for: ConnectedWatchIdentity(watchId: "quiet")) == nil)
+
+        // Cleared from the screen, it does not come back.
+        handoffs.forget(for: Self.time2())
+        #expect(handoffs.last(for: Self.time2()) == nil)
+    }
+
     // MARK: Helpers
 
     @MainActor
     private final class ReportedBox {
         var value: String?
+    }
+
+    @MainActor
+    private final class WatchBox {
+        var value: ConnectedWatchIdentity
+        init(_ value: ConnectedWatchIdentity) { self.value = value }
     }
 
     private func writeTemp(_ bytes: Data, in directory: URL) throws -> URL {

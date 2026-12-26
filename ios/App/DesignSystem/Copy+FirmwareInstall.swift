@@ -17,8 +17,9 @@ import Firmware
 //   percentage, or a confirmed install before the watch says so).
 // - **Tapping Install is the consent.** The screen says everything the Settings dialog says,
 //   so there is no second "are you sure" between the button and the iOS menu.
-// - **Pebble Time 2 is what the firmware is built for, never what the watch is claimed to be.**
-//   Nothing the app can read before the install names the model.
+// - **A watch gets the firmware for its own hardware, and one that has not named itself is asked
+//   about.** Watches are called by the name on the box. The hardware revision that decides which
+//   file fits is never shown: nothing on the watch lets a person check it.
 extension Copy {
     enum FirmwareInstall {
 
@@ -36,7 +37,7 @@ extension Copy {
         static let microphoneTitle = "Microphone off until you allow it"
         static let microphoneLine = "Your watch asks before this phone can record."
 
-        /// "Built for Pebble Time 2 · v4.41.0-678 · 3.5 MB" — the facts a careful reader checks,
+        /// "Built for Pebble Round 2 · v4.41.0-678 · 3.5 MB" — the facts a careful reader checks,
         /// in one line under the reasons.
         static func buildLine(_ release: FirmwareRelease) -> String {
             var parts = ["Built for \(release.board.displayName ?? release.board.id)"]
@@ -49,7 +50,22 @@ extension Copy {
         static let install = "Install Firmware"
         static let installMyself = "Install It Myself"
         static let checking = "Checking for the firmware…"
-        static let noRelease = "No firmware is published yet."
+        static let noRelease = Copy.Firmware.noReleases
+
+        // ─── Which watch ─────────────────────────────────────────────────────
+
+        /// Asked only when the watch has not said, and before anything else on the screen.
+        static let whichWatchTitle = "Which watch do you have?"
+        static let whichWatchLine = "Pebble Audio has firmware for these two."
+        /// What tells the two apart on a wrist.
+        static func watchShape(_ hardware: FirmwareHardware) -> String {
+            hardware == .getafixDVT2 ? "Round screen" : "Rectangular screen"
+        }
+        /// Under an offer that rests on that answer.
+        static let changeWatch = "Change Watch"
+        static func sentFor(_ release: FirmwareRelease) -> String {
+            "Sent for \(release.board.displayName ?? release.board.id)."
+        }
 
         // ─── While the iOS menu is up ────────────────────────────────────────
 
