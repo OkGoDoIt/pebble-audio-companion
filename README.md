@@ -2,7 +2,7 @@
 
 A third-party Android/iOS companion app that receives background microphone audio from a
 Pebble-class watch running custom firmware, stores it durably, transcribes it, and runs
-user-controlled AI processing.
+user-controlled AI processing. There is firmware for the Pebble Time 2 and the Pebble Round 2.
 
 The watch keeps working normally with the **unmodified official Core Devices Pebble app**;
 this app is a separate, dedicated audio receiver. The firmware side lives on the
