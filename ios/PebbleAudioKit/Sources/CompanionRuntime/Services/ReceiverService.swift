@@ -727,10 +727,12 @@ public actor ReceiverService {
 
     // --- teardown helpers used by destructive flows --------------------------------------------
 
-    /// Local revoke: forget the binding so the next connection re-consents on the watch.
+    /// Local revoke: forget the binding so the next connection re-consents on the watch, and
+    /// forget which watch it was, so the next setup may be for a different one.
     public func revokeReceiverLocally() async {
         stop()
         link.disconnect()
+        link.forgetWatch()
         await resumeStore.clear()
     }
 

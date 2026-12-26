@@ -275,6 +275,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// Joins the existing system link when possible:
     /// retrieveConnectedPeripherals(withServices:) -> connect(); otherwise a pending connect()
     /// on the stored peripheral identifier. Scanning is a foreground-only onboarding fallback.
+    /// Once a watch has accepted this phone, only that one is used; see `WatchPeerChoice`.
     public func connect() {
         onDelegateQueue { [self] in
             // Single CBCentralManager for the process; creating it here on the delegate queue
@@ -565,12 +566,9 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
 
     // --- connect path --------------------------------------------------------------------------
 
+    /// Dials the watch this link belongs to; see `WatchPeerChoice` for which one that is.
     private func connectWhenPoweredOn(_ manager: CBCentralManager) {
-        // Prefer a peripheral CoreBluetooth reports as *currently connected* (system already
-        // holds the ACL, e.g. the official Pebble app is connected) over a stored identifier. A
-        // stored identifier resolves to a CBPeripheral even when the watch is unreachable, and
-        // connecting to it pends forever with no error — the most likely cause of a stuck
-        // "Connecting".
+        let stored = restoredPeripheral(manager)
         let connected = connectedPeripherals(
             manager,
             serviceUUIDs: [
@@ -578,32 +576,28 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
                 AudioCompanionGattIds.pebblePairingServiceUUID.raw,
             ]
         )
-        if let existing = connected.first(where: { $0.isLikelyPebble }) ?? connected.first {
-            log("connectWhenPoweredOn: using currently-connected peripheral \(existing.name ?? existing.identifier.uuidString)")
-            connectPeripheral(manager, existing)
-            return
+        var otherConnected: [CBPeripheral] = []
+        let choice = WatchPeerChoice.choose(
+            bound: recognizablePeer(stored: stored),
+            stored: stored?.identifier,
+            connected: connected.map(\.peer)
+        ) {
+            otherConnected = connectedPeripherals(
+                manager,
+                serviceUUIDs: [
+                    AudioCompanionGattIds.deviceInformationServiceUUID.raw,
+                    AudioCompanionGattIds.batteryServiceUUID.raw,
+                ]
+            )
+            return otherConnected.map(\.peer)
         }
-
-        if let stored = restoredPeripheral(manager) {
-            log("connectWhenPoweredOn: using stored peripheral \(stored.identifier.uuidString)")
-            connectPeripheral(manager, stored)
-            return
-        }
-
-        // Device Information and Battery are too generic to pick blindly: AirPods, keyboards,
-        // and other nearby devices may expose them. Use them only when iOS gives us a
-        // Pebble-looking name, otherwise fall back to the explicit foreground scan below.
-        let namedPebble = connectedPeripherals(
-            manager,
-            serviceUUIDs: [
-                AudioCompanionGattIds.deviceInformationServiceUUID.raw,
-                AudioCompanionGattIds.batteryServiceUUID.raw,
-            ]
-        ).first { $0.isLikelyPebble }
-        if let namedPebble {
-            log("connectWhenPoweredOn: using named Pebble \(namedPebble.name ?? "?")")
-            connectPeripheral(manager, namedPebble)
-        } else {
+        let known = connected + otherConnected + [stored].compactMap { $0 }
+        switch choice {
+        case .connected(let id), .stored(let id):
+            guard let target = known.first(where: { $0.identifier == id }) else { return }
+            log("connectWhenPoweredOn: using \(choice)")
+            connectPeripheral(manager, target)
+        case .scan:
             log("connectWhenPoweredOn: no known peripheral; scanning")
             hasPendingConnect = true
             manager.scanForPeripherals(
@@ -638,7 +632,57 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         return manager.retrievePeripherals(withIdentifiers: [uuid]).first
     }
 
+    /// The watch this link belongs to: the last one dialled, once it has accepted this phone.
+    /// Until then the link is free to take another, or a first try at the wrong watch would be
+    /// the only watch it could ever reach.
+    private var boundPeer: WatchPeer? {
+        guard !defaults.bool(forKey: Self.keyPeripheralUnconfirmed),
+              let uuidString = defaults.string(forKey: Self.keyPeripheralIdentifier),
+              let uuid = UUID(uuidString: uuidString)
+        else { return nil }
+        return WatchPeer(id: uuid, name: defaults.string(forKey: Self.keyPeripheralName))
+    }
+
+    /// `boundPeer` for looking a watch up. An identifier this phone no longer knows, with no name
+    /// beside it, recognizes nothing, so it must not keep the link from finding a watch.
+    private func recognizablePeer(stored: CBPeripheral?) -> WatchPeer? {
+        guard let peer = boundPeer else { return nil }
+        return stored == nil && peer.name == nil ? nil : peer
+    }
+
+    /// Whether a Core Bluetooth callback is about the watch this link is using. Callbacks for any
+    /// other one, such as a cancelled attempt answering late, must not touch the link.
+    private func isOurs(_ candidate: CBPeripheral) -> Bool {
+        if let peripheral { return candidate.identifier == peripheral.identifier }
+        return WatchPeerChoice.accepts(candidate.peer, bound: boundPeer)
+    }
+
+    /// See `AudioGattLink.watchAcceptedPhone`.
+    public func watchAcceptedPhone() {
+        onDelegateQueue { [self] in
+            guard defaults.object(forKey: Self.keyPeripheralUnconfirmed) != nil else { return }
+            defaults.removeObject(forKey: Self.keyPeripheralUnconfirmed)
+            log("this link now belongs to \(deviceName.value ?? "this watch")")
+        }
+    }
+
+    /// See `AudioGattLink.forgetWatch`. The peripheral itself is left for `disconnect()` and its
+    /// callback to settle; only what a later connect would go by is dropped here.
+    public func forgetWatch() {
+        onDelegateQueue { [self] in
+            log("forgetting the remembered watch")
+            defaults.removeObject(forKey: Self.keyPeripheralIdentifier)
+            defaults.removeObject(forKey: Self.keyPeripheralName)
+            defaults.removeObject(forKey: Self.keyPeripheralUnconfirmed)
+            if deviceName.value != nil { deviceName.value = nil }
+        }
+    }
+
     private func connectPeripheral(_ manager: CBCentralManager, _ target: CBPeripheral) {
+        if let previous = peripheral, previous.identifier != target.identifier {
+            previous.delegate = nil
+            manager.cancelPeripheralConnection(previous)
+        }
         peripheral = target
         target.delegate = self
         rememberPeripheral(target)
@@ -651,6 +695,9 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// leaves `name` nil on a peripheral it has only just retrieved by identifier, so the last
     /// name we saw is kept rather than overwritten with nil.
     private func rememberPeripheral(_ target: CBPeripheral) {
+        if !(boundPeer.map { WatchPeerChoice.accepts(target.peer, bound: $0) } ?? false) {
+            defaults.set(true, forKey: Self.keyPeripheralUnconfirmed)
+        }
         defaults.set(target.identifier.uuidString, forKey: Self.keyPeripheralIdentifier)
         publishName(target.name)
     }
@@ -1014,6 +1061,9 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
 
     private static let keyPeripheralIdentifier = "ios_audio_companion_peripheral_identifier"
     private static let keyPeripheralName = "ios_audio_companion_peripheral_name"
+    /// Set from dialling a new watch until it accepts this phone. Absent on every phone set up
+    /// before it existed, whose watch did.
+    private static let keyPeripheralUnconfirmed = "ios_audio_companion_peripheral_unconfirmed"
 
     /// Stable, greppable prefix for the live device log.
     private static let logTag = "[AudioGattLink]"
@@ -1100,12 +1150,20 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         guard central === centralManager else { return }
         onStateRestored()
         let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]
-        guard let restored = peripherals?.first else { return }
-        log("willRestoreState restored peripheral \(restored.identifier.uuidString) (\(peripherals?.count ?? 0) total)")
+        guard let peripherals, !peripherals.isEmpty else { return }
         wantConnected = true
-        peripheral = restored
-        restored.delegate = self
-        rememberPeripheral(restored)
+        // Only the watch this link belongs to. Any other is left alone: iOS hands back every
+        // connection the last process had, and adopting the first would change watches.
+        let bound = boundPeer
+        if let restored = peripherals.first(where: { $0.identifier == bound?.id })
+            ?? peripherals.first(where: { WatchPeerChoice.accepts($0.peer, bound: bound) }) {
+            log("willRestoreState restored peripheral \(restored.identifier.uuidString) (\(peripherals.count) total)")
+            peripheral = restored
+            restored.delegate = self
+            rememberPeripheral(restored)
+        } else {
+            log("willRestoreState: none of \(peripherals.count) is this link's watch")
+        }
         // A restoration relaunch is a background wake with nobody watching, so the connect is left
         // pending rather than watchdogged into a dead end.
         enterConnecting("restore", automatic: true)
@@ -1140,6 +1198,15 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        // Keep looking when it is not the watch this link belongs to.
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let found = WatchPeer(id: peripheral.identifier, name: advertisedName ?? peripheral.name)
+        guard WatchPeerChoice.accepts(
+            found, bound: recognizablePeer(stored: restoredPeripheral(central))
+        ) else {
+            log("didDiscoverPeripheral \(found.name ?? "?"); not this link's watch, still scanning")
+            return
+        }
         log("didDiscoverPeripheral \(peripheral.name ?? "?") rssi=\(RSSI); connecting")
         central.stopScan()
         self.peripheral = peripheral
@@ -1148,12 +1215,17 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         // The advertisement carries a name even when the peripheral object has not resolved one
         // yet, which is the usual case on the very first pairing — exactly when Settings most
         // needs to name the watch it just found.
-        publishName(advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        publishName(advertisedName)
         hasPendingConnect = true
         central.connect(peripheral, options: nil)
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard isOurs(peripheral) else {
+            log("didConnectPeripheral \(peripheral.name ?? "?"): not this link's watch; letting it go")
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
         hasPendingConnect = false
         log("didConnectPeripheral \(peripheral.name ?? "?"); discovering services")
         // A successful connect clears any lingering watchdog-cancel flag (a cancelled *pending*
@@ -1181,6 +1253,7 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         didFailToConnect peripheral: CBPeripheral,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         hasPendingConnect = false
         log("didFailToConnectPeripheral error=\(describeError(error))")
         failAndReset(classifyFailure(error, fallback: .watchUnreachable))
@@ -1191,6 +1264,10 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        guard isOurs(peripheral) else {
+            log("didDisconnectPeripheral \(peripheral.name ?? "?"): not this link's watch; ignored")
+            return
+        }
         hasPendingConnect = false
         log("didDisconnectPeripheral intentional=\(intentionalDisconnect) wantConnected=\(wantConnected) error=\(describeError(error))")
         resetCharacteristics()
@@ -1235,6 +1312,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
     /// A watch renamed on the watch (or a name that only resolves after connecting) updates the
     /// name Settings shows without waiting for a relaunch.
     public func peripheralDidUpdateName(_ peripheral: CBPeripheral) {
+        guard isOurs(peripheral) else { return }
         publishName(peripheral.name)
     }
 
@@ -1256,6 +1334,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         _ peripheral: CBPeripheral,
         didModifyServices invalidatedServices: [CBService]
     ) {
+        guard isOurs(peripheral) else { return }
         let ours = invalidatedServices.contains { $0.uuid == AudioCompanionGattIds.serviceUUID }
         log("didModifyServices invalidated=\(invalidatedServices.map { $0.uuid.uuidString }) ours=\(ours)")
         guard ours || invalidatedServices.isEmpty else { return }
@@ -1270,6 +1349,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard isOurs(peripheral) else { return }
         if let error {
             log("didDiscoverServices error=\(describeError(error))")
             failAndReset(classifyFailure(error, fallback: .unknown))
@@ -1386,6 +1466,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didDiscoverCharacteristicsFor service: CBService,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         // The Battery Service answers on this same delegate. It must never be mistaken for the
         // companion service failing discovery, which is what the fall-through below would call it.
         if service.uuid == AudioCompanionGattIds.batteryServiceUUID {
@@ -1431,6 +1512,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         // The battery subscription is not part of the handshake: it neither advances the pending
         // list nor may it re-run `reachReady`, and a refusal of it is not a link fault.
         if characteristic.uuid == AudioCompanionGattIds.batteryLevelCharacteristicUUID {
@@ -1459,6 +1541,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         let value: [UInt8] = characteristic.value.map { Array($0) } ?? []
         switch characteristic.uuid {
         case AudioCompanionGattIds.infoCharacteristicUUID:
@@ -1503,7 +1586,9 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didWriteValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard characteristic.uuid == AudioCompanionGattIds.controlCharacteristicUUID else { return }
+        guard isOurs(peripheral),
+              characteristic.uuid == AudioCompanionGattIds.controlCharacteristicUUID
+        else { return }
         guard let pending = pendingControlWrite else { return }
         pendingControlWrite = nil
         pending.ticket.settled = true
@@ -1518,9 +1603,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
 }
 
 private extension CBPeripheral {
-    var isLikelyPebble: Bool {
-        name?.range(of: "Pebble", options: .caseInsensitive) != nil
-    }
+    var peer: WatchPeer { WatchPeer(id: identifier, name: name) }
 }
 
 /// Short, stable words for a link state — for the log, never for the screen.

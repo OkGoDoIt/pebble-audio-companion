@@ -29,6 +29,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
     private let lock = NSLock()
     private var _resyncCount = 0
     private var _disconnectCount = 0
+    private var _forgetCount = 0
     private var _controlWrites: [[UInt8]] = []
 
     private let controlChannel = ByteChannel()
@@ -36,6 +37,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
 
     var resyncCount: Int { lock.withLock { _resyncCount } }
     var disconnectCount: Int { lock.withLock { _disconnectCount } }
+    var forgetCount: Int { lock.withLock { _forgetCount } }
 
     /// Raw control writes seen by the "watch".
     var controlWrites: [[UInt8]] { lock.withLock { _controlWrites } }
@@ -67,6 +69,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
     var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
     func disconnect() { lock.withLock { _disconnectCount += 1 } }
     func resync() { lock.withLock { _resyncCount += 1 } }
+    func forgetWatch() { lock.withLock { _forgetCount += 1 } }
 
     func pushControl(_ message: AudioCompanionMessage) { controlChannel.send(message.encode()) }
     func pushData(_ message: AudioCompanionMessage) { dataChannel.send(message.encode()) }

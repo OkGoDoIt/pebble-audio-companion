@@ -126,6 +126,15 @@ public protocol AudioGattLink: Sendable {
     /// that can only re-fail the identical handshake — becomes a permanent radio-spinning loop.
     /// Defaults to `resync()` for links with no such latch (fakes, command-line tools).
     func resyncAutomatically()
+
+    /// The watch at the other end has authorized this phone. From here on the link belongs to that
+    /// watch and never moves to another one the phone is also connected to. Default no-op for
+    /// links that only ever have one peer.
+    func watchAcceptedPhone()
+
+    /// Forgets which watch this link belongs to, so the next `connect()` may take another one:
+    /// the person has said they are done with it. Default no-op, as above.
+    func forgetWatch()
 }
 
 /// One shared, permanently-nil subject for links that never learn a peer name. Shared on
@@ -145,4 +154,6 @@ public extension AudioGattLink {
     func disconnect() {}
     func resync() {}
     func resyncAutomatically() { resync() }
+    func watchAcceptedPhone() {}
+    func forgetWatch() {}
 }

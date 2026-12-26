@@ -1586,6 +1586,7 @@ public actor AudioReceiverSession {
                 reauthTask?.cancel()
                 reauthTask = nil
                 handshakeFailures = 0
+                link.watchAcceptedPhone()
                 // The watch starts every authorization with its options at zero; so does this.
                 resetDeliveryHold()
                 grantedProtoVersion.value = result.grantedProtoVersion
