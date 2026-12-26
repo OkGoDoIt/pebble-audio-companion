@@ -33,9 +33,8 @@ extension WatchesToAdd {
     /// does not come up as a new watch. One that has only been dialled counts too: a link is
     /// already working on it.
     static func choose(seen: [SeenWatch], known: [KnownWatch]) -> WatchesToAdd {
-        let taken = known.compactMap(\.peer)
         var result = WatchesToAdd()
-        for watch in seen where !taken.contains(where: { WatchPeerChoice.accepts(watch.peer, bound: $0) }) {
+        for watch in seen where !isKnown(watch.peer, known) {
             switch watch.hasAudio {
             case true?: result.candidates.append(Candidate(id: watch.peer.id, name: watch.peer.name))
             case false?: result.sawWatchWithoutAudio = true
@@ -43,5 +42,9 @@ extension WatchesToAdd {
             }
         }
         return result
+    }
+
+    static func isKnown(_ peer: WatchPeer, _ known: [KnownWatch]) -> Bool {
+        known.compactMap(\.peer).contains { WatchPeerChoice.accepts(peer, bound: $0) }
     }
 }

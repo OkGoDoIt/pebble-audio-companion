@@ -11,11 +11,22 @@ import WireProtocol
     private static let unconfirmedKey = "ios_audio_companion_peripheral_unconfirmed"
 
     /// Its own defaults, gone when the test is.
-    private final class Box {
+    private final class Box: @unchecked Sendable {
         let suite = "watch-registry-\(UUID().uuidString)"
         let defaults: UserDefaults
+        var nowMs: Int64 = 5_000
         init() throws { defaults = try #require(UserDefaults(suiteName: suite)) }
         deinit { defaults.removePersistentDomain(forName: suite) }
+    }
+
+    private static func registryWithOneWatch(
+        _ box: Box, nowMs: @escaping @Sendable () -> Int64 = { 0 }
+    ) -> WatchRegistry {
+        let registry = WatchRegistry(defaults: box.defaults, nowMs: nowMs)
+        registry.update(.first) {
+            $0.peripheralId = UUID(); $0.name = "Pebble 4F21"; $0.hasAccepted = true
+        }
+        return registry
     }
 
     @Test("a phone set up before there was a list finds its watch in it, already accepted")
@@ -54,6 +65,7 @@ import WireProtocol
         registry.update(.first) { $0.hasAccepted = true }
         #expect(box.defaults.object(forKey: Self.unconfirmedKey) == nil)
         let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
+        registry.update(second) { $0.hasAccepted = true }
 
         let other = UUID()
         box.defaults.set(other.uuidString, forKey: Self.identifierKey)
@@ -67,7 +79,7 @@ import WireProtocol
     @Test("a watch that was removed never lends its id to another")
     func idsAreNotReused() throws {
         let box = try Box()
-        let registry = WatchRegistry(defaults: box.defaults)
+        let registry = Self.registryWithOneWatch(box)
         let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
         #expect(second.rawValue == "w2")
         registry.forget(second)
@@ -81,15 +93,52 @@ import WireProtocol
     @Test("the watch in use is remembered with its time, and falls back to the first")
     func theWatchInUse() throws {
         let box = try Box()
-        let registry = WatchRegistry(defaults: box.defaults)
+        let registry = Self.registryWithOneWatch(box, nowMs: { box.nowMs })
         let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
-        registry.activate(second, atMs: 5_000)
-        registry.activate(second, atMs: 9_000)
-        registry.activate(WatchID(rawValue: "w9"), atMs: 9_500)
+        registry.update(second) { $0.hasAccepted = true }
+        #expect(registry.active.value.id == .first, "adding a watch does not put it in use")
+        registry.activate(second)
+        box.nowMs = 9_000
+        registry.activate(second)
+        registry.activate(WatchID(rawValue: "w9"))
         #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000))
         #expect(WatchRegistry(defaults: box.defaults).active.value.id == second)
         registry.forget(second)
-        #expect(registry.active.value.id == .first)
+        #expect(registry.active.value == ActiveWatch(id: .first, sinceMs: 9_000))
+    }
+
+    @Test("removing the watch in use puts the one that is left in use")
+    func removingTheWatchInUse() throws {
+        let box = try Box()
+        let registry = Self.registryWithOneWatch(box, nowMs: { box.nowMs })
+        let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
+        registry.forget(.first)
+        #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000))
+        // The first watch's recordings still carry its id, so the next one does not get it.
+        #expect(registry.add(peripheralId: UUID(), name: "Pebble 7A7A").rawValue == "w3")
+    }
+
+    @Test("the only watch, removed and picked again, takes the first place")
+    func theOnlyWatchTakesTheFirstPlace() throws {
+        let box = try Box()
+        let registry = Self.registryWithOneWatch(box)
+        registry.forget(.first)
+        #expect(registry.active.value == ActiveWatch(id: .first))
+        let id = UUID()
+        #expect(registry.add(peripheralId: id, name: "Pebble 9C03") == .first)
+        // It was picked by hand, so the link is for this one and no other.
+        #expect(registry.watch(.first)?.boundPeer == WatchPeer(id: id, name: "Pebble 9C03"))
+    }
+
+    @Test("a watch that was still being asked when the app ended is not on the list")
+    func anUnansweredWatchIsDropped() throws {
+        let box = try Box()
+        let registry = Self.registryWithOneWatch(box)
+        let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
+        #expect(registry.watch(second)?.boundPeer != nil)
+        #expect(WatchRegistry(defaults: box.defaults).watches.value.map(\.id) == [.first])
+        registry.update(second) { $0.hasAccepted = true }
+        #expect(WatchRegistry(defaults: box.defaults).watches.value.map(\.id) == [.first, second])
     }
 
     @Test("a change that changes nothing is neither published nor written")

@@ -12,17 +12,21 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
     public var name: String?
     /// Whether it has accepted this phone. See `AudioGattLink.watchAcceptedPhone`.
     public var hasAccepted: Bool
+    /// The person picked this very watch from a list, so its link is for it from the start and
+    /// never tries another. A link that finds its own first watch is free until one accepts.
+    public var isChosen: Bool
     /// What it has said about which watch it is, or nil before it has said anything.
     public var hardware: WatchHardware?
 
     public init(
         id: WatchID, peripheralId: UUID? = nil, name: String? = nil, hasAccepted: Bool = false,
-        hardware: WatchHardware? = nil
+        isChosen: Bool = false, hardware: WatchHardware? = nil
     ) {
         self.id = id
         self.peripheralId = peripheralId
         self.name = name
         self.hasAccepted = hasAccepted
+        self.isChosen = isChosen
         self.hardware = hardware
     }
 
@@ -31,8 +35,8 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
         peripheralId.map { WatchPeer(id: $0, name: name, serialHash: hardware?.serialHash) }
     }
 
-    /// The watch a link may dial, or nil while none has accepted this phone.
-    var boundPeer: WatchPeer? { hasAccepted ? peer : nil }
+    /// The one watch its link may use, or nil while the link may take any.
+    var boundPeer: WatchPeer? { hasAccepted || isChosen ? peer : nil }
 }
 
 /// Which watch is in use, and since when.
@@ -68,6 +72,7 @@ public final class WatchRegistry: @unchecked Sendable {
     }
 
     private let defaults: UserDefaults
+    private let nowMs: @Sendable () -> Int64
     private let lock = NSLock()
     private var stored: Stored
 
@@ -81,13 +86,18 @@ public final class WatchRegistry: @unchecked Sendable {
     /// before it existed, whose watch did.
     private static let firstUnconfirmedKey = "ios_audio_companion_peripheral_unconfirmed"
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(
+        defaults: UserDefaults = .standard,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+    ) {
         self.defaults = defaults
+        self.nowMs = nowMs
         var stored = defaults.data(forKey: Self.key)
             .flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
             ?? Stored(watches: [], nextNumber: 2, active: ActiveWatch(id: .first))
         let known = stored.watches.first { $0.id == .first }
-        stored.watches.removeAll { $0.id == .first }
+        // One that was still being asked when the app ended was never added.
+        stored.watches.removeAll { $0.id == .first || !$0.hasAccepted }
         stored.watches.insert(Self.firstWatch(known, in: defaults), at: 0)
         if !stored.watches.contains(where: { $0.id == stored.active.id }) {
             stored.active = ActiveWatch(id: .first)
@@ -121,37 +131,51 @@ public final class WatchRegistry: @unchecked Sendable {
         }
     }
 
-    /// Files a new watch. It gets an id no watch has had.
+    /// Files a watch the person picked. On a phone with none it takes the first place, as a watch
+    /// set up any other way does; otherwise it gets an id no watch has had. Until it accepts this
+    /// phone it is only being asked, and the next launch leaves it out.
     @discardableResult
     public func add(peripheralId: UUID, name: String?) -> WatchID {
         var id = WatchID.first
         mutate { stored in
+            if stored.watches.count == 1, stored.watches[0].peripheralId == nil {
+                stored.watches[0] = KnownWatch(
+                    id: .first, peripheralId: peripheralId, name: name, isChosen: true)
+                return
+            }
             id = WatchID(rawValue: "w\(stored.nextNumber)")
             stored.nextNumber += 1
-            stored.watches.append(KnownWatch(id: id, peripheralId: peripheralId, name: name))
+            stored.watches.append(
+                KnownWatch(id: id, peripheralId: peripheralId, name: name, isChosen: true))
         }
         return id
     }
 
     /// Forgets which watch this was. Its recordings stay. The first watch leaves its place empty
-    /// for the next one; any other leaves the list.
+    /// for the next one; any other leaves the list. If it was in use, a watch that is left is now.
     public func forget(_ id: WatchID) {
+        let now = nowMs()
         mutate { stored in
             if id == .first {
                 stored.watches[0] = KnownWatch(id: .first)
             } else {
                 stored.watches.removeAll { $0.id == id }
-                if stored.active.id == id { stored.active = ActiveWatch(id: .first) }
             }
+            guard stored.active.id == id,
+                let left = stored.watches.first(where: { $0.peripheralId != nil })?.id
+                    ?? (id == .first ? nil : .first)
+            else { return }
+            stored.active = ActiveWatch(id: left, sinceMs: now)
         }
     }
 
     /// Puts another watch in use. One already in use keeps its time, and one that is not here is
     /// refused.
-    func activate(_ id: WatchID, atMs: Int64) {
+    func activate(_ id: WatchID) {
+        let now = nowMs()
         mutate { stored in
             guard stored.active.id != id, stored.watches.contains(where: { $0.id == id }) else { return }
-            stored.active = ActiveWatch(id: id, sinceMs: atMs)
+            stored.active = ActiveWatch(id: id, sinceMs: now)
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SegmentStore
 
 /// A watch as the link knows it before talking to it: this phone's identifier for it, the name it
 /// goes by, and its serial number's stand-in where something has said it.
@@ -63,6 +64,20 @@ enum WatchPeerChoice: Equatable {
         if let stored { return .stored(stored) }
         return otherConnected().first { accepts($0, bound: bound) }
             .map { .connected($0.id) } ?? .scan
+    }
+
+    /// Whether `peer` is a watch some other link is for. Such a one is never taken, even by a link
+    /// that has no watch yet and would take any. Where only a name tells and both have it, whoever
+    /// dials first keeps it.
+    static func belongsToAnother(
+        _ peer: WatchPeer, than watch: WatchID, among known: [KnownWatch]
+    ) -> Bool {
+        let own = known.first { $0.id == watch }
+        if own?.peripheralId == peer.id { return false }
+        let others = known.filter { $0.id != watch }.compactMap(\.peer)
+        if others.contains(where: { $0.id == peer.id }) { return true }
+        if let mine = own?.boundPeer, accepts(peer, bound: mine) { return false }
+        return others.contains { accepts(peer, bound: $0) }
     }
 
     /// Whether `peer` may be used while the link belongs to `bound`.
