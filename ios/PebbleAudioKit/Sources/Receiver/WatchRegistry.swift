@@ -12,21 +12,27 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
     public var name: String?
     /// Whether it has accepted this phone. See `AudioGattLink.watchAcceptedPhone`.
     public var hasAccepted: Bool
+    /// What it has said about which watch it is, or nil before it has said anything.
+    public var hardware: WatchHardware?
 
     public init(
-        id: WatchID, peripheralId: UUID? = nil, name: String? = nil, hasAccepted: Bool = false
+        id: WatchID, peripheralId: UUID? = nil, name: String? = nil, hasAccepted: Bool = false,
+        hardware: WatchHardware? = nil
     ) {
         self.id = id
         self.peripheralId = peripheralId
         self.name = name
         self.hasAccepted = hasAccepted
+        self.hardware = hardware
+    }
+
+    /// The watch as Bluetooth would show it, or nil while none has been dialled.
+    var peer: WatchPeer? {
+        peripheralId.map { WatchPeer(id: $0, name: name, serialHash: hardware?.serialHash) }
     }
 
     /// The watch a link may dial, or nil while none has accepted this phone.
-    var boundPeer: WatchPeer? {
-        guard hasAccepted, let peripheralId else { return nil }
-        return WatchPeer(id: peripheralId, name: name)
-    }
+    var boundPeer: WatchPeer? { hasAccepted ? peer : nil }
 }
 
 /// Which watch is in use, and since when.

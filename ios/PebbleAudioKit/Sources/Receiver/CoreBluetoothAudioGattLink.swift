@@ -40,6 +40,10 @@ public enum AudioCompanionGattIds {
     /// fills it with the build's `git describe` tag (`fw/services/bluetooth/dis.c`), the same
     /// value a release bundle's manifest carries as `versionTag`.
     public static let firmwareRevisionCharacteristicUUID = GattUUID(string: "2A26")
+    /// Hardware Revision String: the board, on builds of ours that say it. See `WatchHardware`.
+    public static let hardwareRevisionCharacteristicUUID = GattUUID(string: "2A27")
+    public static let modelNumberCharacteristicUUID = GattUUID(string: "2A24")
+    public static let serialNumberCharacteristicUUID = GattUUID(string: "2A25")
     public static let serviceUUID = GattUUID(string: ProtocolConstants.serviceUUID)
     public static let infoCharacteristicUUID = GattUUID(string: ProtocolConstants.infoCharacteristicUUID)
     public static let controlCharacteristicUUID = GattUUID(string: ProtocolConstants.controlCharacteristicUUID)
@@ -57,6 +61,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// See `AudioGattLink.watchFirmwareRevision`. Re-read on every connection, so the build a
     /// flash installed replaces the old one as soon as the watch is back.
     public let watchFirmwareRevision = StateSubject<String?>(nil)
+    public let watchHardware = StateSubject<WatchHardware>(WatchHardware())
 
     // Bounded so an unconsumed link (receiver stopped, link still subscribed) cannot grow
     // memory without limit; at ~7 data notifications/s the data bound is ~10 minutes.
@@ -180,7 +185,9 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         self.registry = registry
         self.watch = watch
         super.init()
-        deviceName.value = registry.watch(watch)?.name
+        let known = registry.watch(watch)
+        deviceName.value = known?.name
+        watchHardware.value = known?.hardware ?? WatchHardware()
     }
 
     /// Creates the central manager without dialling anything.
@@ -670,6 +677,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             log("forgetting the remembered watch")
             registry.forget(watch)
             deviceName.value = nil
+            watchHardware.value = WatchHardware()
         }
     }
 
@@ -697,7 +705,20 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             if !isSameWatch { $0 = KnownWatch(id: $0.id, name: $0.name) }
             $0.peripheralId = target.identifier
         }
+        if !isSameWatch, watchHardware.value != WatchHardware() { watchHardware.value = WatchHardware() }
         publishName(target.name)
+    }
+
+    /// Takes in something the watch said about which watch it is. Published and written only when
+    /// it is news.
+    private func noteHardware(_ change: (inout WatchHardware) -> Void) {
+        var hardware = watchHardware.value
+        change(&hardware)
+        guard hardware != watchHardware.value else { return }
+        let revision = watchHardware.value.revision
+        registry.update(watch) { $0.hardware = hardware }
+        watchHardware.value = hardware
+        if let board = hardware.revision, board != revision { log("watch board \(board)") }
     }
 
     private func publishName(_ name: String?) {
@@ -1192,7 +1213,11 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
     ) {
         // Keep looking when it is not the watch this link belongs to.
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        let found = WatchPeer(id: peripheral.identifier, name: advertisedName ?? peripheral.name)
+        let advertised = (advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
+            .flatMap(WatchHardware.init(manufacturerData:))
+        let found = WatchPeer(
+            id: peripheral.identifier, name: advertisedName ?? peripheral.name,
+            serialHash: advertised?.serialHash)
         guard WatchPeerChoice.accepts(
             found, bound: recognizablePeer(stored: restoredPeripheral(central))
         ) else {
@@ -1208,6 +1233,12 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         // yet, which is the usual case on the very first pairing — exactly when Settings most
         // needs to name the watch it just found.
         publishName(advertisedName)
+        if let advertised {
+            noteHardware {
+                $0.platform = advertised.platform
+                $0.serialHash = advertised.serialHash ?? $0.serialHash
+            }
+        }
         hasPendingConnect = true
         central.connect(peripheral, options: nil)
     }
@@ -1381,39 +1412,66 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
             $0.uuid == AudioCompanionGattIds.deviceInformationServiceUUID
         }) {
             peripheral.discoverCharacteristics(
-                [AudioCompanionGattIds.firmwareRevisionCharacteristicUUID.raw], for: information
+                Self.deviceInformationUUIDs.map(\.raw), for: information
             )
         }
     }
 
-    /// The Device Information half of characteristic discovery: one read of the firmware
-    /// revision. Like the battery, nothing about the link waits on it.
+    private static let deviceInformationUUIDs: [GattUUID] = [
+        AudioCompanionGattIds.firmwareRevisionCharacteristicUUID,
+        AudioCompanionGattIds.hardwareRevisionCharacteristicUUID,
+        AudioCompanionGattIds.modelNumberCharacteristicUUID,
+        AudioCompanionGattIds.serialNumberCharacteristicUUID,
+    ]
+
+    /// The Device Information half of characteristic discovery: one read each of the firmware
+    /// revision and of what says which watch this is. Like the battery, nothing about the link
+    /// waits on it.
     private func handleDeviceInformationCharacteristics(_ peripheral: CBPeripheral,
                                                         _ service: CBService, error: Error?) {
         if let error {
             log("device information: characteristic discovery failed: \(describeError(error))")
             return
         }
-        guard let revision = service.characteristics?.first(where: {
-            $0.uuid == AudioCompanionGattIds.firmwareRevisionCharacteristicUUID
-        }) else {
-            log("device information: no firmware revision characteristic")
-            return
+        let offered = service.characteristics ?? []
+        for characteristic in offered
+        where Self.deviceInformationUUIDs.contains(where: { $0 == characteristic.uuid }) {
+            peripheral.readValue(for: characteristic)
         }
-        peripheral.readValue(for: revision)
+        if !offered.contains(where: {
+            $0.uuid == AudioCompanionGattIds.firmwareRevisionCharacteristicUUID
+        }) {
+            log("device information: no firmware revision characteristic")
+        }
+        if !offered.contains(where: {
+            $0.uuid == AudioCompanionGattIds.hardwareRevisionCharacteristicUUID
+        }) {
+            noteHardware { $0.note(revision: nil) }
+        }
     }
 
-    /// A Firmware Revision String: UTF-8, padded with NULs to the firmware's fixed field width.
-    private func handleFirmwareRevision(_ value: [UInt8], error: Error?) {
+    /// A Device Information string: UTF-8, padded with NULs to the firmware's fixed field width.
+    private func handleDeviceInformation(_ uuid: CBUUID, _ value: [UInt8], error: Error?) {
         if let error {
-            log("firmware revision read failed: \(describeError(error))")
+            log("device information \(uuid.uuidString) read failed: \(describeError(error))")
             return
         }
         let text = String(decoding: value.prefix { $0 != 0 }, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, watchFirmwareRevision.value != text else { return }
-        watchFirmwareRevision.value = text
-        log("watch firmware \(text)")
+        switch uuid {
+        case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
+            guard !text.isEmpty, watchFirmwareRevision.value != text else { return }
+            watchFirmwareRevision.value = text
+            log("watch firmware \(text)")
+        case AudioCompanionGattIds.hardwareRevisionCharacteristicUUID:
+            noteHardware { $0.note(revision: text) }
+        case AudioCompanionGattIds.modelNumberCharacteristicUUID:
+            if !text.isEmpty { noteHardware { $0.modelNumber = text } }
+        case AudioCompanionGattIds.serialNumberCharacteristicUUID:
+            if let hash = WatchHardware.hash(serial: text) { noteHardware { $0.serialHash = hash } }
+        default:
+            break
+        }
     }
 
     /// The Battery Service half of characteristic discovery: read the level once now, and
@@ -1566,10 +1624,9 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
             }
         case AudioCompanionGattIds.batteryLevelCharacteristicUUID:
             handleBatteryLevel(value, error: error)
-        case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
-            handleFirmwareRevision(value, error: error)
         default:
-            break
+            guard Self.deviceInformationUUIDs.contains(where: { $0 == characteristic.uuid }) else { return }
+            handleDeviceInformation(characteristic.uuid, value, error: error)
         }
     }
 

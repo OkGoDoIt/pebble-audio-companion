@@ -271,6 +271,8 @@ public actor ReceiverService {
     public nonisolated var watchFirmwareRevision: StateSubject<String?> {
         link.watchFirmwareRevision
     }
+    /// Which watch it is, from what it has said about itself. Nothing known until it has.
+    public nonisolated var watchHardware: StateSubject<WatchHardware> { link.watchHardware }
     /// Control messages the session has written to the watch. Telemetry for the heartbeat.
     public nonisolated var outboundControlCount: StateSubject<Int> { session.outboundControlCount }
     public nonisolated var captureIntent: CaptureIntent { intentBox.value }
