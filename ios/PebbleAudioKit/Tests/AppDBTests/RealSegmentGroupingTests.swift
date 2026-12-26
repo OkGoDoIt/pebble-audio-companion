@@ -53,7 +53,7 @@ private func loadBackupMetas() throws -> [SegmentMeta] {
     @Test(.enabled(if: backupAvailable))
     func realMetasNeverChainAcrossABreakOfFiveMinutesOrMore() throws {
         let grouped = ConversationGrouper.group(
-            segments: try loadBackupMetas(), pauses: [], openSegmentId: nil,
+            segments: try loadBackupMetas(), pauses: [], openSegmentIds: [],
             fallbackTimeZoneID: "UTC")
         let byId = Dictionary(
             uniqueKeysWithValues: try loadBackupMetas().map { ($0.segmentId, $0) })
@@ -74,7 +74,7 @@ private func loadBackupMetas() throws -> [SegmentMeta] {
     @Test(.enabled(if: backupAvailable))
     func noConversationSpansMoreThanADay() throws {
         let grouped = ConversationGrouper.group(
-            segments: try loadBackupMetas(), pauses: [], openSegmentId: nil,
+            segments: try loadBackupMetas(), pauses: [], openSegmentIds: [],
             fallbackTimeZoneID: "UTC")
         #expect(grouped.count > 40)  // was 17 before the rule fix
         for convo in grouped {

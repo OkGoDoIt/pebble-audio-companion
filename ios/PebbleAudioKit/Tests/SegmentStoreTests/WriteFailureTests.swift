@@ -243,7 +243,7 @@ import WireProtocol
         let id = try #require(await store.openSegmentId)
         _ = try await store.appendFrames(streamId: streamId, frames: frames(0, 5))
         #expect(await store.unflushedBytes == 5 * Self.recordBytes)
-        await store.injectFaults(SegmentStore.Faults(beforeFlush: { throw Self.enospc() }))
+        await store.injectFaults(SegmentStore.Faults(beforeFlush: { _ in throw Self.enospc() }))
         await #expect(throws: SegmentStoreError.storageFull(segmentId: id)) {
             try await store.flush()
         }

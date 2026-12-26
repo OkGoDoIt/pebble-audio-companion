@@ -648,7 +648,7 @@ public actor EnrichmentService {
             }
         }
         let segments = await store.listSegments()
-        let openId = await store.openSegmentId
+        let openIds = await store.openSegmentIds
         let pauses: [PauseInterval]
         if let pauseJournal {
             pauses = (try? await pauseJournal.all()) ?? []
@@ -659,7 +659,7 @@ public actor EnrichmentService {
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
             segments: segments,
             pauses: pauses,
-            openSegmentId: openId,
+            openSegmentIds: openIds,
             evidence: evidence,
             memo: groupingMemo,
             nowMs: clock.nowMs,

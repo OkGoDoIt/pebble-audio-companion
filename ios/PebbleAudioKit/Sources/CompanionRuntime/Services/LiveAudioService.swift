@@ -83,7 +83,7 @@ public actor LiveAudioService {
     public func localLivePass() async throws -> Bool {
         guard let localLive else { return false }
         var claimed = SampleRanges()
-        if let cloudLive, let open = await store.openSegmentId {
+        if let cloudLive, let open = await store.openSegmentId(of: .first) {
             claimed = await cloudLive.claim(for: open)
         }
         let worked = try await localLive.processOnce(excluding: claimed)
@@ -121,7 +121,7 @@ public actor LiveAudioService {
     /// True when a segment is open AND a live transcriber follows it — the 5 s pacing case.
     public func isFollowingOpenSegment() async -> Bool {
         guard localLive != nil || cloudLive != nil else { return false }
-        return await store.openSegmentId != nil
+        return await store.openSegmentId(of: .first) != nil
     }
 
     public func exportWavIfEnabled() async throws {

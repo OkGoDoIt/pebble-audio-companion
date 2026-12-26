@@ -198,12 +198,12 @@ public actor ReceiverService {
                 onSegmentClosed: onStoreEvent
             )
         } else {
-            durable = store
+            durable = store.sink(for: .first)
         }
 
         let observed = LossObservingSink(
             downstream: durable,
-            openSegmentId: { await store.openSegmentId },
+            openSegmentId: { await store.openSegmentId(of: .first) },
             onGapPersisted: { segmentId, gap in
                 guard let lossEvaluator, let meta = await store.readMeta(segmentId) else { return }
                 _ = await lossEvaluator.gapPersisted(
@@ -750,10 +750,10 @@ public actor ReceiverService {
     /// no context and drops STREAM_DATA on the floor (uncheckpointed, so the watch keeps it).
     public func closeOpenSegment() async {
         await session.endOpenSegment()
-        // Belt and braces. The session owns every open segment, so this is a no-op in practice;
+        // Belt and braces. A session owns every open segment, so this is a no-op in practice;
         // if the two ever disagreed, "delete all" leaving a live recording behind is the failure
         // this whole path exists to prevent.
-        try? await store.closeSegment(reason: .interrupted)
+        try? await store.closeAllSegments(reason: .interrupted)
     }
 
     /// Re-establishes the stream after a destructive bulk delete tore the segment down under it.

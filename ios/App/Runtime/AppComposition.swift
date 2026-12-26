@@ -576,7 +576,7 @@ final class AppComposition {
                 }
             },
             transcriptStore: transcripts,
-            isSegmentOpen: { id in await store.openSegmentId == id }
+            isSegmentOpen: { id in await store.openSegmentIds.contains(id) }
         )
 
         // The suspension-proof cloud path (plan 4.4). Cloud-PRIMARY modes only: the coordinator
@@ -1191,7 +1191,7 @@ final class AppComposition {
                 // Newest words first: the open segment's live preview if one exists, else the
                 // durable transcript of the newest member that has one. Never a fabricated
                 // placeholder — an empty line reads honestly as "nothing recognized yet".
-                let openSegmentId = await store.openSegmentId
+                let openSegmentId = await store.openSegmentId(of: .first)
                 if let openSegmentId {
                     let preview = LiveTranscriptPreview.merged(
                         cloud: await cloudLive.previews[openSegmentId],

@@ -1642,7 +1642,7 @@ final class LiveDiagnosticsSource: DiagnosticsSource {
         // decodes every sidecar in the spool from disk, which is what made each turn of the old
         // loop so expensive (a third of the whole profile was JSON-decoding sidecars).
         let metas = await composition.store.listSegments()
-        recentSegments = Self.segments(metas, openId: diagnostics.openSegmentId)
+        recentSegments = Self.segments(metas, openIds: diagnostics.openSegmentIds)
         let tasks = (try? composition.queue.all()) ?? []
         failedItems = Self.failures(tasks, segments: metas)
         queueParked = tasks.filter { $0.state == .disabled }.count
@@ -2004,14 +2004,14 @@ final class LiveDiagnosticsSource: DiagnosticsSource {
     }
 
     private static func segments(
-        _ metas: [SegmentMeta], openId: String?
+        _ metas: [SegmentMeta], openIds: Set<String>
     ) -> [DiagnosticSegment] {
         metas.suffix(6).reversed().map { meta in
             // This segment's own start, not the stream's birth (`SegmentMeta.startWallMs`).
             // The support report is read alongside the user's account of when something went
             // wrong, so a row headed with the wrong hour is worse than no row.
             let start = Date(timeIntervalSince1970: Double(meta.startWallMs) / 1000)
-            let isOpen = meta.segmentId == openId
+            let isOpen = openIds.contains(meta.segmentId)
             let head =
                 "\(TimeFmt.time(start)) · "
                 + (isOpen

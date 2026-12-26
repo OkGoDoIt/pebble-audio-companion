@@ -78,6 +78,8 @@ public struct SegmentMeta: Equatable, Sendable {
     /// stay on the phone; only the audio bytes travel, and `SegmentStore.readFrames` reads them
     /// from the container while they are downloaded. Nil for audio that lives here.
     public var coldStorage: ColdStorageMeta?
+    /// The watch that made this recording, or nil for the first one (`WatchID`). NEW 2026-12-26.
+    public var watchId: String?
 
     public init(
         segmentId: String,
@@ -332,7 +334,7 @@ extension SegmentMeta: Codable {
         case lastSampleIndexExclusive, headReceivedAtMs, watchClock, frameCount, logBytes, gaps
         case closeReason, closedAtMs
         case transcriptionState, provenance, dedupeFloorSequence, recordedTimeZone
-        case recoveredAtMs, coldStorage
+        case recoveredAtMs, coldStorage, watchId
     }
 
     public init(from decoder: Decoder) throws {
@@ -367,6 +369,7 @@ extension SegmentMeta: Codable {
         recordedTimeZone = try c.decodeIfPresent(String.self, forKey: .recordedTimeZone)
         recoveredAtMs = try c.decodeIfPresent(Int64.self, forKey: .recoveredAtMs)
         coldStorage = try c.decodeIfPresent(ColdStorageMeta.self, forKey: .coldStorage)
+        watchId = try c.decodeIfPresent(String.self, forKey: .watchId)
         startTimeMs = Self.repairedStartTimeMs(
             storedStartTimeMs: startTimeMs,
             receivedAtMs: receivedAtMs,
@@ -444,6 +447,7 @@ extension SegmentMeta: Codable {
         try c.encodeIfPresent(recordedTimeZone, forKey: .recordedTimeZone)
         try c.encodeIfPresent(recoveredAtMs, forKey: .recoveredAtMs)
         try c.encodeIfPresent(coldStorage, forKey: .coldStorage)
+        try c.encodeIfPresent(watchId, forKey: .watchId)
     }
 }
 

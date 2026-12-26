@@ -524,7 +524,7 @@ final class RuntimeFixture: @unchecked Sendable {
             router: router,
             pcmSource: { _ in AsyncThrowingStream { $0.finish() } },
             transcriptStore: transcriptStore,
-            isSegmentOpen: { id in await store.openSegmentId == id }
+            isSegmentOpen: { id in await store.openSegmentIds.contains(id) }
         )
         let evaluator = LossEventEvaluator(
             notifier: lossNotifier,
