@@ -10,6 +10,9 @@
   #sheet > h1 { font-size: 34px; line-height: 41px; margin: 0; } .line { font-size: 20px; line-height: 28px; margin: 4px 0 24px; color: #5E5E64; }
   #sheet > h2 { font-size: 20px; line-height: 25px; margin: 26px 0 10px; }
   .r { display: flex; gap: 16px; align-items: flex-start; } figure { margin: 0; } figcaption { font-size: 13px; line-height: 18px; margin-bottom: 6px; color: #5E5E64; }
+  .tag { display: inline-block; font-size: 13px; line-height: 18px; font-weight: 600; padding: 2px 9px; border-radius: 9px; background: #C9C9CF; color: #3C3C43; margin-left: 8px; vertical-align: 2px; } .tag.yes { background: #5B5BD6; color: #fff; }
+  #sheet.all { padding: 18px 18px 26px; } .all .hd { display: flex; align-items: baseline; gap: 14px; margin: 22px 0 8px; } .all .hd:first-child { margin-top: 0; } .all .hd b { font-size: 22px; line-height: 28px; font-weight: 600; } .all .hd span.l { color: #5E5E64; }
+  .all .phone { zoom: .694; }
   .phone { zoom: .5; border-radius: 26px; } .clip { width: max-content; overflow: hidden; border-radius: 13px; } .clip .phone { border-radius: 0; }
 </style>
 </head>
@@ -17,10 +20,15 @@
 <script src="screens.js"></script>
 <script>
 // sheet.html?d=A: every state of one direction on one sheet. tools/shoot.mjs saves it as contact-A.png.
-const d = new URLSearchParams(location.search).get('d') || 'A', D = DIRECTIONS[d];
-const screens = SCREENS.filter(([id]) => id !== 'glyphs');
+// sheet.html?d=all: the five main screens of all three, saved as compare.png.
+const d = new URLSearchParams(location.search).get('d') || 'A', D = DIRECTIONS[d] || {};
+const tag = (x) => `<span class="tag ${x.chosen ? 'yes' : ''}">${x.chosen ? 'Chosen' : 'Not chosen'}</span>`;
+const screens = [...SCREENS.filter(([id]) => id !== 'glyphs'), ...(d === 'C' ? STATES.map(([id, t]) => [id, '4', t]) : [])];
 const row = (w, theme) => `<h2>${w} points, ${theme}</h2><div class="r">${screens.map(([id, , t]) => `<figure><figcaption>${t}</figcaption>${phoneHTML(d, id, { w, theme })}</figure>`).join('')}</div>`;
-const last = ['light', 'dark'].map((theme) => `<figure><figcaption>The two watches, drawn</figcaption>${phoneHTML(d, 'glyphs', { theme })}</figure>`).join('')
+const last = d === 'all' ? '' : ['light', 'dark'].map((theme) => `<figure><figcaption>The two watches, drawn</figcaption>${phoneHTML(d, 'glyphs', { theme })}</figure>`).join('')
   + ['light', 'dark'].map((theme) => `<figure><figcaption>Settings, two watches, largest text</figcaption><div class="clip" style="height:560px">${phoneHTML(d, 'settings-two', { theme, ax: true })}</div></figure>`).join('');
-document.getElementById('sheet').innerHTML = `<h1>${d} · ${D.name}</h1><p class="line">${D.line}</p>${row(375, 'light')}${row(375, 'dark')}${row(430, 'light')}${row(430, 'dark')}<h2>Drawings and largest text</h2><div class="r">${last}</div>`;
+const main = [['settings-two', 'Settings'], ['today', 'Today'], ['today-swap', 'Today, just after a swap'], ['add-choose', 'Adding: choose'], ['add-allow', 'Adding: allow']];
+if (d === 'all') document.getElementById('sheet').className = 'all';
+document.getElementById('sheet').innerHTML = d === 'all' ? Object.entries(DIRECTIONS).map(([k, x]) => `<div class="hd"><b>${k} · ${x.name}${tag(x)}</b><span class="l">${x.line}</span></div>
+  <div class="r">${main.map(([id, t]) => `<figure><figcaption>${t}</figcaption><div style="height:564px;overflow:hidden;border-radius:18px">${phoneHTML(k, id, {})}</div></figure>`).join('')}</div>`).join('') : `<h1>${d} · ${D.name}${tag(D)}</h1><p class="line">${D.line}</p>${row(375, 'light')}${row(375, 'dark')}${row(430, 'light')}${row(430, 'dark')}<h2>Drawings and largest text</h2><div class="r">${last}</div>`;
 </script></body></html>

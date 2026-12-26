@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Two watches · A, B, and C</title>
+<title>Two watches · C is chosen</title>
 <link rel="stylesheet" href="design.css">
 <style>
   :root { --page: #DDDDE3; --ink: #1C1C1E; --soft: #5E5E64; --line: rgba(60, 60, 67, .22); --bar: rgba(221, 221, 227, .93); --on: #FFFFFF; --track: rgba(60, 60, 67, .22); --accent: #5B5BD6; --gap: 28px; }
@@ -33,6 +33,9 @@
   .rowHead { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 10px; }
   .rowHead h2 { font-size: 20px; line-height: 25px; margin: 0; }
   .play { border: 1px solid var(--accent); color: var(--accent); min-height: 44px; border-radius: 11px; }
+  .tag { display: inline-block; font: 600 13px/18px -apple-system, system-ui; padding: 2px 9px; border-radius: 9px; background: var(--track); color: var(--soft); margin-left: 8px; vertical-align: 1px; white-space: nowrap; }
+  .tag.yes { background: #5B5BD6; color: #fff; }
+  .no .frame { opacity: .55; }
   figure { margin: 0; min-width: 0; } figcaption { display: none; }
   .frame { border-radius: 26px; overflow: hidden; margin: 0 auto; width: max-content; max-width: 100%; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0, 0, 0, .10); }
   .frame .phone { zoom: var(--z, 1); }
@@ -66,7 +69,8 @@
   const state = { w: q.get('w') === '430' ? 430 : 375, t: q.get('t') === 'dark' ? 'dark' : 'light', swapped: false };
   const dirs = Object.entries(DIRECTIONS);
   const $ = (s) => document.querySelector(s);
-  const head = (k, d) => `<span class="letter">${k}</span>${d.name}`;
+  const head = (k, d) => `<span class="letter">${k}</span>${d.name}<span class="tag ${d.chosen ? 'yes' : ''}">${d.chosen ? 'Chosen' : 'Not chosen'}</span>`;
+  const states = STATES.map(([id, title]) => ({ id, title }));
   $('#intro').innerHTML = dirs.map(([k, d]) => `<div><h2>${head(k, d)}</h2><p>${d.line}</p></div>`).join('');
   $('#names').innerHTML = dirs.map(([k, d]) => `<div>${head(k, d)}</div>`).join('');
   $('#jump').innerHTML = [['settings-one', 'Settings'], ['page-ready', 'Watch'], ['add-choose', 'Adding'], ['today', 'Today'], ['glyphs', 'Drawings']].map(([id, l]) => `<a href="#${id}">${l}</a>`).join('');
@@ -74,7 +78,9 @@
   const rows = SCREENS.map(([id, , title]) => ({ id, title }));
   rows.splice(3, 0, { id: 'largest', title: 'Settings, two watches, largest text', screen: 'settings-two', ax: true });
   $('#rows').innerHTML = rows.map((r) => `<section id="${r.id}"><div class="rowHead"><h2>${r.title}</h2>${r.id === 'today' ? '<button class="play" id="play">Play the Swap</button>' : ''}</div>
-    <div class="three phones">${dirs.map(([k, d]) => `<figure data-dir="${k}"><figcaption>${head(k, d)}</figcaption><div class="frame ${r.id === 'glyphs' ? 'short' : ''}" role="img" aria-label="${k}, ${r.title}"></div></figure>`).join('')}</div></section>`).join('');
+    <div class="three phones">${dirs.map(([k, d]) => `<figure data-dir="${k}" class="${d.chosen ? '' : 'no'}"><figcaption>${head(k, d)}</figcaption><div class="frame ${r.id === 'glyphs' ? 'short' : ''}" role="img" aria-label="${k}, ${r.title}"></div></figure>`).join('')}</div></section>`).join('')
+    + `<section id="states"><div class="rowHead"><h2>C, when adding stops or finds nothing</h2></div><div class="three phones">${states.map((r) => `<figure data-dir="C" data-screen="${r.id}"><figcaption style="display:block;font-weight:600;padding:0 0 8px">${r.title}</figcaption><div class="frame" role="img" aria-label="C, ${r.title}"></div></figure>`).join('')}</div></section>`;
+  $('#add-done').after($('#states'));
 
   const fit = () => {
     const narrow = matchMedia('(max-width: 719px)').matches;
@@ -82,6 +88,11 @@
     document.documentElement.style.setProperty('--z', Math.min(1, room / state.w).toFixed(4));
   };
   const draw = (only) => {
+    if (!only) document.querySelectorAll('#states figure').forEach((f) => {
+      const frame = f.querySelector('.frame');
+      frame.innerHTML = phoneHTML('C', f.dataset.screen, { w: state.w, theme: state.t });
+      frame.firstElementChild.inert = true;
+    });
     for (const r of rows) {
       if (only && r.id !== only) continue;
       const screen = r.id === 'today' && state.swapped ? 'today-swap' : r.screen || r.id;

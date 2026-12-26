@@ -146,6 +146,14 @@
     ${list(...[['Send Dana the shelf measurements', 'Due today', 'c-att'], ['Ask Oliver about Saturday', '', '']].map(([a, b, c]) => `<div class="row" style="gap:12px"><span style="width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.6px var(--chevron);flex:none"></span><span class="grow">${T('callout', a)}${b ? T('footnote ' + c, b) : ''}</span>${chev}</div>`))}`;
   const today = (card, time, extra = '') => ({ time, fixed: true, html: `<div class="screen pushed"><div class="navTitle">${T('tabTitle', 'Today', 'h1')}</div>${card}${restOfToday}</div>${extra}${tabbar('today')}` });
 
+  // ── Adding: the list, and what stops it ───────────────────────────────────────────────────────
+  // Rows are watches that can be added: never one that already is, in any state.
+  const looking = `<div class="row" style="gap:12px"><span style="width:36px;display:grid;place-items:center">${spinner}</span>${T('subBody c-meta', 'Looking for watches…')}</div>`;
+  const chooseList = (...found) => sheet(`<div class="body" style="gap:12px">${T('screenTitle', ADD, 'h1')}<div style="height:4px"></div>
+      ${list(...found.map(([w, n, s]) => `<button class="row" style="gap:12px">${tile(w, 36)}<span class="grow">${T('rowTitle', n)}${T('footnote c-meta', s)}</span>${chev}</button>`), looking)}</div>`);
+  const stateCard = (color, head, line, action) => `<div class="card"><div class="hstack">${dot(color)}<span class="grow">${T('headline', head)}</span></div>${T('subBody c-ter', line)}
+      <button class="bordered" style="margin-top:2px">${T('cardHead', action)}</button></div>`;
+
   const NOW = '2:06', THEN = '2:14';
   const WEARS = 'The one you wear does the recording.';                                          // NEW
 
@@ -169,7 +177,7 @@
       <button class="smallBordered" style="margin-top:12px">${T('smallButton', RECORD_THIS)}</button></div>${pageRows('round2')}`),
     'page-recording': () => page(NAME.time2, `<div class="card" style="align-items:center;gap:6px;padding:20px 16px 18px">${obj('time2', 'on', 156)}<span style="height:6px"></span><span class="hstack">${dot('good')}${T('headline', 'Recording')}</span>${batt(78, false, 'subBody')}</div>${pageRows('time2')}`),
     'add-choose': () => sheet(`<div class="body" style="gap:12px">${T('screenTitle', 'Which watch?', 'h1')}<div style="height:4px"></div>
-      <div class="pair" style="gap:12px;align-items:stretch">${[['round2', NAME.round2, 'Connected to this iPhone'], ['time2', NAME.time2 + ' 7B4E', 'Nearby']].map(([w, n, s]) => `<button class="option">${obj(w, 'blank', 104)}<span style="height:6px"></span>${T('rowTitle', n)}${T('footnote c-meta', s)}</button>`).join('')}</div>
+      <div class="pair" style="gap:12px;align-items:stretch">${[['round2', NAME.round2, 'Connected to this iPhone']].map(([w, n, s]) => `<button class="option">${obj(w, 'blank', 104)}<span style="height:6px"></span>${T('rowTitle', n)}${T('footnote c-meta', s)}</button>`).join('')}</div>
       <div class="hstack" style="padding:6px 4px">${spinner}${T('footnote c-meta', 'Looking for watches…')}</div></div>`),
     'add-allow': () => sheet(`<div class="mid"><div class="hstack" style="gap:14px;align-items:center;margin:0 -16px">
         <span class="vstack" style="align-items:center;gap:8px">${obj('time2', 'on', 112)}<span class="hstack" style="gap:6px">${dot('good', 's')}${T('footnote', 'Recording')}</span></span>${mockRound(200)}</div>
@@ -198,8 +206,7 @@
     'settings-away': (ax) => settings(true, ax, list(bRow('time2', 'Recording', 'c-good', 78), bRow('round2', 'Not connected', 'c-meta', 0), tintRow(ADD), recordTwo, pauseRow, alertRows)),
     'page-ready': () => page('Watch', `${bDevice('round2', 'Ready', 'c-meta', 64)}${list(tintRow(RECORD_THIS))}${pageRows('round2')}`),
     'page-recording': () => page('Watch', `${bDevice('time2', 'Recording', 'c-good', 78)}${pageRows('time2')}`),
-    'add-choose': () => sheet(`<div class="body" style="gap:12px">${T('screenTitle', ADD, 'h1')}<div style="height:4px"></div>
-      ${list(...[['round2', NAME.round2, 'Connected to this iPhone'], ['time2', NAME.time2 + ' 7B4E', 'Nearby']].map(([w, n, s]) => `<button class="row" style="gap:12px">${tile(w, 36)}<span class="grow">${T('rowTitle', n)}${T('footnote c-meta', s)}</span>${chev}</button>`), `<div class="row" style="gap:12px"><span style="width:36px;display:grid;place-items:center">${spinner}</span>${T('subBody c-meta', 'Looking for watches…')}</div>`)}</div>`),
+    'add-choose': () => chooseList(['round2', NAME.round2, 'Connected to this iPhone']),
     'add-allow': () => sheet(`<div class="mid">${mockRound(206)}${T('screenTitle center', 'Confirm on your watch', 'h1')}<div class="wait">${dot('tint', 's')}${T('subBody c-ter', 'Pebble Round 2 is asking to allow this phone to receive audio.')}</div></div>
       <div class="end">${`<div class="hstack">${dot('good', 's')}${T('footnote c-meta', 'Recording from Pebble Time 2')}</div>`}</div>`),
     'add-done': () => sheet(`<div class="body" style="gap:12px;padding-top:44px">${T('screenTitle', 'Pebble Round 2 is added', 'h1')}<div style="height:4px"></div>
@@ -229,8 +236,14 @@
     'page-ready': () => page(NAME.round2, `<div class="card"><div class="hstack">${dot('neutral')}<span class="grow">${T('headline', 'Ready')}</span>${T('subBody c-meta num', '64%')}</div>${T('subBody c-ter', 'Records when you put it on.')}
       <button class="bordered" style="margin-top:2px">${T('cardHead', RECORD_THIS)}</button></div>${pageRows('round2')}`),
     'page-recording': () => page(NAME.time2, `<div class="card"><div class="hstack">${dot('good')}<span class="grow">${T('headline', 'Recording')}</span>${T('subBody c-meta num', '78%')}</div></div>${pageRows('time2')}`),
-    'add-choose': () => sheet(`<div class="mid"><span class="c-tint">${glyph('round2', 96)}</span><span class="vstack" style="gap:6px;align-items:center">${T('screenTitle center', NAME.round2, 'h1')}${T('bodyPlain c-ter center', 'Connected to this iPhone')}</span></div>
-      <div class="end"><button class="primary">${T('headline', 'Add This Watch')}</button><button class="quietLine" style="min-height:44px"><span class="c-meta">${glyph('time2', 20)}</span>${T('subBody c-ter', 'Pebble Time 2 7B4E is nearby too')}${chev}</button></div>`),
+    'add-choose': B['add-choose'],                                                                      // chosen from B
+    'add-two': () => chooseList(['round2', NAME.round2 + ' 4C1D', 'Connected to this iPhone'], ['round2', NAME.round2 + ' 9A07', 'Nearby']),
+    'add-none': () => sheet(`<div class="body" style="gap:12px">${T('screenTitle', ADD, 'h1')}<div style="height:4px"></div>
+      ${list(looking)}${stateCard('neutral', 'No watch ready to add', 'A new watch needs the audio firmware first.', 'Firmware Guide')}</div>`),              // NEW, NEW
+    'add-declined': () => sheet(`<div class="body" style="justify-content:center">${stateCard('neutral', 'Declined on your watch', 'Pebble Round\u00a02 was not added.', 'Try Again')}</div>
+      <div class="end">${cQuiet('time2', 'Recording', false)}</div>`),                                  // NEW line
+    'add-lost': () => sheet(`<div class="body" style="justify-content:center">${stateCard('neutral', 'Lost the connection', 'Keep Pebble Round\u00a02 close to your phone.', 'Try Again')}</div>
+      <div class="end">${cQuiet('time2', 'Recording', false)}</div>`),                                  // NEW, NEW
     'add-allow': () => sheet(`<div class="mid">${mockRound(244)}${T('screenTitle center', 'Confirm on your watch', 'h1')}<div class="wait">${dot('tint', 's')}${T('subBody c-ter', 'Pebble Round 2 is asking to allow this phone to receive audio.')}</div></div>
       <div class="end">${cQuiet('time2', 'Recording', false)}</div>`),
     'add-done': () => sheet(`<div class="mid"><span class="heroBadge c-tint">${glyph('round2', 96)}<span class="badge">${check(14)}</span></span>
@@ -245,15 +258,19 @@
 
   // ── Catalog ───────────────────────────────────────────────────────────────────────────────────
   window.DIRECTIONS = {
-    A: { name: 'Side by side', line: 'Both watches are drawn as objects, always in the same place. The one recording has sound on its screen.', screens: A },
-    B: { name: 'One more row', line: 'Today’s Settings list with a second watch row. The home screen only changes the watch’s name.', screens: B },
-    C: { name: 'The watch in use', line: 'The watch you are wearing is the subject. The other is one quiet line under it.', screens: C },
+    A: { chosen: false, name: 'Side by side', line: 'Both watches are drawn as objects, always in the same place. The one recording has sound on its screen.', screens: A },
+    B: { chosen: false, name: 'One more row', line: 'Today’s Settings list with a second watch row. The home screen only changes the watch’s name.', screens: B },
+    C: { chosen: true, name: 'The watch in use', line: 'The watch you are wearing is the subject. The other is one quiet line under it. The list of watches to add is B’s.', screens: C },
   };
   window.SCREENS = [
     ['settings-one', '1', 'Settings, one watch'], ['settings-two', '2', 'Settings, two watches'], ['settings-away', '2', 'Settings, the other not connected'],
     ['page-ready', '3', 'A watch’s page, ready'], ['page-recording', '3', 'A watch’s page, recording'],
     ['add-choose', '4', 'Adding: choose'], ['add-allow', '4', 'Adding: allow on the watch'], ['add-done', '4', 'Adding: done'],
     ['today', '5', 'Today'], ['today-swap', '5', 'Today, just after a swap'], ['glyphs', '6', 'The two watches, drawn'],
+  ];
+  // Drawn for the chosen direction only.
+  window.STATES = [
+    ['add-none', 'Adding: nothing to add'], ['add-declined', 'Adding: declined on the watch'], ['add-lost', 'Adding: lost while asking'], ['add-two', 'Adding: two to choose from'],
   ];
   window.SIZES = { 375: [375, 812, 50], 430: [430, 932, 59] };
   window.phoneHTML = (dir, screen, { w = 375, theme = 'light', ax = false } = {}) => {

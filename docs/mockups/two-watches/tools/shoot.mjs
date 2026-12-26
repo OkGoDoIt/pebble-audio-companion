@@ -1,5 +1,5 @@
-// Renders every screen to screens/ (lossless WebP) and one contact sheet per direction beside
-// index.html (PNG). Needs cwebp and Playwright's Chromium:
+// Renders every screen to screens/ (lossless WebP), one contact sheet per direction, and the three
+// directions on one sheet (compare.png), beside index.html (PNG). Needs cwebp and Playwright's Chromium:
 //   PLAYWRIGHT=/path/to/node_modules/playwright/index.mjs node tools/shoot.mjs [filter]
 // Reports console errors, text wider than its box, and touch targets under 44 pt.
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ const jobs = [];
 const screens = ['settings-one', 'settings-two', 'settings-away', 'page-ready', 'page-recording', 'add-choose', 'add-allow', 'add-done', 'today', 'today-swap', 'glyphs'];
 for (const d of ['A', 'B', 'C']) {
   for (const s of screens) for (const w of [375, 430]) for (const t of ['light', 'dark']) jobs.push({ name: `${d}-${s}-${w}-${t}`, d, s, w, t });
+  if (d === 'C') for (const s of ['add-none', 'add-declined', 'add-lost', 'add-two']) for (const w of [375, 430]) for (const t of ['light', 'dark']) jobs.push({ name: `C-${s}-${w}-${t}`, d, s, w, t });
   for (const t of ['light', 'dark']) jobs.push({ name: `${d}-settings-two-375-${t}-largest-text`, d, s: 'settings-two', w: 375, t, ax: true });
 }
 let bad = 0;
@@ -47,6 +48,14 @@ for (const d of ['A', 'B', 'C'].filter((d) => filter.test(`contact-${d}`))) {
   page.on('pageerror', (e) => { bad++; console.log('contact', d, e.message); });
   await page.goto(`file://${root}/sheet.html?d=${d}`);
   await page.locator('#sheet').screenshot({ path: path.join(process.env.OUT || root, `contact-${d}.png`) });
+  await page.close();
+}
+// The three directions on one sheet.
+if (filter.test('compare')) {
+  const page = await browser.newPage({ viewport: { width: 1408, height: 900 }, deviceScaleFactor: 2 });
+  page.on('pageerror', (e) => { bad++; console.log('compare', e.message); });
+  await page.goto(`file://${root}/sheet.html?d=all`);
+  await page.locator('#sheet').screenshot({ path: path.join(process.env.OUT || root, 'compare.png') });
   await page.close();
 }
 await browser.close();
