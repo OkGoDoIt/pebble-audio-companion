@@ -187,10 +187,13 @@ public enum ArchiveExport {
                 let lower = max(clock.startWallMs + offset, window.lowerBound)
                 let upper = min(clock.startWallMs + offset + duration, window.upperBound)
                 guard upper > lower else { continue }
-                if classifier.classify(gap) == .loss {
+                switch classifier.classify(gap) {
+                case .loss:
                     lost.append((lower..<upper, gap.origin == GapMeta.originSequenceSkip ? "link" : "watch"))
-                } else {
+                case .quiet, .watchPause:
                     quiet.append(lower..<upper)
+                case .otherWatch:
+                    break  // The other watch's recording speaks for this time.
                 }
             }
         }

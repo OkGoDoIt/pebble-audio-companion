@@ -46,6 +46,8 @@ public func gapDescription(_ gap: GapMeta, displayedDurationMs: Int64?) -> Strin
 public func gapDescription(_ gap: GapMeta) -> String {
     let reason = gapReason(of: gap)
     if gap.origin == GapMeta.originSequenceSkip { return "phone briefly missed audio" }
+    // No row is drawn for this time (`GapClass.otherWatch`); the words are for a raw listing.
+    if gap.origin == GapMeta.originOtherWatch { return "another watch was in use" }
     switch reason {
     case .spoolOverflow: return "watch buffer filled while disconnected"
     case .micConflict: return "watch dictation used the mic"
@@ -62,10 +64,12 @@ public func gapDescription(_ gap: GapMeta) -> String {
 /// The cause of one gap record as a stable code, for the archive sync's wire: the server words
 /// it, and an assistant reads it, without parsing `gapDescription`'s English. The watch's own
 /// reason by name (`spoolOverflow`, `transportReset`, `powerSave`, …), `phoneMissed` for a
-/// receiver-synthesized sequence skip, and `unknown` when the watch gave no reason we can
+/// receiver-synthesized sequence skip, `otherWatch` for time another watch was in use (never
+/// sent: no row is drawn for it), and `unknown` when the watch gave no reason we can
 /// decode — one code per `gapDescription` cause, so the two never describe a record differently.
 public func gapReasonCode(_ gap: GapMeta) -> String {
     if gap.origin == GapMeta.originSequenceSkip { return "phoneMissed" }
+    if gap.origin == GapMeta.originOtherWatch { return "otherWatch" }
     switch gapReason(of: gap) {
     case .spoolOverflow: return "spoolOverflow"
     case .micConflict: return "micConflict"
@@ -83,11 +87,12 @@ public func gapReasonCode(_ gap: GapMeta) -> String {
 /// voice-activity threshold — known-quiet time it withheld to save Bluetooth/battery, not lost
 /// audio. The app treats it as silence everywhere, never as a gap, interruption, or error.
 public func isSilenceGap(_ gap: GapMeta) -> Bool {
-    gapReason(of: gap)?.isSilence == true
+    gap.origin != GapMeta.originOtherWatch && gapReason(of: gap)?.isSilence == true
 }
 
 /// Gaps that should be presented as genuine missing audio, by the one classifier
-/// (`SegmentStore.GapClassifier`): not quiet, and not the watch's power-save pause. A small number
+/// (`SegmentStore.GapClassifier`): not quiet, not the watch's power-save pause, and not time
+/// another watch was in use. A small number
 /// of field builds could store a receiver-synthesized sequence skip adjacent to the watch's
 /// explicit skipped-silence record for the same range; for display the watch's silence reason
 /// wins. The raw metadata remains unchanged for diagnostics.
@@ -196,9 +201,15 @@ public func segmentDurationMs(_ meta: SegmentMeta) -> Int64 {
 /// It deliberately does NOT fall back to stored audio alone when the records fall short: doing
 /// that would erase known loss from the number the loss is reported against, which is the failure
 /// mode that once produced "18 min · 18 min missing".
+///
+/// Time another watch was in use is the one record that is not this recording's: it was not
+/// recording then and did not mean to be, so it is neither length nor loss.
 public func displaySegmentDurationMs(_ meta: SegmentMeta) -> Int64 {
     let clock = SegmentMediaClock(meta)
-    let accounted = clock.mediaSpanMs + clock.recordedGapMs
+    let elsewhere = meta.gaps.reduce(Int64(0)) {
+        $1.origin == GapMeta.originOtherWatch ? $0 + gapDurationMsWithinSegment($1, meta) : $0
+    }
+    let accounted = clock.mediaSpanMs + clock.recordedGapMs - elsewhere
     guard clock.wallSpanMs > 0 else { return max(accounted, 0) }
-    return max(min(clock.wallSpanMs, accounted), 0)
+    return max(min(clock.wallSpanMs - elsewhere, accounted), 0)
 }
