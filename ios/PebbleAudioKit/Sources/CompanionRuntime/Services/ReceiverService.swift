@@ -188,22 +188,24 @@ public actor ReceiverService {
         self.backgroundWake = backgroundWake
 
         // Sink chain, innermost first.
+        let watch = config.watch
         let durable: any SegmentSink
         if let liveMonitor {
             durable = TeeSegmentSink(
                 store: store,
+                watch: watch,
                 monitor: liveMonitor,
                 nowMs: { clock.nowMs },
                 tap: liveAudioTap,
                 onSegmentClosed: onStoreEvent
             )
         } else {
-            durable = store.sink(for: .first)
+            durable = store.sink(for: watch)
         }
 
         let observed = LossObservingSink(
             downstream: durable,
-            openSegmentId: { await store.openSegmentId(of: .first) },
+            openSegmentId: { await store.openSegmentId(of: watch) },
             onGapPersisted: { segmentId, gap in
                 guard let lossEvaluator, let meta = await store.readMeta(segmentId) else { return }
                 _ = await lossEvaluator.gapPersisted(

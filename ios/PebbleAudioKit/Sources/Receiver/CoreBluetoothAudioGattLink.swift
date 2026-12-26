@@ -1,6 +1,7 @@
 #if canImport(CoreBluetooth)
 import CoreBluetooth
 import Foundation
+import SegmentStore
 import WireProtocol
 
 // Port of `adapter/ble-ios/.../IosAudioGattLink.kt` (plan 6.4) onto CoreBluetooth directly.
@@ -65,7 +66,9 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     public var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
     public var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
 
-    private let defaults: UserDefaults
+    /// The watch this link is for, and where what is known about it is kept.
+    private let watch: WatchID
+    private let registry: WatchRegistry
     private let restoreIdentifier: String?
 
     private var centralManager: CBCentralManager?
@@ -170,12 +173,14 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// State restoration is opt-in via `restoreIdentifier` (pass nil to disable, e.g. for tools).
     public init(
         restoreIdentifier: String? = AudioCompanionGattIds.restoreIdentifier,
-        defaults: UserDefaults = .standard
+        registry: WatchRegistry,
+        watch: WatchID = .first
     ) {
         self.restoreIdentifier = restoreIdentifier
-        self.defaults = defaults
+        self.registry = registry
+        self.watch = watch
         super.init()
-        deviceName.value = defaults.string(forKey: Self.keyPeripheralName)
+        deviceName.value = registry.watch(watch)?.name
     }
 
     /// Creates the central manager without dialling anything.
@@ -626,22 +631,14 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     }
 
     private func restoredPeripheral(_ manager: CBCentralManager) -> CBPeripheral? {
-        guard let uuidString = defaults.string(forKey: Self.keyPeripheralIdentifier),
-              let uuid = UUID(uuidString: uuidString)
-        else { return nil }
-        return manager.retrievePeripherals(withIdentifiers: [uuid]).first
+        guard let id = registry.watch(watch)?.peripheralId else { return nil }
+        return manager.retrievePeripherals(withIdentifiers: [id]).first
     }
 
     /// The watch this link belongs to: the last one dialled, once it has accepted this phone.
     /// Until then the link is free to take another, or a first try at the wrong watch would be
     /// the only watch it could ever reach.
-    private var boundPeer: WatchPeer? {
-        guard !defaults.bool(forKey: Self.keyPeripheralUnconfirmed),
-              let uuidString = defaults.string(forKey: Self.keyPeripheralIdentifier),
-              let uuid = UUID(uuidString: uuidString)
-        else { return nil }
-        return WatchPeer(id: uuid, name: defaults.string(forKey: Self.keyPeripheralName))
-    }
+    private var boundPeer: WatchPeer? { registry.watch(watch)?.boundPeer }
 
     /// `boundPeer` for looking a watch up. An identifier this phone no longer knows, with no name
     /// beside it, recognizes nothing, so it must not keep the link from finding a watch.
@@ -660,8 +657,8 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// See `AudioGattLink.watchAcceptedPhone`.
     public func watchAcceptedPhone() {
         onDelegateQueue { [self] in
-            guard defaults.object(forKey: Self.keyPeripheralUnconfirmed) != nil else { return }
-            defaults.removeObject(forKey: Self.keyPeripheralUnconfirmed)
+            guard registry.watch(watch)?.hasAccepted == false else { return }
+            registry.update(watch) { $0.hasAccepted = true }
             log("this link now belongs to \(deviceName.value ?? "this watch")")
         }
     }
@@ -671,10 +668,8 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     public func forgetWatch() {
         onDelegateQueue { [self] in
             log("forgetting the remembered watch")
-            defaults.removeObject(forKey: Self.keyPeripheralIdentifier)
-            defaults.removeObject(forKey: Self.keyPeripheralName)
-            defaults.removeObject(forKey: Self.keyPeripheralUnconfirmed)
-            if deviceName.value != nil { deviceName.value = nil }
+            registry.forget(watch)
+            deviceName.value = nil
         }
     }
 
@@ -695,17 +690,20 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// leaves `name` nil on a peripheral it has only just retrieved by identifier, so the last
     /// name we saw is kept rather than overwritten with nil.
     private func rememberPeripheral(_ target: CBPeripheral) {
-        if !(boundPeer.map { WatchPeerChoice.accepts(target.peer, bound: $0) } ?? false) {
-            defaults.set(true, forKey: Self.keyPeripheralUnconfirmed)
+        let isSameWatch = registry.watch(watch)?.peripheralId == target.identifier
+            || boundPeer.map { WatchPeerChoice.accepts(target.peer, bound: $0) } == true
+        registry.update(watch) {
+            // Nothing known about the last watch holds for a different one.
+            if !isSameWatch { $0 = KnownWatch(id: $0.id, name: $0.name) }
+            $0.peripheralId = target.identifier
         }
-        defaults.set(target.identifier.uuidString, forKey: Self.keyPeripheralIdentifier)
         publishName(target.name)
     }
 
     private func publishName(_ name: String?) {
         guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         guard name != deviceName.value else { return }
-        defaults.set(name, forKey: Self.keyPeripheralName)
+        registry.update(watch) { $0.name = name }
         deviceName.value = name
     }
 
@@ -1058,12 +1056,6 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         case operationInFlight
         case failed(String)
     }
-
-    private static let keyPeripheralIdentifier = "ios_audio_companion_peripheral_identifier"
-    private static let keyPeripheralName = "ios_audio_companion_peripheral_name"
-    /// Set from dialling a new watch until it accepts this phone. Absent on every phone set up
-    /// before it existed, whose watch did.
-    private static let keyPeripheralUnconfirmed = "ios_audio_companion_peripheral_unconfirmed"
 
     /// Stable, greppable prefix for the live device log.
     private static let logTag = "[AudioGattLink]"

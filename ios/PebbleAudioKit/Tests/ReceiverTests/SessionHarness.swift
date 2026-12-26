@@ -184,7 +184,7 @@ final class StoreBackedSession {
         resumeStore = FakeResumeStore(scheduler: scheduler)
         session = AudioReceiverSession(
             link: link, sink: sink, policy: FakeReceiverPolicy(), resumeStore: resumeStore,
-            config: ReceiverConfig(receiverId: Array(repeating: 7, count: 32), receiverName: "harness"),
+            config: ReceiverConfig(receiverId: Array(repeating: 7, count: 32), receiverName: "harness", watch: watch),
             clock: clock, log: log)
         task = session.start()
     }

@@ -1018,7 +1018,8 @@ final class AppComposition {
         // create its manager lazily on the first user-driven connect, so a Core Bluetooth
         // relaunch found no manager, got no restored peripheral, and the whole restoration path
         // never ran once in production.
-        let gattLink = CoreBluetoothAudioGattLink()
+        let watches = WatchRegistry()
+        let gattLink = CoreBluetoothAudioGattLink(registry: watches)
         self.gattLink = gattLink
         // Every Core Bluetooth transition now also lands in Detailed Logs. Without this the one
         // screen a person can read on the phone said "Nothing logged yet" during the exact

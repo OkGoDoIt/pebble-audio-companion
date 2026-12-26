@@ -118,7 +118,8 @@ import WireProtocol
         defaults.set(first.id.uuidString, forKey: keys[0])
         defaults.set(first.name, forKey: keys[1])
         defaults.set(true, forKey: keys[2])
-        let link = CoreBluetoothAudioGattLink(restoreIdentifier: nil, defaults: defaults)
+        let link = CoreBluetoothAudioGattLink(
+            restoreIdentifier: nil, registry: WatchRegistry(defaults: defaults))
         #expect(link.deviceName.value == first.name)
 
         var names = link.deviceName.stream().makeAsyncIterator()

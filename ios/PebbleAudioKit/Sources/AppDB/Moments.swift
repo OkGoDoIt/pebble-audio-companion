@@ -172,7 +172,8 @@ public struct MomentStore: Sendable {
 
     /// Moves marks stored on a paused sample clock to where their recordings now sit
     /// (`SegmentMeta.markWallMs`). Watch marks name themselves by the watch's clock at the mark
-    /// (`watch-<ms>-<counter>`), which is the evidence. A moved mark's review read the audio at
+    /// (`watch-<ms>-<counter>`, with the watch before the time for any but the first), which is the
+    /// evidence. A moved mark's review read the audio at
     /// its old time, so it is read again. Idempotent: a moved mark agrees with its own clock.
     static func repairPausedClockMarks(_ db: Database) throws {
         let rows = try Row.fetchAll(
@@ -180,8 +181,7 @@ public struct MomentStore: Sendable {
         for row in rows {
             let id: String = row["id"]
             let wallMs: Int64 = row["wallMs"]
-            guard let watchMs = id.dropFirst("watch-".count).split(separator: "-").first
-                .flatMap({ Int64($0) })
+            guard let watchMs = id.split(separator: "-").dropLast().last.flatMap({ Int64($0) })
             else { continue }
             let moved = SegmentMeta.markWallMs(sampleClockMs: wallMs, watchClockMs: watchMs)
             guard moved != wallMs else { continue }
