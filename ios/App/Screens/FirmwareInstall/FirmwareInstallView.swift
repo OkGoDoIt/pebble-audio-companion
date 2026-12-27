@@ -42,21 +42,8 @@ struct FirmwareInstallView: View {
                     .padding(.top, 8)
             }
         }
-        // Anchored to the whole screen: on iPhone the menu is a sheet and ignores it, and the
-        // iPad popover then points at the screen it came from rather than at a moved button.
-        .firmwareOpenInMenu(
-            isPresented: $model.showMenu, fileURL: model.firmware.download.verifiedFile
-        ) { outcome in
-            model.handle(outcome)
-        }
-        .onChange(of: model.firmware.download) { model.downloadChanged() }
-        .task { await model.prepare() }
+        .installsFirmware(model)
         .onChange(of: SettingsDataSources.current.watch.identity) { model.firmware.reevaluate() }
-        .alert(Copy.Firmware.noOpenerTitle, isPresented: $model.showNoOpener) {
-            Button(Copy.Common.done, role: .cancel) {}
-        } message: {
-            Text(Copy.Firmware.noOpenerMessage)
-        }
         .sheet(isPresented: $showAbout) {
             if let release = model.release { FirmwareAboutSheet(release: release) }
         }
@@ -145,59 +132,14 @@ struct FirmwareInstallView: View {
         }
     }
 
-    @ViewBuilder
     private var offerActions: some View {
         VStack(spacing: 8) {
-            if let problem = offerProblem {
-                Text(problem)
-                    .font(AppFont.footnote)
-                    .foregroundStyle(Tokens.secondaryBody)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 4)
-            }
-            primaryButton
+            FirmwareInstallProblem(model: model).padding(.bottom, 4)
+            FirmwareInstallButton(model: model, title: Install.install)
             Button(Install.installMyself) { showGuide = true }
                 .font(AppFont.bodyPlain)
                 .foregroundStyle(Tokens.tint)
                 .padding(8)
-        }
-    }
-
-    /// One line above the button when the button cannot do its job as labelled.
-    private var offerProblem: String? {
-        if let failure = model.checkFailure { return Copy.Firmware.failure(failure) }
-        if case .failed(let failure) = model.firmware.download {
-            return Copy.Firmware.downloadFailure(failure)
-        }
-        if !model.isChecking, model.release == nil { return Install.noRelease }
-        return nil
-    }
-
-    @ViewBuilder
-    private var primaryButton: some View {
-        if model.checkFailure != nil {
-            Button(Copy.Common.tryAgain) { Task { await model.checkAgain() } }
-                .buttonStyle(.primaryFilled)
-        } else if model.isChecking {
-            Button {} label: { busyLabel(Install.checking) }
-                .buttonStyle(.primaryFilled)
-                .disabled(true)
-        } else if case .downloading(let received, let total) = model.firmware.download {
-            Button {} label: { busyLabel(Copy.Firmware.downloadProgress(received, total)) }
-                .buttonStyle(.primaryFilled)
-                .accessibilityLabel(Copy.Firmware.downloadingUpdate)
-        } else {
-            Button(Install.install) { model.install() }
-                .buttonStyle(.primaryFilled)
-                .disabled(model.release == nil)
-        }
-    }
-
-    private func busyLabel(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView().tint(Tokens.onTint)
-            Text(text).monospacedDigit()
         }
     }
 
@@ -279,6 +221,92 @@ struct FirmwareInstallView: View {
 
 // MARK: - Pieces
 
+/// One line above the install button when it cannot do its job as labelled.
+struct FirmwareInstallProblem: View {
+    let model: FirmwareInstallModel
+
+    var body: some View {
+        if let problem {
+            Text(problem)
+                .font(AppFont.footnote)
+                .foregroundStyle(Tokens.secondaryBody)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var problem: String? {
+        if let failure = model.checkFailure { return Copy.Firmware.failure(failure) }
+        if case .failed(let failure) = model.firmware.download {
+            return Copy.Firmware.downloadFailure(failure)
+        }
+        if !model.isChecking, model.release == nil { return Install.noRelease }
+        return nil
+    }
+}
+
+/// Fetches the firmware and brings up the iOS menu, and says how far it is with that.
+struct FirmwareInstallButton: View {
+    let model: FirmwareInstallModel
+    let title: String
+
+    var body: some View {
+        if model.checkFailure != nil {
+            Button(Copy.Common.tryAgain) { Task { await model.checkAgain() } }
+                .buttonStyle(.primaryFilled)
+        } else if model.isChecking {
+            Button {} label: { busyLabel(Install.checking) }
+                .buttonStyle(.primaryFilled)
+                .disabled(true)
+        } else if case .downloading(let received, let total) = model.firmware.download {
+            Button {} label: { busyLabel(Copy.Firmware.downloadProgress(received, total)) }
+                .buttonStyle(.primaryFilled)
+                .accessibilityLabel(Copy.Firmware.downloadingUpdate)
+        } else {
+            Button(title) { model.install() }
+                .buttonStyle(.primaryFilled)
+                .disabled(model.release == nil)
+        }
+    }
+
+    private func busyLabel(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(Tokens.onTint)
+            Text(text).monospacedDigit()
+        }
+    }
+}
+
+extension View {
+    /// Everything an install needs of the screen it is on: the feed read once, the iOS menu, and
+    /// the word that nothing here can open the file.
+    func installsFirmware(_ model: FirmwareInstallModel) -> some View {
+        modifier(FirmwareInstallHost(model: model))
+    }
+}
+
+private struct FirmwareInstallHost: ViewModifier {
+    @Bindable var model: FirmwareInstallModel
+
+    func body(content: Content) -> some View {
+        content
+            // Anchored to the whole screen: on iPhone the menu is a sheet and ignores it, and the
+            // iPad popover then points at the screen it came from rather than at a moved button.
+            .firmwareOpenInMenu(
+                isPresented: $model.showMenu, fileURL: model.firmware.download.verifiedFile
+            ) { outcome in
+                model.handle(outcome)
+            }
+            .onChange(of: model.firmware.download) { model.downloadChanged() }
+            .task { await model.prepare() }
+            .alert(Copy.Firmware.noOpenerTitle, isPresented: $model.showNoOpener) {
+                Button(Copy.Common.done, role: .cancel) {}
+            } message: {
+                Text(Copy.Firmware.noOpenerMessage)
+            }
+    }
+}
+
 /// The watches there is firmware for, one tap each. Rows for a `ListCard`.
 struct WatchChoiceRows: View {
     let choose: (FirmwareHardware) -> Void
@@ -346,7 +374,7 @@ private struct TrustRow: View {
 }
 
 /// One step of the install, as far as this app can see it: done, happening, or still to come.
-private struct TrackerStep<Accessory: View>: View {
+struct TrackerStep<Accessory: View>: View {
     enum State { case done, now, later }
 
     let state: State
@@ -388,6 +416,9 @@ private struct TrackerStep<Accessory: View>: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Set in its circle like the check, so it does not grow out of it.
+    private static var numberFont: Font { .system(size: 15, weight: .semibold) }
+
     @ViewBuilder
     private var badge: some View {
         switch state {
@@ -399,14 +430,14 @@ private struct TrackerStep<Accessory: View>: View {
                 .background(Circle().fill(Tokens.good))
         case .now:
             Text("\(number)")
-                .font(AppFont.cardHead)
+                .font(Self.numberFont)
                 .foregroundStyle(Tokens.onTint)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(Tokens.tint))
                 .background(Circle().fill(Tokens.tintFill12).padding(-5))
         case .later:
             Text("\(number)")
-                .font(AppFont.cardHead)
+                .font(Self.numberFont)
                 .foregroundStyle(Tokens.meta)
                 .frame(width: 28, height: 28)
                 .overlay(Circle().strokeBorder(Tokens.chevron, lineWidth: 1.5))
@@ -420,7 +451,10 @@ private struct TrackerStep<Accessory: View>: View {
 /// release feed or the official app's own behaviour backs.
 struct FirmwareAboutSheet: View {
     let release: FirmwareRelease
+    /// Given by a screen that leaves the reasons and the way to install it by hand to this one.
+    var install: FirmwareInstallModel?
     @Environment(\.dismiss) private var dismiss
+    @State private var showGuide = false
 
     var body: some View {
         ScrollView {
@@ -444,6 +478,19 @@ struct FirmwareAboutSheet: View {
                     }
                 }
 
+                if install != nil {
+                    ListCard {
+                        TrustRow(
+                            symbol: "checkmark.shield",
+                            title: Install.installerTitle, line: Install.installerLine
+                        )
+                        TrustRow(
+                            symbol: "mic.slash",
+                            title: Install.microphoneTitle, line: Install.microphoneLine
+                        )
+                    }
+                }
+
                 section(Install.aboutAddsHeading, Install.aboutAdds)
                 section(Install.aboutSourceHeading, Install.aboutSource) {
                     if let page = release.releasePageURL {
@@ -454,6 +501,12 @@ struct FirmwareAboutSheet: View {
                     }
                 }
                 section(Install.aboutOfficialHeading, Install.aboutOfficial)
+
+                if install != nil {
+                    Button(Install.installMyself) { showGuide = true }
+                        .buttonStyle(.borderedTint)
+                        .padding(.top, 8)
+                }
             }
             .padding(.horizontal, Tokens.screenMargin)
             .padding(.top, 20)
@@ -461,6 +514,7 @@ struct FirmwareAboutSheet: View {
         }
         .background(Tokens.ground)
         .presentationDetents([.large])
+        .sheet(isPresented: $showGuide) { FirmwareSetupGuideSheet(install: install) }
     }
 
     private func fact(_ label: String, _ value: String) -> some View {
@@ -497,33 +551,17 @@ struct FirmwareAboutSheet: View {
     }
 }
 
-// MARK: - From Today, Settings → Watch, and Add a Watch
+// MARK: - From Today and Settings → Watch
 
 /// The same install for a watch that has lost the audio firmware — an official update replaced
-/// it — or carries one too old for this app, and for a watch that is being added. Closes itself
-/// once the watch comes back offering the audio service.
+/// it — or carries one too old for this app. Closes itself once the watch comes back offering the
+/// audio service. One that is being added has `WatchSetupScreen`.
 struct FirmwareInstallSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model: FirmwareInstallModel
-    /// Whether the watch being added has turned up, or nil when this is for the watch in use.
-    private let newWatchIsHere: Bool?
+    @State private var model = FirmwareInstallModel()
 
     private var watch: any WatchStatusSource { SettingsDataSources.current.watch }
-
-    init() {
-        newWatchIsHere = nil
-        _model = State(initialValue: FirmwareInstallModel())
-    }
-
-    /// For a watch being added. Nothing is known about it yet, and what is known about the watch in
-    /// use must not answer for it, so this asks which watch it is before offering anything.
-    init(newWatchIsHere: Bool) {
-        self.newWatchIsHere = newWatchIsHere
-        _model = State(
-            initialValue: FirmwareInstallModel(
-                firmware: FirmwareUpdateModel(watch: { ConnectedWatchIdentity() })))
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -542,16 +580,13 @@ struct FirmwareInstallSheet: View {
         }
         .background(Tokens.ground)
         .onChange(of: watch.needsAudioFirmware) { _, needs in
-            if newWatchIsHere == nil, !needs, model.hasSent { dismiss() }
-        }
-        .onChange(of: newWatchIsHere) { _, here in
-            if here == true, model.hasSent { dismiss() }
+            if !needs, model.hasSent { dismiss() }
         }
         // While the watch restarts into the new build, ask for it now and then — only while
         // this sheet is on screen and the app in front. The link's own backoff would find it
-        // too, up to two minutes later. A watch being added is looked for by the screen under this.
+        // too, up to two minutes later.
         .task(id: model.hasSent && scenePhase == .active) {
-            guard newWatchIsHere == nil, model.hasSent, scenePhase == .active else { return }
+            guard model.hasSent, scenePhase == .active else { return }
             while !Task.isCancelled {
                 watch.findWatch()
                 try? await Task.sleep(for: .seconds(15))

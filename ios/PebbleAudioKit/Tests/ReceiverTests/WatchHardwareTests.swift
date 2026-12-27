@@ -29,6 +29,21 @@ import Testing
         }
     }
 
+    /// Official firmware leaves the revision empty on every watch and gives only the factory's model
+    /// number. The empty revision must not make a round watch the other board.
+    @Test("a watch on official firmware is known by its model number alone")
+    func officialFirmware() {
+        for (model, shape) in [("obelix", WatchShape.rectangular), ("getafix", .round)] {
+            var hardware = WatchHardware(modelNumber: model)
+            hardware.note(revision: "", offersAudio: false)
+            #expect(hardware.revision == nil)
+            #expect(hardware.shape == shape)
+        }
+        var silent = WatchHardware()
+        silent.note(revision: nil, offersAudio: false)
+        #expect(silent == WatchHardware())
+    }
+
     /// iOS can answer from what it saved before a flash. An empty answer from there must not turn
     /// a round watch into one that is offered the other's firmware.
     @Test("saying nothing never overrules what the watch has said")

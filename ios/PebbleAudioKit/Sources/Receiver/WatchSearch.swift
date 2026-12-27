@@ -36,6 +36,7 @@ struct WatchSearch {
             id: peer.id, name: peer.name ?? known.name, serialHash: peer.serialHash ?? known.serialHash)
         if let platform = hardware?.platform { entries[index].watch.hardware.platform = platform }
         if let revision = hardware?.revision { entries[index].watch.hardware.revision = revision }
+        if let model = hardware?.modelNumber { entries[index].watch.hardware.modelNumber = model }
     }
 
     /// Which watches the phone holds a connection to now. `busy` are the ones this search is, or

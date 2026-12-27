@@ -17,8 +17,8 @@ How the app decides which watch records is not here. This is what the person see
 3. **With one watch the app is what it was**, to the pixel, plus one row on the watch's page: "Add a Watch".
 4. **State words come from facts only.** When the app does not know whether a watch is worn, it says
    "Ready", never a guess.
-5. **Only a watch that can be added is in the list of watches to add.** See
-   [Adding a watch](#adding-a-watch).
+5. **Only a watch that can be added is in the list of watches to add.** One that needs the audio
+   firmware can be: choosing it starts with that. See [Adding a watch](#adding-a-watch).
 6. **Nothing on a watch's page offers what that watch does not have.** The Pebble Round 2 has no
    heart-rate sensor and no speaker.
 
@@ -53,7 +53,14 @@ Names come from the model and can be changed. Two of one model carry the last fo
 | A watch's page, ready | Records when you put it on. / Record from This Watch |
 | A watch's page, last card | Remove This Watch… |
 | Adding, the list | Add a Watch / Connected to this iPhone / Nearby / Looking for watches… |
-| Adding, nothing found | No watch ready to add / A new watch needs the audio firmware first. / Firmware Guide |
+| Adding, the list, a watch that needs the firmware | Needs the audio firmware / Set Up |
+| Adding, nothing found | No watch ready to add / Connect your watch in the Pebble app, and keep it close. |
+| Setting up, which watch | Which watch is Pebble 4C1D? / Round screen / Rectangular screen |
+| Setting up, the steps | Set up Pebble Round 2 / Send the audio firmware / Let it install / Allow this phone |
+| Setting up, the button | Install for Pebble Round 2 |
+| Setting up, under the iOS menu | Choose Pebble / It installs the firmware for you. |
+| Setting up, sent | Waiting for Pebble Round 2 / Nothing happening in the Pebble app? / Send to Pebble Again |
+| Setting up, on the watch | Confirm on your watch / Choose Allow each time your watch asks. |
 | Adding, on the watch | Confirm on your watch / Pebble Round 2 is asking to allow this phone to receive audio. |
 | Adding, declined | Declined on your watch / Pebble Round 2 was not added. / Try Again |
 | Adding, link lost | Lost the connection / Keep Pebble Round 2 close to your phone. / Try Again |
@@ -124,21 +131,49 @@ step on a quiet line at the bottom says so.
 
 - A watch that is already added is never a row, whether it is connected, recording, paused, charging,
   or out of reach. A watch that was removed can be a row again.
-- A Pebble that is connected to the phone but does not run this firmware cannot be added yet, so it
-  is not a row.
+- A watch that is connected to the phone and does not run this firmware is a row that says "Needs the
+  audio firmware", with Set Up. See [below](#a-watch-that-needs-the-firmware). One that is only
+  nearby is not a row: the Pebble app installs on a connected watch only, and it may be somebody
+  else's.
+- Over Bluetooth every watch is "Pebble 4C1D", so a row is named by the model the watch gives:
+  "Pebble Round 2". Its last four are added only when another of the same kind is around. A watch
+  that has not said its model keeps its Bluetooth name, with a question mark for its drawing.
 - One watch to add is a list with one row. The choice is never skipped.
 - With Bluetooth off, or not allowed, there is no look: onboarding's card for that takes the list's
   place.
 - "Looking for watches…" stays as the last row for as long as the list is open.
 - When a look has turned up nothing to add, a card under the list says "No watch ready to add" and
-  offers the firmware guide. It comes up at once when a watch without the audio firmware was seen, and
-  after six seconds when nothing was. It is not an error: the dot is neutral, and the list goes on looking. If
-  every watch around is already added, it is this same state. When a watch turns up, its row appears
-  and the card goes.
+  says to connect the watch in the Pebble app. It comes up after six seconds. It is not an error: the
+  dot is neutral, and the list goes on looking. If every watch around is already added, it is this
+  same state. When a watch turns up, its row appears and the card goes.
 
 **Then:** the on-watch prompt, drawn as the shape of the watch being asked; done. A decline, a lost
 link, and no answer each replace the drawing with the app's status card, in the words onboarding
 uses, and Try Again asks the same watch again. Done has no Cancel: it is over.
+
+### A watch that needs the firmware
+
+[The mockups](mockups/watch-firmware/index.html). Roger chose **B, "Three steps"**, on 2026-12-26, with
+the button of A: "Install for Pebble Round 2". He had paired his Round 2 the day it came, and found that
+it was not in the list, that he had to notice it needed firmware, and that nothing said the firmware was
+the right one.
+
+One screen from Set Up to done. The person leaves for the Pebble app in the middle of it and has to
+know where they are when they come back, so the three steps stay in place and check off.
+
+- **The watch is drawn and named throughout**, and the build says what it was made for. Which build is
+  never asked of a watch that gives its model. One that does not is asked about first, by the shape of
+  its screen, and that answer can be changed for as long as the watch has not come back: the Pebble app
+  refuses another watch's file without a word.
+- **The iOS menu covers the bottom half**, so while it is open the top says what to tap, and the
+  drawing makes room.
+- **The app goes on looking for the watch the whole time.** When it comes back with the firmware the
+  screen goes straight to the prompt on the watch. Nobody has to find it in the list again. A menu still
+  open by then closes.
+- A new watch asks twice, to turn background audio on and to allow this phone, so the line is "Choose
+  Allow each time your watch asks."
+- What the install screen of onboarding says up front, and Install It Myself, are in About This
+  Firmware here.
 
 ### Today · [image](mockups/two-watches/screens/C-today-375-light.webp) · [after a swap](mockups/two-watches/screens/C-today-swap-375-light.webp)
 
@@ -151,6 +186,10 @@ are. The quiet line is not a button here; Settings has the pages.
 
 The rectangular watch stays the `applewatch` symbol wherever it was one. The round one is drawn to
 sit beside it: the same strap, height, and weight, one button on the left and three on the right.
+
+Where a watch is being set up or is asking, it is drawn as an object, in the `watch…` tones of
+`Tokens.swift`. In dark mode it is a dark watch: graphite case, dark strap, dark screen, light words. A
+white screen and a pale strap were too harsh on black (Roger, 2026-12-26).
 
 ## Measurements
 
@@ -166,6 +205,9 @@ Points, at the default text size. Colors and type are names in `Tokens.swift`.
 | Watch's page, state card | `Card`; dot 10, `headline`, battery `subBody` `meta` on the right; `subBody` `tertiary` line; `borderedTint` button |
 | List of watches to add | `ListCard`; tile 36, radius 9, `tintFill12`; gap 12; `rowTitle`, `footnote` `meta`; spinner centered in the tile's 36 |
 | Prompt on the round watch | screen and bezel 244 across, bezel 10.7; strap 142 wide |
+| Setting up | drawing 160 high in 172, 20 to the `screenTitle`, 20 to the steps; the prompt 132 across; `ListCard` of `TrackerStep` |
+| Which watch | two cards 12 apart, radius 14, `cardBorder`; drawing 128 high; `rowTitle`, `footnote` `meta` |
+| Set Up, in the list | 32 high, `tintFill12` capsule, `smallButton` in `tint` |
 | Done | drawing 96 high in `tint`; badge 26, `good`, 3 of `ground` around it |
 | Round drawing | box 186 × 212; ring 150 across and 14 thick; strap 58 wide at the case; buttons at −34°, 0°, 34°, and 180° |
 

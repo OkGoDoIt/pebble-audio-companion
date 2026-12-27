@@ -67,12 +67,14 @@ enum Tokens {
     static let speakerOther = Color(light: 0x2E9E9E, dark: 0x40C8C8)
     static let scrim = Color(light: 0x8E8E96, dark: 0x1C1C1E).opacity(0.5)
     // ── Illustration-only tones ─────────────────────────────────────────────
-    // The onboarding consent mock depicts the watch itself, so its strap/bezel/screen stay
-    // fixed in both appearances — the point is "this is what your watch will show".
-    static let watchStrap = Color(hex: 0xD9D9DE)
-    static let watchBezel = Color(hex: 0x1C1C1E)
-    static let watchScreen = Color(hex: 0xFFFFFF)
-    static let watchScreenMuted = Color(hex: 0x8A8A8E)
+    // The drawings of a watch. In the dark it is a dark watch: a white screen and a pale strap
+    // glared there. The case has to show on both the ground and a card.
+    static let watchStrap = Color(light: 0xD9D9DE, dark: 0x3A3A3C)
+    /// The case and its buttons.
+    static let watchBezel = Color(light: 0x1C1C1E, dark: 0x636366)
+    static let watchScreen = Color(light: 0xFFFFFF, dark: 0x242426)
+    static let watchInk = Color(light: 0x1C1C1E, dark: 0xE5E5EA)
+    static let watchInkMuted = Color(light: 0x8A8A8E, dark: 0x98989F)
     /// Soft-tint decoration (the watch↔phone connector dashes) — this *is* UI, so it adapts.
     static let tintSoft = Color(light: 0xC9C9F0, dark: 0x4A4A85)
     static let ground = Color(light: 0xF2F2F7, dark: 0x000000)

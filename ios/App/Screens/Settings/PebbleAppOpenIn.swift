@@ -122,7 +122,8 @@ private struct PebbleAppOpenInAnchor: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIViewController, context: Context) {
         context.coordinator.parent = self
-        guard isPresented, let fileURL, !context.coordinator.isShowing else { return }
+        guard isPresented else { return context.coordinator.close() }
+        guard let fileURL, !context.coordinator.isShowing else { return }
         context.coordinator.present(from: controller, fileURL: fileURL)
     }
 
@@ -186,6 +187,11 @@ private struct PebbleAppOpenInAnchor: UIViewControllerRepresentable {
                 self.interaction = nil
                 finish(.noOpener)
             }
+        }
+
+        /// The screen under it moved on while it was open.
+        func close() {
+            if isShowing { interaction?.dismissMenu(animated: true) }
         }
 
         func documentInteractionController(

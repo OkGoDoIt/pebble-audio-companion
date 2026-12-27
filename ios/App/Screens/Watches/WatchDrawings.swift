@@ -176,7 +176,7 @@ struct WatchTile: View {
 
 // MARK: - The prompt on a round watch
 
-/// What a round watch shows while it asks: `WatchFaceMock`'s round counterpart, in the same fixed
+/// What a round watch shows while it asks: `WatchFaceMock`'s round counterpart, in the same
 /// tones. Allow is beside the upper button and Decline beside the lower one, where they are.
 struct RoundWatchFaceMock: View {
     /// Across the case.
@@ -184,10 +184,6 @@ struct RoundWatchFaceMock: View {
 
     /// Everything below is placed on a 206 pt case.
     private var k: CGFloat { diameter / 206 }
-
-    /// The case is near black, so on the dark ground its edge and buttons need to be drawn.
-    private static let edge = Color(lightRGBA: (0, 0, 0, 0), darkRGBA: (255, 255, 255, 0.28))
-    private static let button = Color(light: 0x1C1C1E, dark: 0x48484A)
 
     var body: some View {
         ZStack {
@@ -201,14 +197,13 @@ struct RoundWatchFaceMock: View {
             }
             ForEach([-31, 0, 31, 180], id: \.self) { angle in
                 RoundedRectangle(cornerRadius: 3 * k)
-                    .fill(Self.button)
+                    .fill(Tokens.watchBezel)
                     .frame(width: 9 * k, height: 30 * k)
                     .offset(x: 104.5 * k)
                     .rotationEffect(.degrees(Double(angle)))
             }
             Circle()
                 .fill(Tokens.watchBezel)
-                .stroke(Self.edge, lineWidth: 1)
                 .frame(width: 205 * k, height: 205 * k)
             Circle()
                 .fill(Tokens.watchScreen)
@@ -223,7 +218,7 @@ struct RoundWatchFaceMock: View {
 
     private var words: some View {
         ZStack {
-            choice(Copy.Onboarding.watchFaceAllow, weight: .bold, color: Tokens.watchBezel)
+            choice(Copy.Onboarding.watchFaceAllow, weight: .bold, color: Tokens.watchInk)
                 .offset(y: -53.5 * k)
             VStack(spacing: 6 * k) {
                 Text(Copy.Onboarding.watchFaceTitle)
@@ -235,10 +230,10 @@ struct RoundWatchFaceMock: View {
                     .multilineTextAlignment(.center)
                     .frame(width: 146 * k)
             }
-            .foregroundStyle(Tokens.watchBezel)
+            .foregroundStyle(Tokens.watchInk)
             .offset(y: -4 * k)
             choice(
-                Copy.Onboarding.watchFaceDecline, weight: .regular, color: Tokens.watchScreenMuted
+                Copy.Onboarding.watchFaceDecline, weight: .regular, color: Tokens.watchInkMuted
             )
             .offset(y: 53.5 * k)
         }

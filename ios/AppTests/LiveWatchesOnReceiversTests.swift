@@ -70,8 +70,12 @@ struct LiveWatchesOnReceiversTests {
         var around = WatchesToAdd()
         let mine = try #require(phone.registry.watches.value.first?.peripheralId)
         around.candidates = [
-            .init(id: mine, name: "Watch 1", shape: .rectangular, isConnected: true),
-            .init(id: UUID(), name: "Pebble Round 2 4C1D", shape: .round, isConnected: true),
+            .init(
+                id: mine, name: "Watch 1", hardware: WatchHardware(revision: "obelix_pvt"),
+                isConnected: true),
+            .init(
+                id: UUID(), name: "Pebble Round 2 4C1D",
+                hardware: WatchHardware(revision: "getafix_dvt2"), isConnected: true),
         ]
         phone.links.watchesToAdd.value = around
         await until(phone, "the new one is a row") { !model.rows.isEmpty }

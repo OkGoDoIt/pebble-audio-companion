@@ -7,9 +7,17 @@ import Observation
 /// Made-up watches, for previews and `-demo-data`. Launch arguments pick the moment:
 ///
 ///     -demo.watches two|away|swap|idle     more than one watch (one when left out)
-///     -demo.found   none|stock|two|off     what a look turns up (one Pebble Round 2 when left out)
+///     -demo.found   none|two|off           what a look turns up (one Pebble Round 2 when left out)
+///                   stock|another          ... or one that needs the audio firmware: a Round 2, or
+///                                          a second Time 2
+///                   unnamed|apart          ... one that does not say which it is, or is not
+///                                          connected to the phone and so cannot be added
+///     -demo.flashed 5                      ... which it has after this many seconds
 ///     -demo.answer  wait|declined|lost     what the watch says (it allows when left out)
-///     -demo.adding  choose|ask             opens the Add a Watch sheet at that step
+///     -demo.adding  choose|ask|setup       opens the Add a Watch sheet at that step
+///
+/// With `setup`, `-firmwareInstall.menu` starts under the iOS menu, and `-firmwareInstall.sent` where
+/// the file has gone to the Pebble app.
 @MainActor
 @Observable
 final class DemoWatches: WatchesSource {
@@ -49,7 +57,28 @@ final class DemoWatches: WatchesSource {
     nonisolated static let round2 = WatchDisplay(
         id: "demo-round-2", name: "Pebble Round 2", shape: .round, state: .ready, battery: 64)
     nonisolated static let foundRound2 = FoundWatch(
-        id: round2.id, name: round2.name, shape: .round, reach: .connectedToPhone)
+        id: round2.id, name: round2.name, shape: .round, reach: .connectedToPhone,
+        hardware: .getafixDVT2)
+
+    /// The same watch before it has the audio firmware.
+    private static var stock: FoundWatch? {
+        var watch = foundRound2
+        watch.needsFirmware = true
+        switch argument("-demo.found") {
+        case "stock": break
+        case "apart": watch.reach = .nearby
+        case "another":
+            watch = FoundWatch(
+                id: "demo-9A07", name: "Pebble Time 2 9A07", shape: .rectangular,
+                reach: .connectedToPhone, needsFirmware: true, hardware: .obelixPVT)
+        case "unnamed":
+            watch.name = "Pebble 4C1D"
+            watch.shape = nil
+            watch.hardware = nil
+        default: return nil
+        }
+        return watch
+    }
 
     static let shared = DemoWatches()
 
@@ -63,7 +92,13 @@ final class DemoWatches: WatchesSource {
 
     static var opensOther: Bool { argument("-demo.page") == "other" }
     static var opensAdding: Bool { argument("-demo.adding") != nil }
-    static var askedAtOnce: FoundWatch? { argument("-demo.adding") == "ask" ? foundRound2 : nil }
+    static var chosenAtOnce: FoundWatch? {
+        switch argument("-demo.adding") {
+        case "ask": return foundRound2
+        case "setup": return stock
+        default: return nil
+        }
+    }
 
     /// The first one runs what the rest of the demo says the watch runs.
     func firmware(of id: WatchDisplay.ID) -> String? {
@@ -106,7 +141,8 @@ final class DemoWatches: WatchesSource {
         let answer: WatchLook
         switch Self.argument("-demo.found") {
         case "none": answer = .found([Self.found(Self.time2)])
-        case "stock": answer = .found([Self.found(Self.time2)], needsFirmware: true)
+        case "stock", "another", "unnamed", "apart":
+            answer = .found([Self.found(Self.time2)] + [Self.stock].compactMap { $0 })
         case "two":
             answer = .found([
                 FoundWatch(
@@ -124,6 +160,14 @@ final class DemoWatches: WatchesSource {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 continuation.yield(answer)
+                guard let flashed = Self.argument("-demo.flashed").flatMap(Double.init) else { return }
+                try? await Task.sleep(for: .seconds(flashed))
+                guard !Task.isCancelled else { return }
+                var back = Self.stock ?? Self.foundRound2
+                if back.hardware == nil { back = Self.foundRound2 }
+                back.reach = .connectedToPhone
+                back.needsFirmware = false
+                continuation.yield(.found([Self.found(Self.time2), back]))
             }
             continuation.onTermination = { _ in work.cancel() }
         }

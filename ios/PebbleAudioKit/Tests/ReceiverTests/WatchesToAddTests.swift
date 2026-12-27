@@ -4,7 +4,7 @@ import Testing
 
 @testable import Receiver
 
-/// The list a person picks a new watch from holds only watches they can add.
+/// The list a person picks a new watch from holds only watches they have not added yet.
 @Suite struct WatchesToAddTests {
     private let mine = WatchPeer(id: UUID(), name: "Pebble 4F21")
     private let new = WatchPeer(id: UUID(), name: "Pebble 9C03")
@@ -14,17 +14,21 @@ import Testing
         KnownWatch(id: .first, peripheralId: peer.id, name: peer.name, hasAccepted: accepted)
     }
 
-    private func choose(_ seen: [(WatchPeer, Bool?)], known: [KnownWatch]) -> (ids: [UUID], needsAudio: Bool) {
+    private func choose(
+        _ seen: [(WatchPeer, Bool?)], known: [KnownWatch]
+    ) -> (ids: [UUID], needFirmware: [UUID]) {
         let result = WatchesToAdd.choose(
             seen: seen.map { SeenWatch(peer: $0.0, hasAudio: $0.1) }, known: known)
-        return (result.candidates.map(\.id), result.sawWatchWithoutAudio)
+        return (
+            result.candidates.map(\.id), result.candidates.filter(\.needsFirmware).map(\.id)
+        )
     }
 
     @Test("a watch that is already added is left out while it is connected")
     func registeredAndConnected() {
         let result = choose([(mine, true), (new, true)], known: [registered(mine)])
         #expect(result.ids == [new.id])
-        #expect(!result.needsAudio)
+        #expect(result.needFirmware.isEmpty)
     }
 
     /// Out of reach it is seen only in passing, before anything could be asked of it, or after a
@@ -32,9 +36,7 @@ import Testing
     @Test("nor when it is out of reach, or has lost its audio firmware")
     func registeredAndOutOfReach() {
         for hasAudio in [nil, false, true] as [Bool?] {
-            let result = choose([(mine, hasAudio)], known: [registered(mine)])
-            #expect(result.ids.isEmpty)
-            #expect(!result.needsAudio)
+            #expect(choose([(mine, hasAudio)], known: [registered(mine)]).ids.isEmpty)
         }
     }
 
@@ -61,22 +63,21 @@ import Testing
         #expect(choose([(new, true)], known: registry.watches.value).ids == [new.id])
     }
 
-    @Test("a watch without the audio firmware is reported, never listed")
+    @Test("a watch without the audio firmware is listed as one that needs it")
     func noAudioService() {
         let result = choose([(new, false), (another, true)], known: [registered(mine)])
-        #expect(result.ids == [another.id])
-        #expect(result.needsAudio)
-        #expect(!choose([(new, true)], known: []).needsAudio, "and no longer once it has it")
+        #expect(result.ids == [new.id, another.id])
+        #expect(result.needFirmware == [new.id])
+        #expect(choose([(new, true)], known: []).needFirmware.isEmpty, "and no longer once it has it")
     }
 
-    @Test("a watch nobody has checked yet is neither")
+    @Test("a watch nobody has checked yet is not listed: what it needs is not known")
     func notCheckedYet() {
-        let result = choose([(new, nil)], known: [])
-        #expect(result.ids.isEmpty && !result.needsAudio)
+        #expect(choose([(new, nil)], known: []).ids.isEmpty)
     }
 
     /// The screen draws the watch while asking it, so a round one has to be known as round by then.
-    @Test("a watch says its shape and whether it is connected, each as far as it is known")
+    @Test("a watch keeps what it said of itself, and whether it is connected")
     func shapeAndConnection() {
         func only(_ hardware: WatchHardware, connected: Bool = false) -> WatchesToAdd.Candidate? {
             WatchesToAdd.choose(
@@ -84,10 +85,10 @@ import Testing
                 known: []
             ).candidates.first
         }
-        #expect(only(WatchHardware())?.shape == nil)
+        #expect(only(WatchHardware())?.hardware.shape == nil)
         #expect(only(WatchHardware())?.isConnected == false)
-        #expect(only(WatchHardware(platform: 21))?.shape == .round)
-        #expect(only(WatchHardware(revision: "getafix_dvt2"), connected: true)?.shape == .round)
+        #expect(only(WatchHardware(platform: 21))?.hardware.shape == .round)
+        #expect(only(WatchHardware(revision: "getafix_dvt2"), connected: true)?.hardware.shape == .round)
         #expect(only(WatchHardware(revision: "obelix_pvt"), connected: true)?.isConnected == true)
     }
 

@@ -6,7 +6,6 @@ struct AddWatchSheet: View {
     @State private var model: AddWatchModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var installsFirmware = false
 
     init(source: any WatchesSource) {
         _model = State(initialValue: AddWatchModel(source: source))
@@ -14,40 +13,42 @@ struct AddWatchSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            switch model.step {
-            case .choosing:
-                cancel
-                AddWatchList(
-                    rows: model.rows, nothingToAdd: model.nothingToAdd, blocked: model.blocked,
-                    choose: { model.choose($0) },
-                    install: { installsFirmware = true }, openSettings: openPhoneSettings
-                )
-                .task { await model.look() }
-            case .asking(let watch):
-                cancel
-                AddWatchAsking(watch: watch, recording: model.recording)
-            case .stopped(let watch, let why):
-                cancel
-                AddWatchStopped(watch: watch, why: why, recording: model.recording) {
-                    act(on: why)
+            // None once it is over.
+            if !isOver { cancel }
+            if let setup = model.setup {
+                WatchSetupScreen(
+                    watch: setup.watch, at: setup.step, install: setup.install,
+                    recording: model.recording
+                ) { dismiss() }
+            } else {
+                switch model.step {
+                case .choosing, .installing:
+                    AddWatchList(
+                        rows: model.rows, nothingToAdd: model.nothingToAdd, blocked: model.blocked,
+                        choose: { model.choose($0) }, openSettings: openPhoneSettings)
+                case .asking(let watch):
+                    AddWatchAsking(watch: watch, recording: model.recording)
+                case .stopped(let watch, let why):
+                    AddWatchStopped(watch: watch, why: why, recording: model.recording) {
+                        act(on: why)
+                    }
+                case .added(let watch):
+                    AddWatchDone(watch: watch, recording: model.recording) { dismiss() }
                 }
-            case .added(let watch):
-                // No Cancel: it is over.
-                AddWatchDone(watch: watch, recording: model.recording) { dismiss() }
             }
         }
+        .task(id: model.isLooking) { if model.isLooking { await model.look() } }
         .motionAware(.snappy(duration: 0.25), value: model.step)
         .background(Tokens.ground.ignoresSafeArea())
         .presentationBackground(Tokens.ground)
         .presentationCornerRadius(Tokens.sheetRadius)
-        .sheet(isPresented: $installsFirmware) {
-            FirmwareInstallSheet(newWatchIsHere: !model.rows.isEmpty)
-        }
         .onDisappear { model.close() }
         #if DEBUG
-        .onAppear { if let watch = DemoWatches.askedAtOnce { model.choose(watch) } }
+        .onAppear { if let watch = DemoWatches.chosenAtOnce { model.choose(watch) } }
         #endif
     }
+
+    private var isOver: Bool { if case .added = model.step { true } else { false } }
 
     private var cancel: some View {
         Button { dismiss() } label: {
@@ -65,7 +66,6 @@ struct AddWatchSheet: View {
 
     private func act(on why: AddWatchStop) {
         switch why {
-        case .refused(.cantSendAudio): installsFirmware = true
         case .refused(.bluetoothDenied), .refused(.bluetoothOff): openPhoneSettings()
         default: model.tryAgain()
         }
@@ -84,7 +84,6 @@ struct AddWatchList: View {
     let nothingToAdd: Bool
     var blocked: OnboardingFailure?
     let choose: (FoundWatch) -> Void
-    let install: () -> Void
     let openSettings: () -> Void
 
     var body: some View {
@@ -106,16 +105,14 @@ struct AddWatchList: View {
                         ForEach(rows) { watch in
                             Button { choose(watch) } label: { AddWatchRow(watch: watch) }
                                 .buttonStyle(.plain)
+                                .accessibilityHint(watch.needsFirmware ? Copy.Watches.setUp : "")
                         }
                         looking
                     }
                     if nothingToAdd {
                         StatusCard(
                             dotColor: Tokens.neutralDot, headline: Copy.Watches.noneToAdd,
-                            line: Copy.Watches.noneToAddLine,
-                            action: .init(
-                                title: Copy.FirmwareInstall.install, style: .bordered,
-                                handler: install)
+                            line: Copy.Watches.noneToAddLine
                         )
                         .transition(.opacity)
                     }
@@ -144,32 +141,67 @@ struct AddWatchList: View {
 
 private struct AddWatchRow: View {
     let watch: FoundWatch
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            WatchTile(shape: watch.shape ?? .rectangular, side: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(watch.title)
-                    .font(AppFont.rowTitle)
-                    .foregroundStyle(Tokens.label)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let reach = watch.reachText {
-                    Text(reach)
-                        .font(AppFont.footnote)
-                        .foregroundStyle(Tokens.meta)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        // Beside the largest text the pill would leave the name a few letters to a line.
+        let stacks = typeSize.isAccessibilitySize && watch.needsFirmware
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                tile
+                words
+                if !stacks { trailing }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.chevron)
-                .accessibilityHidden(true)
+            if stacks { trailing }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(watch.spoken)
-        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private var tile: some View {
+        if watch.needsFirmware, watch.hardware == nil {
+            Text(verbatim: "?")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Tokens.tint)
+                .frame(width: 36, height: 36)
+                .background(Tokens.tintFill12, in: RoundedRectangle(cornerRadius: 9))
+        } else {
+            WatchTile(shape: watch.shape ?? .rectangular, side: 36)
+        }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(watch.title)
+                .font(AppFont.rowTitle)
+                .foregroundStyle(Tokens.label)
+                .fixedSize(horizontal: false, vertical: true)
+            if let line = watch.line {
+                Text(line)
+                    .font(AppFont.footnote)
+                    .foregroundStyle(Tokens.meta)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if !watch.needsFirmware {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.chevron)
+        } else {
+            Text(Copy.Watches.setUp)
+                .font(typeSize.isAccessibilitySize ? AppFont.cardHead : AppFont.smallButton)
+                .foregroundStyle(Tokens.tint)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 32)
+                .background(Tokens.tintFill12, in: Capsule())
+        }
     }
 }
 
@@ -234,14 +266,7 @@ struct AddWatchDone: View {
             WatchGlyph(shape: watch.shape ?? .rectangular, height: 96)
                 .foregroundStyle(Tokens.tint)
                 .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(Tokens.good, in: Circle())
-                        .padding(3)
-                        .background(Tokens.ground, in: Circle())
-                        .offset(x: 5, y: 1)
+                    WatchReadyBadge().offset(x: 5, y: 1)
                 }
                 .accessibilityHidden(true)
             Text(Copy.Watches.added(watch.title))

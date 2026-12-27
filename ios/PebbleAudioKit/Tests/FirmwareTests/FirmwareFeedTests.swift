@@ -98,6 +98,19 @@ struct FirmwareFeedTests {
         #expect(ConnectedWatchIdentity(hardwareRevision: " ", platformByte: 9).hardware == nil)
     }
 
+    @Test("A watch on official firmware is offered the build for its model number, or none")
+    func modelNumberIdentity() {
+        func hardware(_ model: String, platform: UInt8? = nil) -> FirmwareHardware? {
+            ConnectedWatchIdentity(hardwareRevision: "", platformByte: platform, modelNumber: model)
+                .hardware
+        }
+        #expect(hardware("obelix") == .obelixPVT)
+        #expect(hardware("getafix") == .getafixDVT2)
+        // The earlier Round 2 board carries the same number, and the build is not for it.
+        #expect(hardware("getafix", platform: 20) == .getafixDVT)
+        for other in ["", "asterix", "getafix_evt", "snowy"] { #expect(hardware(other) == nil) }
+    }
+
     @Test("A newer schema is refused whole rather than guessed at")
     func refusesFutureSchema() throws {
         let data = try firmwareFixture("feed_future_schema.json")

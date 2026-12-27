@@ -5,10 +5,10 @@ import Observation
 // One install of the audio firmware on a watch that does not have it: find the published build,
 // download and verify it, hand it to the Pebble app, then wait for the watch.
 //
-// Shared by onboarding's firmware step and the install sheet that Today and Settings → Watch
-// open. The model knows nothing about how either of them decides the watch came back — the
+// Shared by onboarding's firmware step, the install sheet that Today and Settings → Watch open, and
+// Add a Watch. The model knows nothing about how either of them decides the watch came back — the
 // host watches its own signal (a pairing attempt in onboarding, the receiver's state in the
-// sheet) and ends the flow. Design of record: docs/mockups/firmware-onboarding, direction A.
+// sheet, the look for watches in Add a Watch) and ends the flow. Design of record: docs/mockups/firmware-onboarding, direction A.
 
 @MainActor
 @Observable
@@ -46,8 +46,10 @@ final class FirmwareInstallModel {
     init(firmware: FirmwareUpdateModel = SettingsFirmwareScreen.makeModel()) {
         self.firmware = firmware
         #if DEBUG
-        // Simulator staging for the waiting screen, which otherwise needs a real hand-off.
+        // Simulator staging for the waiting screen, which otherwise needs a real hand-off, and for
+        // the one under the iOS menu, which nothing there can open.
         if ProcessInfo.processInfo.arguments.contains("-firmwareInstall.sent") { hasSent = true }
+        if ProcessInfo.processInfo.arguments.contains("-firmwareInstall.menu") { showMenu = true }
         #endif
     }
 

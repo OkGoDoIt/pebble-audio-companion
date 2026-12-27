@@ -7,7 +7,8 @@ public struct WatchHardware: Codable, Equatable, Sendable {
     /// The board its firmware is built for, spelled as a firmware bundle spells it
     /// (`obelix_pvt`, `getafix_dvt2`). What an update has to match.
     public var revision: String?
-    /// The factory's model number.
+    /// The factory's model number: the board without its revision ("getafix"). The one thing a watch
+    /// on official firmware says about its model once it is connected.
     public var modelNumber: String?
     /// The platform number in its advertisement. Known only if it was seen while discoverable.
     public var platform: UInt8?
@@ -26,9 +27,9 @@ public struct WatchHardware: Codable, Equatable, Sendable {
 
     /// The shape of its screen, or nil when nothing it said settles that.
     public var shape: WatchShape? {
-        if let revision {
-            if revision.hasPrefix("getafix") { return .round }
-            if revision.hasPrefix("obelix") { return .rectangular }
+        for board in [revision, modelNumber].compactMap({ $0?.lowercased() }) {
+            if board.hasPrefix("getafix") { return .round }
+            if board.hasPrefix("obelix") { return .rectangular }
         }
         return platform.flatMap(WatchShape.init(platform:))
     }
@@ -36,15 +37,16 @@ public struct WatchHardware: Codable, Equatable, Sendable {
     /// The only board whose audio firmware was ever published without saying which board it is.
     static let unnamedRevision = "obelix_pvt"
 
-    /// Takes in a Hardware Revision String read from a watch that offers the audio service.
+    /// Takes in a Hardware Revision String read from a watch.
     ///
-    /// Empty means a build from before ours said, and every one of those was for this one board.
-    /// But iOS can answer from a list of a watch's contents it saved before a flash, so an empty
+    /// Empty from one that offers the audio service means a build from before ours said, and every
+    /// one of those was for this one board. From any other it means nothing: official firmware
+    /// leaves it empty on every watch. And iOS can answer from a list of a watch's contents it saved before a flash, so an empty
     /// value never overrules anything the watch has said about itself.
-    mutating func note(revision text: String?) {
+    mutating func note(revision text: String?, offersAudio: Bool = true) {
         if let text, !text.isEmpty {
             revision = text
-        } else if revision == nil, shape != .round {
+        } else if offersAudio, revision == nil, shape != .round {
             revision = Self.unnamedRevision
         }
     }

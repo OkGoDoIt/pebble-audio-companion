@@ -26,8 +26,7 @@ protocol WatchesSource: AnyObject {
 }
 
 enum WatchLook: Equatable, Sendable {
-    /// `needsFirmware`: one was seen that needs the audio firmware before it can be added.
-    case found([FoundWatch], needsFirmware: Bool = false)
+    case found([FoundWatch])
     /// Bluetooth is off, or not allowed: there is no looking until that changes.
     case blocked(OnboardingFailure)
 }

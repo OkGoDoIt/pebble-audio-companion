@@ -43,21 +43,22 @@ import Testing
     @Test("a watch without the audio firmware is asked again until it has it")
     func aFlashedWatchTurnsUp() {
         var search = WatchSearch()
+        func needsFirmware() -> [Bool] {
+            WatchesToAdd.choose(seen: search.seen, known: known).candidates.map(\.needsFirmware)
+        }
         search.saw(new, atMs: 0)
         #expect(search.next(atMs: 0, known: known) == new.id)
         search.checked(new.id, hasAudio: false, atMs: 1_000)
-        #expect(WatchesToAdd.choose(seen: search.seen, known: known).sawWatchWithoutAudio)
+        #expect(needsFirmware() == [true])
 
         // It reboots into the new firmware: out of reach for one check, then there.
         #expect(search.next(atMs: 11_000, known: known) == new.id)
         search.checked(new.id, hasAudio: nil, atMs: 21_000)
-        #expect(WatchesToAdd.choose(seen: search.seen, known: known).sawWatchWithoutAudio)
+        #expect(needsFirmware() == [true])
         search.saw(new, atMs: 30_000)
         #expect(search.next(atMs: 31_000, known: known) == new.id)
         search.checked(new.id, hasAudio: true, atMs: 32_000)
-        let result = WatchesToAdd.choose(seen: search.seen, known: known)
-        #expect(result.candidates.map(\.id) == [new.id])
-        #expect(!result.sawWatchWithoutAudio)
+        #expect(needsFirmware() == [false])
         // Found is found: it is not connected to again.
         #expect(search.next(atMs: 100_000, known: known) == nil)
     }

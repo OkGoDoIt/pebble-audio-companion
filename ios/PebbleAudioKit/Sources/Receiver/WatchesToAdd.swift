@@ -1,29 +1,33 @@
 import Foundation
 
-/// The watches around that the person can add, and what to say when there is one they cannot.
+/// The watches around that the person can add.
 public struct WatchesToAdd: Equatable, Sendable {
     public struct Candidate: Equatable, Sendable, Identifiable {
         /// This phone's Bluetooth identifier for it.
         public let id: UUID
         public let name: String?
-        /// The shape of its screen, or nil when it has not said enough to tell.
-        public let shape: WatchShape?
+        /// What it has said about which watch it is.
+        public let hardware: WatchHardware
         /// The phone already holds a connection to it, rather than having seen it nearby.
         public let isConnected: Bool
+        /// It does not have the audio firmware, which has to be put on it before it can be asked.
+        public let needsFirmware: Bool
 
-        public init(id: UUID, name: String?, shape: WatchShape? = nil, isConnected: Bool = false) {
+        public init(
+            id: UUID, name: String?, hardware: WatchHardware = WatchHardware(),
+            isConnected: Bool = false, needsFirmware: Bool = false
+        ) {
             self.id = id
             self.name = name
-            self.shape = shape
+            self.hardware = hardware
             self.isConnected = isConnected
+            self.needsFirmware = needsFirmware
         }
     }
 
-    /// Only watches that can be added right now, in the order they turned up.
+    /// In the order they turned up. One that nobody has been able to ask yet is not among them:
+    /// what it needs is not known.
     public var candidates: [Candidate] = []
-    /// A watch that is not one of theirs yet was seen without the audio firmware, so it needs that
-    /// first. False again once it has it.
-    public var sawWatchWithoutAudio = false
 
     public init() {}
 }
@@ -50,15 +54,11 @@ extension WatchesToAdd {
     static func choose(seen: [SeenWatch], known: [KnownWatch]) -> WatchesToAdd {
         var result = WatchesToAdd()
         for watch in seen where !isKnown(watch.peer, known) {
-            switch watch.hasAudio {
-            case true?:
-                result.candidates.append(
-                    Candidate(
-                        id: watch.peer.id, name: watch.peer.name, shape: watch.hardware.shape,
-                        isConnected: watch.isConnected))
-            case false?: result.sawWatchWithoutAudio = true
-            case nil: break
-            }
+            guard let hasAudio = watch.hasAudio else { continue }
+            result.candidates.append(
+                Candidate(
+                    id: watch.peer.id, name: watch.peer.name, hardware: watch.hardware,
+                    isConnected: watch.isConnected, needsFirmware: !hasAudio))
         }
         return result
     }

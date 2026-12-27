@@ -1,4 +1,5 @@
 import AppDB
+import Firmware
 import Foundation
 import Receiver
 
@@ -42,12 +43,12 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
     /// When this watch took over the recording from another one. Nil when it did not.
     var since: Date?
 
-    /// The name for drawing. A model's number stays on the line of the word before it, so
-    /// "Pebble Time 2" never leaves its 2 behind.
+    /// The name for drawing. A model's number, and a watch's own four characters, stay on the line of
+    /// the word before them, so "Pebble Time 2" never leaves its 2 behind.
     var title: String { Self.keepingNumberAttached(name) }
 
     static func keepingNumberAttached(_ name: String) -> String {
-        name.replacing(/\ (?=\d\b)/, with: "\u{00A0}")
+        name.replacing(/\ (?=(?:\d|[0-9A-F]{4})\b)/, with: "\u{00A0}")
     }
 
     /// The battery, when it is a fact about now. A watch with no link has only an old number.
@@ -108,8 +109,7 @@ struct WatchesInUse: Equatable, Sendable {
 
 // MARK: - Adding
 
-/// A watch a look turned up. It runs the audio firmware: one that does not cannot be added yet, and
-/// comes back as `WatchLook.needsFirmware` instead.
+/// A watch a look turned up.
 struct FoundWatch: Identifiable, Equatable, Sendable {
     enum Reach: Equatable, Sendable { case connectedToPhone, nearby }
 
@@ -120,10 +120,20 @@ struct FoundWatch: Identifiable, Equatable, Sendable {
     var shape: WatchShape?
     /// Nil when that is not known: the row is the name alone.
     var reach: Reach?
+    /// It does not have the audio firmware, so adding it starts with that.
+    var needsFirmware = false
+    /// What a build has to be made for to run on it. Nil when it has not said which watch it is.
+    var hardware: FirmwareHardware?
+
+    /// The Pebble app does the installing, and only on a watch that is connected to this phone. Any
+    /// other one without the firmware may just as well be somebody else's.
+    var canBeAdded: Bool { !needsFirmware || reach != .nearby }
 
     var title: String { WatchDisplay.keepingNumberAttached(name) }
 
-    var reachText: String? {
+    /// Under its name: what it needs, or where it is.
+    var line: String? {
+        if needsFirmware { return Copy.Watches.needsFirmware }
         switch reach {
         case .connectedToPhone: return Copy.Watches.connectedToPhone
         case .nearby: return Copy.Watches.nearby
@@ -132,7 +142,7 @@ struct FoundWatch: Identifiable, Equatable, Sendable {
     }
 
     /// "Pebble Round 2, connected to this iPhone".
-    var spoken: String { [name, reachText].compactMap { $0 }.joined(separator: ", ") }
+    var spoken: String { [name, line].compactMap { $0 }.joined(separator: ", ") }
 
     /// The rows of the Add a Watch list: only watches that can be added.
     ///
@@ -140,7 +150,7 @@ struct FoundWatch: Identifiable, Equatable, Sendable {
     /// longer in `added`, so it can be a row again.
     static func addable(_ found: [FoundWatch], added: [WatchDisplay]) -> [FoundWatch] {
         let known = Set(added.map(\.id))
-        return found.filter { !known.contains($0.id) }
+        return found.filter { $0.canBeAdded && !known.contains($0.id) }
     }
 }
 

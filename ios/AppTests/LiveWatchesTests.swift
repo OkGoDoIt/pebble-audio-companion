@@ -1,3 +1,4 @@
+import Firmware
 import Foundation
 @testable import Receiver
 import SegmentStore
@@ -86,17 +87,16 @@ struct LiveWatchesTests {
         var toAdd = WatchesToAdd()
         toAdd.candidates = [
             .init(id: mine, name: "Pebble Time 2 7B4E"),
-            .init(id: new, name: "Pebble Round 2 4C1D", shape: .round, isConnected: true),
+            .init(
+                id: new, name: "Pebble 4C1D", hardware: WatchHardware(revision: "getafix_dvt2"),
+                isConnected: true),
         ]
         let known = KnownWatch(
             id: .first, peripheralId: mine, name: "Pebble Time 2 7B4E", hasAccepted: true)
-        guard case .found(let found, let needsFirmware) = LiveWatches.look(
-            toAdd, fault: nil, known: [known])
-        else {
+        guard case .found(let found) = LiveWatches.look(toAdd, fault: nil, known: [known]) else {
             Issue.record("no list")
             return
         }
-        #expect(!needsFirmware)
         let added = LiveWatches.displays(
             of: [row(.first, "Pebble Time 2 7B4E", inUse: true)], active: ActiveWatch(id: .first))
         let rows = FoundWatch.addable(found, added: added)
@@ -104,6 +104,47 @@ struct LiveWatchesTests {
         #expect(rows.map(\.name) == ["Pebble Round 2"])
         #expect(rows.map(\.shape) == [.round])
         #expect(rows.map(\.reach) == [.connectedToPhone])
+        #expect(rows.map(\.needsFirmware) == [false])
+    }
+
+    /// Every watch calls itself "Pebble 4C1D" over Bluetooth, so its model has to come from what it
+    /// says about its hardware, and so does the build it is offered.
+    @Test func aWatchOnOfficialFirmwareIsNamedByItsModel() {
+        func found(_ watches: [(String?, WatchHardware)], known: [KnownWatch] = []) -> [FoundWatch] {
+            var toAdd = WatchesToAdd()
+            toAdd.candidates = watches.map {
+                .init(id: UUID(), name: $0.0, hardware: $0.1, isConnected: true, needsFirmware: true)
+            }
+            guard case .found(let found) = LiveWatches.look(toAdd, fault: nil, known: known)
+            else { return [] }
+            return found
+        }
+        let round = WatchHardware(modelNumber: "getafix")
+        let rows = found([
+            ("Pebble 4C1D", round), ("Pebble 9A07", WatchHardware()), ("Dana's watch", round),
+            (nil, WatchHardware(modelNumber: "obelix")),
+        ])
+        #expect(rows.map(\.name) == ["Pebble Round 2", "Pebble 9A07", "Dana's watch", "Pebble Time 2"])
+        #expect(rows.map(\.hardware) == [.getafixDVT2, nil, .getafixDVT2, .obelixPVT])
+        #expect(rows.map(\.shape) == [.round, nil, .round, .rectangular])
+        #expect(rows.map(\.needsFirmware) == [true, true, true, true])
+
+        // Beside one of the same kind that is added already, the last four tell them apart.
+        let mine = KnownWatch(
+            id: .first, peripheralId: UUID(), name: "Pebble 7B4E", hasAccepted: true,
+            hardware: WatchHardware(revision: "getafix_dvt2"))
+        #expect(found([("Pebble 4C1D", round)], known: [mine]).map(\.name) == ["Pebble Round 2 4C1D"])
+    }
+
+    /// Once added it goes by the same name as when it was chosen.
+    @Test func anAddedWatchKeepsTheNameItWasChosenBy() {
+        let shown = LiveWatches.displays(
+            of: [
+                row(.first, "Pebble 7B4E", revision: "obelix_pvt", inUse: true),
+                row(second, "Pebble 4C1D", revision: "getafix_dvt2"),
+            ],
+            active: ActiveWatch(id: .first))
+        #expect(shown.map(\.name) == ["Pebble Time 2", "Pebble Round 2"])
     }
 
     /// Each way of ending keeps its own words.
@@ -124,8 +165,6 @@ struct LiveWatchesTests {
         #expect(
             LiveWatches.look(WatchesToAdd(), fault: .bluetoothUnauthorized, known: [])
                 == .blocked(.bluetoothDenied))
-        var seen = WatchesToAdd()
-        seen.sawWatchWithoutAudio = true
-        #expect(LiveWatches.look(seen, fault: nil, known: []) == .found([], needsFirmware: true))
+        #expect(LiveWatches.look(WatchesToAdd(), fault: nil, known: []) == .found([]))
     }
 }

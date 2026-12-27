@@ -39,6 +39,17 @@ public struct FirmwareHardware: Sendable, Hashable, CustomStringConvertible {
     /// firmware for, by the name on the box.
     public static let choices: [FirmwareHardware] = [.obelixPVT, .getafixDVT2]
 
+    /// The hardware behind a watch's model number, which is what a watch on official firmware says.
+    /// The factory writes the board alone, and each of these was sold in one revision only. Any
+    /// other number is not a guess worth making.
+    public init?(modelNumber: String?) {
+        switch FirmwareHardware(modelNumber)?.hwrev {
+        case "obelix": self = .obelixPVT
+        case "getafix": self = .getafixDVT2
+        default: return nil
+        }
+    }
+
     /// The hardware named by the platform byte a discoverable watch puts in its scan response.
     public init?(platformByte: UInt8) {
         switch platformByte {
@@ -66,6 +77,8 @@ public struct ConnectedWatchIdentity: Sendable, Equatable {
     public var rememberedHardware: String?
     /// The platform byte of its scan response, when it was found by scanning.
     public var platformByte: UInt8?
+    /// The Model Number String of its Device Information Service, which every firmware serves.
+    public var modelNumber: String?
     /// The exact build, from the Firmware Revision String ("v4.41.0-678-g49b06928d").
     public var firmwareRevision: String?
 
@@ -74,12 +87,14 @@ public struct ConnectedWatchIdentity: Sendable, Equatable {
         hardwareRevision: String? = nil,
         rememberedHardware: String? = nil,
         platformByte: UInt8? = nil,
+        modelNumber: String? = nil,
         firmwareRevision: String? = nil
     ) {
         self.watchId = watchId
         self.hardwareRevision = hardwareRevision
         self.rememberedHardware = rememberedHardware
         self.platformByte = platformByte
+        self.modelNumber = modelNumber
         self.firmwareRevision = firmwareRevision
     }
 
@@ -89,5 +104,6 @@ public struct ConnectedWatchIdentity: Sendable, Equatable {
         FirmwareHardware(hardwareRevision)
             ?? FirmwareHardware(rememberedHardware)
             ?? platformByte.flatMap(FirmwareHardware.init(platformByte:))
+            ?? FirmwareHardware(modelNumber: modelNumber)
     }
 }

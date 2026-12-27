@@ -327,7 +327,7 @@ private struct OnboardingConfirmView: View {
     #endif
 }
 
-/// The watch-face consent mock (fixed colors — it depicts hardware, identical in dark mode).
+/// The watch-face consent mock.
 struct WatchFaceMock: View {
     private let strapColor = Tokens.watchStrap
     private let bezelColor = Tokens.watchBezel
@@ -356,19 +356,19 @@ struct WatchFaceMock: View {
             Text(Copy.Onboarding.watchFaceTitle)
                 .font(.system(size: 11, weight: .bold))
                 .kerning(0.3)
-                .foregroundStyle(bezelColor)
+                .foregroundStyle(Tokens.watchInk)
             Text(Copy.Onboarding.watchFacePrompt)
                 .font(.system(size: 13))
                 .lineSpacing(2)
-                .foregroundStyle(bezelColor)
+                .foregroundStyle(Tokens.watchInk)
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 4) {
                 Text("\(Copy.Onboarding.watchFaceAllow) ›")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(bezelColor)
+                    .foregroundStyle(Tokens.watchInk)
                 Text("\(Copy.Onboarding.watchFaceDecline) ›")
                     .font(.system(size: 12))
-                    .foregroundStyle(Tokens.watchScreenMuted)
+                    .foregroundStyle(Tokens.watchInkMuted)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }

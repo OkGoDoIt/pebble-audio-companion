@@ -95,9 +95,10 @@ final class WatchFinder: NSObject, CBPeripheralDelegate, @unchecked Sendable {
         let services = peripheral.services ?? []
         let hasAudio = services.contains { $0.uuid == AudioCompanionGattIds.serviceUUID }
         answer.hasAudio = hasAudio
-        // Which watch it is, for the ones that will be offered: one paired to the phone does not
-        // advertise, so this is the only way to tell. Neither read needs the watch to be paired.
-        guard hasAudio, let information = services.first(where: {
+        // Which watch it is: one paired to the phone does not advertise, so this is the only way to
+        // tell. Asked of one without the audio firmware too, because its model decides which
+        // firmware it is offered. None of these reads needs the watch to be paired.
+        guard let information = services.first(where: {
             $0.uuid == AudioCompanionGattIds.deviceInformationServiceUUID
         }) else { return finish(peripheral.identifier) }
         peripheral.discoverCharacteristics(Self.identityUUIDs.map(\.raw), for: information)
@@ -105,6 +106,7 @@ final class WatchFinder: NSObject, CBPeripheralDelegate, @unchecked Sendable {
 
     private static let identityUUIDs = [
         AudioCompanionGattIds.hardwareRevisionCharacteristicUUID,
+        AudioCompanionGattIds.modelNumberCharacteristicUUID,
         AudioCompanionGattIds.serialNumberCharacteristicUUID,
     ]
 
@@ -118,7 +120,7 @@ final class WatchFinder: NSObject, CBPeripheralDelegate, @unchecked Sendable {
         if error == nil, !offered.contains(where: {
             $0.uuid == AudioCompanionGattIds.hardwareRevisionCharacteristicUUID
         }) {
-            answer.hardware.note(revision: nil)
+            answer.hardware.note(revision: nil, offersAudio: answer.hasAudio == true)
         }
         answer.readsLeft = offered.count
         guard !offered.isEmpty else { return finish(peripheral.identifier) }
@@ -131,9 +133,12 @@ final class WatchFinder: NSObject, CBPeripheralDelegate, @unchecked Sendable {
         guard isChecking(peripheral) else { return }
         if error == nil {
             let text = WatchHardware.text(characteristic.value.map([UInt8].init) ?? [])
-            if characteristic.uuid == AudioCompanionGattIds.hardwareRevisionCharacteristicUUID {
-                answer.hardware.note(revision: text)
-            } else {
+            switch characteristic.uuid {
+            case AudioCompanionGattIds.hardwareRevisionCharacteristicUUID:
+                answer.hardware.note(revision: text, offersAudio: answer.hasAudio == true)
+            case AudioCompanionGattIds.modelNumberCharacteristicUUID:
+                if !text.isEmpty { answer.hardware.modelNumber = text }
+            default:
                 answer.hardware.serialHash = WatchHardware.hash(serial: text)
             }
         }
@@ -152,7 +157,7 @@ final class WatchFinder: NSObject, CBPeripheralDelegate, @unchecked Sendable {
         search.checked(id, hasAudio: answer.hasAudio, atMs: nowMs())
         if let hasAudio = answer.hasAudio {
             central.log("a watch to add \(hasAudio ? "has" : "does not have") the audio service"
-                + (answer.hardware.revision.map { " (\($0))" } ?? ""))
+                + ((answer.hardware.revision ?? answer.hardware.modelNumber).map { " (\($0))" } ?? ""))
         }
         step()
     }

@@ -147,7 +147,8 @@ final class LiveWatches: WatchesSource {
         of rows: [WatchSummary], active: ActiveWatch
     ) -> [WatchDisplay] {
         let ordered = rows.filter(\.isInUse) + rows.filter { !$0.isInUse }
-        return zip(ordered, shortNames(ordered.map(\.name))).map { row, name in
+        let names = shortNames(ordered.map { modelName($0.name, build(for: $0.hardware)) })
+        return zip(ordered, names).map { row, name in
             WatchDisplay(
                 id: row.id.rawValue, name: name, shape: row.hardware.shape ?? .rectangular,
                 state: state(of: row), battery: row.batteryPercent,
@@ -179,17 +180,29 @@ final class LiveWatches: WatchesSource {
         }
         // Named against the added ones too, so two of a kind can be told apart here as well.
         let added = known.filter(\.hasAccepted)
-        let names = shortNames(toAdd.candidates.map(\.name) + added.map(\.name))
+        let builds = toAdd.candidates.map { build(for: $0.hardware) }
+        let names = shortNames(
+            zip(toAdd.candidates, builds).map { modelName($0.name, $1) }
+                + added.map { modelName($0.name, $0.hardware.flatMap(build)) })
         return .found(
-            zip(toAdd.candidates, names).map { candidate, name in
-                FoundWatch(
+            zip(zip(toAdd.candidates, builds), names).map { found, name in
+                let (candidate, build) = found
+                return FoundWatch(
                     // An added watch goes by its own id, so the list knows it for one.
                     id: added.first { $0.peripheralId == candidate.id }?.id.rawValue
                         ?? candidate.id.uuidString,
-                    name: name, shape: candidate.shape,
-                    reach: candidate.isConnected ? .connectedToPhone : .nearby)
-            },
-            needsFirmware: toAdd.sawWatchWithoutAudio)
+                    name: name, shape: candidate.hardware.shape,
+                    reach: candidate.isConnected ? .connectedToPhone : .nearby,
+                    needsFirmware: candidate.needsFirmware, hardware: build)
+            })
+    }
+
+    /// What a build has to be made for to run on this watch, once it has said enough to tell.
+    nonisolated static func build(for hardware: WatchHardware) -> FirmwareHardware? {
+        ConnectedWatchIdentity(
+            hardwareRevision: hardware.revision, platformByte: hardware.platform,
+            modelNumber: hardware.modelNumber
+        ).hardware
     }
 
     nonisolated static func stop(_ why: AddingWatch.Failure) -> AddWatchStop {
@@ -201,9 +214,17 @@ final class LiveWatches: WatchesSource {
         }
     }
 
-    /// A watch calls itself "Pebble Round 2 4C1D". The last four characters are there to tell two
-    /// of a kind apart, so they are said only when there are two. A name the person gave is left
-    /// as it is.
+    /// Over Bluetooth every new watch is called "Pebble 4C1D", whichever one it is. With its model in
+    /// place of the kind that is "Pebble Round 2 4C1D". Any other name was given to it, and stays.
+    nonisolated static func modelName(_ name: String?, _ build: FirmwareHardware?) -> String? {
+        guard let model = build?.displayName else { return name }
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
+        else { return model }
+        return name.wholeMatch(of: /Pebble ([0-9A-F]{4})/).map { "\(model) \($0.1)" } ?? name
+    }
+
+    /// The last four characters are there to tell two of a kind apart, so they are said only when
+    /// there are two. A name the person gave is left as it is.
     nonisolated static func shortNames(_ names: [String?]) -> [String] {
         let full = names.map { name in
             let said = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

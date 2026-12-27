@@ -1,3 +1,4 @@
+import Firmware
 import Foundation
 import Testing
 
@@ -39,20 +40,111 @@ struct WatchesTests {
         #expect(FoundWatch.addable(around, added: [added("mine")]).map(\.id) == ["other"])
     }
 
-    /// A watch that needs the firmware first is not a row. It is why the guide is offered, and at
-    /// once: there is nothing to wait for.
-    @Test func aWatchWithoutTheFirmwareBringsUpTheGuide() async {
-        let source = FakeWatches([added("mine")])
-        let model = AddWatchModel(source: source, settles: .seconds(3600))
+    // MARK: One that needs the firmware
+
+    private func stock(
+        _ hardware: FirmwareHardware? = .getafixDVT2, reach: FoundWatch.Reach? = .connectedToPhone
+    ) -> FoundWatch {
+        FoundWatch(
+            id: "new", name: "Pebble Round 2", shape: .round, reach: reach, needsFirmware: true,
+            hardware: hardware)
+    }
+
+    /// The Pebble app installs only on a watch that is connected, and says nothing when it cannot.
+    @Test func theFirmwareNeedsAWatchThatIsConnected() {
+        #expect(FoundWatch.addable([stock()], added: []).map(\.line) == ["Needs the audio firmware"])
+        #expect(FoundWatch.addable([stock(reach: .nearby)], added: []).isEmpty)
+        #expect(FoundWatch.addable([found("new", reach: .nearby)], added: []).count == 1)
+    }
+
+    /// Choosing it leads to the firmware, and the watch coming back with it leads straight to the
+    /// question on the watch: nobody has to find it in the list a second time.
+    @Test func aWatchThatNeedsTheFirmwareGoesFromTheListToAdded() async throws {
+        let source = FakeWatches([added("mine", .recording)])
+        let model = AddWatchModel(source: source)
         let look = Task { await model.look() }
-        source.send(.found([found("mine")], needsFirmware: true))
-        await until { model.nothingToAdd }
-        #expect(model.rows.isEmpty)
-        source.send(.found([found("mine"), found("new")], needsFirmware: true))
+        source.send(.found([found("mine"), stock()]))
         await until { !model.rows.isEmpty }
-        #expect(!model.nothingToAdd)
+        #expect(model.setup == nil)
+
+        model.choose(try #require(model.rows.first))
+        let install = try #require(model.install)
+        #expect(model.setup?.step == .send)
+        #expect(source.asked.isEmpty)
+
+        install.handle(.openedIn(bundleIdentifier: "coredevices.coreapp"))
+        #expect(model.setup?.step == .install)
+        // Restarting: it goes out of reach, and is no closer to having the firmware.
+        source.send(.found([stock(reach: .nearby)]))
+        await until { model.setup?.watch.reach == .nearby }
+        #expect(model.setup?.step == .install)
+        #expect(model.isLooking)
+
+        install.showMenu = true
+        let back = FoundWatch(
+            id: "new", name: "Pebble Round 2", shape: .round, reach: .connectedToPhone,
+            hardware: .getafixDVT2)
+        source.send(.found([back]))
+        await until { source.isAsking }
+        #expect(model.setup?.step == .allow)
+        #expect(!install.showMenu)
+        source.answer(.added)
+        await until { model.setup?.step == .ready }
+        #expect(model.step == .added(back))
+        #expect(!model.isLooking)
         look.cancel()
     }
+
+    /// A watch that says which one it is only after it was chosen is then offered its own build.
+    @Test func whatTheWatchSaysLaterIsWhatItIsOffered() async throws {
+        let source = FakeWatches([])
+        var identity: (@MainActor () -> ConnectedWatchIdentity)?
+        let model = AddWatchModel(source: source) {
+            identity = $0
+            return FirmwareInstallModel(firmware: FirmwareUpdateModel(watch: $0))
+        }
+        let look = Task { await model.look() }
+        model.choose(stock(nil))
+        let ask = try #require(identity)
+        #expect(ask().hardware == nil)
+        source.send(.found([stock()]))
+        await until { ask().hardware == .getafixDVT2 }
+        #expect(source.asked.isEmpty)
+        look.cancel()
+    }
+
+    /// It said it has the firmware, and was refused for lacking it. Asking again at once would only
+    /// be refused again, so it has to have been restarted first.
+    @Test func aRefusedWatchIsAskedAgainOnlyAfterARestart() async throws {
+        let source = FakeWatches([])
+        let model = AddWatchModel(source: source)
+        let watch = found("new", reach: .connectedToPhone)
+        model.choose(watch)
+        await until { source.isAsking }
+        source.answer(.stopped(.refused(.cantSendAudio)))
+        await until { model.step == .stopped(watch, .refused(.cantSendAudio)) }
+        #expect(model.setup == nil)
+
+        model.tryAgain()
+        #expect(model.setup?.step == .send)
+        let look = Task { await model.look() }
+        source.send(.found([watch]))
+        source.send(.found([found("new", reach: .nearby)]))
+        await until { model.setup?.watch.reach == .nearby }
+        source.send(.found([watch]))
+        await until { model.setup?.watch.reach == .connectedToPhone }
+        #expect(source.asked == ["new"], "nothing was sent, so nothing has changed")
+
+        model.install?.handle(.openedIn(bundleIdentifier: "coredevices.coreapp"))
+        source.send(.found([found("new", reach: .nearby)]))
+        await until { model.setup?.watch.reach == .nearby }
+        source.send(.found([watch]))
+        await until { source.asked == ["new", "new"] }
+        #expect(model.setup?.step == .allow)
+        look.cancel()
+    }
+
+    // MARK: Looking
 
     /// Every watch around already added is the same as finding nothing, and it goes on looking. A
     /// watch that turns up later is a row, and one row is still a choice.
@@ -154,7 +246,8 @@ struct WatchesTests {
         #expect(WatchDisplay.keepingNumberAttached("Pebble Time 2") == "Pebble Time\u{00A0}2")
         #expect(
             WatchDisplay.keepingNumberAttached("Pebble Round 2 4C1D")
-                == "Pebble Round\u{00A0}2 4C1D")
+                == "Pebble Round\u{00A0}2\u{00A0}4C1D")
+        #expect(WatchDisplay.keepingNumberAttached("Pebble 4C1D") == "Pebble\u{00A0}4C1D")
     }
 
     /// "Since" is about today, and the app's day turns over at 5 AM.
