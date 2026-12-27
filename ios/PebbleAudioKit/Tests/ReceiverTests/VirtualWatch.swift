@@ -74,7 +74,9 @@ final class VirtualWatch {
 
     deinit {
         try? input.close()
-        process.waitUntilExit()
+        // Its output ends when it does. `waitUntilExit()` can miss an exit off the main thread, and
+        // then never returns.
+        while readLine() != nil {}
         fclose(output)
     }
 
