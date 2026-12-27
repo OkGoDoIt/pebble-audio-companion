@@ -967,6 +967,8 @@ private func collapsedTranscriptGaps(
     // interruption row it has always had, which names its cause ("watch was saving power").
     // Filing it under quiet would tell the reader a room was silent that nobody listened to.
     //
+    // Time another watch was in use has no row at all: the other recording holds what was said.
+    //
     // Each record is classified against ALL of the segment's records (a sequence skip is hidden
     // by the watch record that covers it, wherever a piece happens to be cut); only then are the
     // records outside the window dropped — before collapsing, so a cluster never reaches across
@@ -975,8 +977,12 @@ private func collapsedTranscriptGaps(
         guard let window else { return true }
         return window.contains(rangeOf(gap).0)
     }
-    let lost = pauses(inWindow.filter { classifier.classify($0) != .quiet }, missing: true)
-    let quiet = pauses(inWindow.filter { classifier.classify($0) == .quiet }, missing: false)
+    let classes = inWindow.map(classifier.classify)
+    func records(_ wanted: Set<GapClass>) -> [GapMeta] {
+        zip(inWindow, classes).filter { wanted.contains($0.1) }.map(\.0)
+    }
+    let lost = pauses(records([.loss, .watchPause]), missing: true)
+    let quiet = pauses(records([.quiet]), missing: false)
     return (lost + quiet).sorted { $0.startMs < $1.startMs }
 }
 

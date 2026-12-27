@@ -14,8 +14,10 @@ import Foundation
 //    clock, which survives regrouping, re-transcription and retention because segment ids and
 //    media offsets never change.
 //
-// Every sample still belongs to exactly one conversation (the pieces of all conversations tile
-// the library), which is what keeps Delete complete.
+// Every sample belongs to at most one conversation. For a library one watch recorded it is exactly
+// one (the pieces of all conversations tile the library), which is what keeps Delete complete; where
+// two watches recorded the same minutes the copy that is not shown is in none (`SourceOverlap`), and
+// Delete finds it by when it was recorded (`DeletedMinutes`).
 
 /// The single place other modules ask whether conversations are topic-sized — cut between turns
 /// by `ConversationSegmenter` — rather than whole-segment runs. History reads conversations as
