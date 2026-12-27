@@ -164,11 +164,15 @@ public enum ArchiveExport {
     /// loss (`lostSpans`), and the silence the watch skipped and its power-save pause as `quiet`
     /// with the loss cut out of them. What a clip of the span leaves out of its audio, so the
     /// player can place what it holds on the clock (`X-Clip-Gaps`).
+    ///
+    /// A hole in one watch's recording that the other watch filled is not a hole in the
+    /// conversation, whatever the first one's record says (`HoleFilling`).
     public static func holes(_ pieces: [Piece], window: Range<Int64>) -> [ArchiveGap] {
         guard !window.isEmpty else { return [] }
         var lost: [(Range<Int64>, String)] = []
         var quiet: [Range<Int64>] = []
         var seen = Set<String>()
+        let filling = HoleFilling(pieces.map { ($0.meta, $0.member) })
         for piece in pieces {
             let meta = piece.meta
             // One segment's records once, whichever of its pieces is here.
@@ -189,9 +193,10 @@ public enum ArchiveExport {
                 guard upper > lower else { continue }
                 switch classifier.classify(gap) {
                 case .loss:
-                    lost.append((lower..<upper, gap.origin == GapMeta.originSequenceSkip ? "link" : "watch"))
+                    let origin = gap.origin == GapMeta.originSequenceSkip ? "link" : "watch"
+                    lost += filling.unfilled(lower..<upper, in: meta).map { ($0, origin) }
                 case .quiet, .watchPause:
-                    quiet.append(lower..<upper)
+                    quiet += filling.unfilled(lower..<upper, in: meta)
                 case .otherWatch:
                     break  // The other watch's recording speaks for this time.
                 }
