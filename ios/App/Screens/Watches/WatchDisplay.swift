@@ -42,6 +42,9 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
     var battery: Int?
     /// When this watch took over the recording from another one. Nil when it did not.
     var since: Date?
+    /// It is not the one in use, and putting it on is enough to make it that. False while either of
+    /// the two has firmware that cannot say whether it is worn.
+    var recordsWhenWorn = false
 
     /// The name for drawing. A model's number, and a watch's own four characters, stay on the line of
     /// the word before them, so "Pebble Time 2" never leaves its 2 behind.

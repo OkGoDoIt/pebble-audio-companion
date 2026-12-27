@@ -188,7 +188,7 @@ struct WatchPage<Firmware: View>: View {
                     watch.spoken(instead?.text ?? watch.state.word.lowercased()))
                 if canTakeOver {
                     // Putting on a watch whose background audio is off records nothing.
-                    if WatchesSources.followTheWrist, watch.state == .ready {
+                    if watch.recordsWhenWorn, watch.state == .ready {
                         Text(Copy.Watches.recordsWhenWorn)
                             .font(AppFont.subBody)
                             .foregroundStyle(Tokens.tertiary)

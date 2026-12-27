@@ -12,13 +12,13 @@ struct LiveWatchesTests {
     private func row(
         _ id: WatchID, _ name: String, revision: String? = nil, connected: Bool = true,
         recording: Bool = false, switchedOff: Bool = false, charging: Bool? = nil,
-        battery: Int? = nil, inUse: Bool = false, takingOver: Bool = false
+        battery: Int? = nil, inUse: Bool = false, takingOver: Bool = false, whenWorn: Bool = false
     ) -> WatchSummary {
         WatchSummary(
             id: id, name: name, hardware: WatchHardware(revision: revision),
             firmwareRevision: nil, isConnected: connected, isRecording: recording,
             isSwitchedOff: switchedOff, isCharging: charging, batteryPercent: battery,
-            isInUse: inUse, isTakingOver: takingOver)
+            isInUse: inUse, isTakingOver: takingOver, recordsWhenWorn: whenWorn)
     }
 
     @Test func theOneInUseComesFirstAndSaysSince() {
@@ -62,6 +62,37 @@ struct LiveWatchesTests {
         #expect(
             LiveWatches.state(of: row(second, "b", connected: false, takingOver: true))
                 == .notConnected)
+    }
+
+    /// While it is not clear which one is worn, both record, and both rows say so. The one in use
+    /// stays first, and nothing has changed hands yet.
+    @Test func bothMayRecord() {
+        let shown = LiveWatches.displays(
+            of: [
+                row(second, "Pebble Round 2", recording: true, whenWorn: true),
+                row(.first, "Pebble Time 2", recording: true, inUse: true),
+            ],
+            active: ActiveWatch(id: .first))
+        #expect(shown.map(\.id) == ["w1", "w2"])
+        #expect(shown.map(\.state) == [.recording, .recording])
+        #expect(shown.map(\.recordsWhenWorn) == [false, true])
+        #expect(shown.allSatisfy { $0.since == nil })
+    }
+
+    /// The words that say wearing one is enough appear once it is true of every other watch.
+    @Test func onlyWatchesThatCanTellAreSaidToFollowTheWrist() {
+        for (second, third, says) in [(true, true, true), (true, false, false), (false, false, false)] {
+            let watches = [
+                row(.first, "a", recording: true, inUse: true), row(self.second, "b", whenWorn: second),
+                row(WatchID(rawValue: "w3"), "c", whenWorn: third),
+            ]
+            let source = DemoWatches()
+            source.show(LiveWatches.displays(of: watches, active: ActiveWatch(id: .first)))
+            #expect(AddWatchModel(source: source).followsTheWrist == says)
+        }
+        let alone = DemoWatches()
+        alone.show([DemoWatches.time2])
+        #expect(!AddWatchModel(source: alone).followsTheWrist)
     }
 
     @Test func aStateIsOnlyWhatTheWatchSaid() {

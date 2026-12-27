@@ -68,10 +68,13 @@ Names come from the model and can be changed. Two of one model carry the last fo
 
 They live in `Copy+Watches.swift`; the ones that already existed stay where they were.
 
-**Until the watches switch by themselves.** For now a watch is chosen on its page, so two lines above
-are left out: "Records when you put it on." and "The one you wear does the recording." Both come back
-with `WatchesSources.followTheWrist`, on the day that wearing a watch is enough. Nothing else on these
-screens changes then.
+**The watches switch by themselves** when both have firmware that can say whether it is worn. Until then
+a watch is chosen on its page, and two lines above are left out: "Records when you put it on." and "The
+one you wear does the recording." Nothing else on these screens differs.
+
+For a few minutes while it is not clear which one is worn, both record. Both rows say "Recording" then,
+because both are. The one in use stays first, and "Since" changes only once the other has taken over.
+A watch that is not in use says "Charging" on its charger.
 
 ## The screens
 

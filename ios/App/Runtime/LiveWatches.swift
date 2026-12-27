@@ -155,7 +155,8 @@ final class LiveWatches: WatchesSource {
                 // Neither is set until one watch has taken over from another: not on a first
                 // launch, and not on the first one after an update.
                 since: row.id == active.id && active.reason != nil
-                    ? active.sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil)
+                    ? active.sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil,
+                recordsWhenWorn: row.recordsWhenWorn)
         }
     }
 

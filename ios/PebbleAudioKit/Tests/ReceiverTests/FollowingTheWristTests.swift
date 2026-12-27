@@ -60,9 +60,29 @@ import WireProtocol
             await phone.pass(10 * 60_000, step: 2_000)
             #expect(phone.registry.active.value.id == .first)
             #expect(phone.row(w2)?.recordsWhenWorn == false)
-            if first == 0 { #expect(modes(phone.watch(.first)).isEmpty) }
-            if second == 0 { #expect(modes(phone.watch(w2)).isEmpty) }
+            #expect(modes(phone.watch(.first)).isEmpty)
+            #expect(modes(phone.watch(w2)).isEmpty)
         }
+    }
+
+    @Test("the battery of the one worn died before the app started: the other is worn, and records")
+    func goneBeforeTheAppStarted() async throws {
+        let phone = try TwoWatchPhone(startingAtMs: 100_000_000)
+        phone.links.link(w2).infoBytes =
+            FakeAudioGattLink.defaultInfo(watchCapabilities: Self.tells).encode()
+        await phone.watches.start()
+        phone.watch(w2).comesIntoReach()
+        await phone.pass(5 * 60_000, step: 1_000)
+        #expect(phone.registry.active.value.id == .first)
+        #expect(!phone.watch(w2).isRecording, "nobody has touched it")
+        phone.watch(w2).isPutOn()
+        for _ in 0..<8 {
+            await phone.pass(30_000, step: 1_000)
+            phone.watch(w2).sends(8)
+        }
+        await phone.pass(5_000)
+        #expect(phone.registry.active.value.id == w2)
+        #expect(phone.watch(w2).isRecording)
     }
 
     @Test("a phone with one watch never asks it")

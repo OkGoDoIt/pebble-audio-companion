@@ -33,7 +33,10 @@ struct AddWatchSheet: View {
                         act(on: why)
                     }
                 case .added(let watch):
-                    AddWatchDone(watch: watch, recording: model.recording) { dismiss() }
+                    AddWatchDone(
+                        watch: watch, recording: model.recording,
+                        followsTheWrist: model.followsTheWrist
+                    ) { dismiss() }
                 }
             }
         }
@@ -259,6 +262,8 @@ struct AddWatchStopped: View {
 struct AddWatchDone: View {
     let watch: FoundWatch
     var recording: WatchDisplay?
+    /// Wearing one is enough, whichever it is.
+    var followsTheWrist = false
     let done: () -> Void
 
     var body: some View {
@@ -274,7 +279,7 @@ struct AddWatchDone: View {
                 .foregroundStyle(Tokens.label)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            if WatchesSources.followTheWrist {
+            if followsTheWrist {
                 Text(Copy.Watches.addedLine)
                     .font(AppFont.bodyPlain)
                     .foregroundStyle(Tokens.tertiary)

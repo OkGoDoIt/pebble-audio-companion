@@ -85,9 +85,21 @@ final class DemoWatches: WatchesSource {
     private(set) var watches: [WatchDisplay]
 
     init(_ watches: [WatchDisplay]? = nil) {
-        self.watches =
+        self.watches = Self.followingTheWrist(
             watches ?? Self.argument("-demo.watches").flatMap(Scenario.init)?.watches
-            ?? [Self.time2]
+                ?? [Self.time2])
+    }
+
+    /// As they are given, for a test of the screens' models.
+    func show(_ watches: [WatchDisplay]) { self.watches = watches }
+
+    /// Both can say whether they are worn, so any but the one in use records once it is.
+    private static func followingTheWrist(_ watches: [WatchDisplay]) -> [WatchDisplay] {
+        watches.enumerated().map { index, watch in
+            var watch = watch
+            watch.recordsWhenWorn = index > 0
+            return watch
+        }
     }
 
     static var opensOther: Bool { argument("-demo.page") == "other" }
@@ -120,7 +132,7 @@ final class DemoWatches: WatchesSource {
                 watches[index].state = .ready
                 watches[index].since = nil
             }
-            watches.insert(now, at: 0)
+            watches = Self.followingTheWrist([now] + watches)
         }
     }
 
@@ -186,7 +198,7 @@ final class DemoWatches: WatchesSource {
                     watches.append(
                         WatchDisplay(
                             id: watch.id, name: watch.name, shape: watch.shape ?? .rectangular,
-                            state: .ready, battery: 64))
+                            state: .ready, battery: 64, recordsWhenWorn: true))
                     continuation.yield(.added)
                 }
                 continuation.finish()

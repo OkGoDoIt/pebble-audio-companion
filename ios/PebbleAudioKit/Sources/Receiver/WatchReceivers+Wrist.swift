@@ -104,9 +104,12 @@ extension WatchReceivers {
         case .denied, .revoked: return await act(on: nil)
         default: break
         }
-        let others = listed.map(\.id).filter { $0 != active.id }
-        guard !others.isEmpty else {
-            if wrist.asked[active.id] == .changes { await ask(active.id, .stop) }
+        // One whose firmware cannot say is not guessed about, and asking the rest would tell nothing.
+        // It may still be gone, and then one that can say takes over.
+        let mine = wrist.signs[active.id] ?? SignsOfUse()
+        let others = listed.map(\.id).filter { $0 != active.id && wrist.signs[$0]?.canTell == true }
+        guard !others.isEmpty, mine.canTell || mine.awaySinceMs != nil else {
+            for id in listed.map(\.id) where wrist.asked[id] == .changes { await ask(id, .stop) }
             return await act(on: nil)
         }
         if wrist.asked[active.id] == nil { await ask(active.id, .once) }

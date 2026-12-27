@@ -86,6 +86,12 @@ final class AddWatchModel {
     /// The watch recording meanwhile, for the line that says so.
     var recording: WatchDisplay? { source.watches.first { $0.state == .recording } }
 
+    /// Whichever of them is put on records, without being chosen.
+    var followsTheWrist: Bool {
+        let others = source.watches.dropFirst()
+        return !others.isEmpty && others.allSatisfy(\.recordsWhenWorn)
+    }
+
     /// The sheet's `.task`, for as long as `isLooking`.
     func look() async {
         let patience = Task { [settles] in

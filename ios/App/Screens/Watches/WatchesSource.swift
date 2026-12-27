@@ -42,10 +42,6 @@ enum WatchesSources {
     /// The real one, `LiveWatches`, set when the app's parts are put together.
     static var live: (any WatchesSource)?
 
-    /// Whether a watch takes over by itself when it is put on. It does not yet: a watch is chosen on
-    /// its page. While this is false, nothing on screen says that wearing one is enough.
-    static let followTheWrist = false
-
     static var current: (any WatchesSource)? {
         #if DEBUG
         if AppComposition.usesDemoData { return DemoWatches.shared }
