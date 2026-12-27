@@ -53,9 +53,14 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
     /// The battery, when it is a fact about now. A watch with no link has only an old number.
     var currentBattery: Int? { state == .notConnected ? nil : battery }
 
-    /// "Ready", "64%": what a line says after the name.
+    /// "Ready", "64%": what a line says after the name. The longer states say only themselves, so the
+    /// line stays one line: a row that grew while a watch takes over would move everything under it.
     var facts: [String] {
-        [state.word] + (currentBattery.map { [Copy.Watches.battery($0)] } ?? [])
+        switch state {
+        case .starting, .switchedOff: return [state.word]
+        case .recording, .ready, .charging, .notConnected:
+            return [state.word] + (currentBattery.map { [Copy.Watches.battery($0)] } ?? [])
+        }
     }
 
     /// What Today says under the watch in use. The card's heading already says it is recording.
