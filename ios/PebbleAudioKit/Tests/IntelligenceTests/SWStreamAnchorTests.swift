@@ -272,7 +272,7 @@ private func swLossGap(
         // sort and not about the input.
         let engine = DailyRecapEngine(
             listSegments: { [evening, morning] },
-            transcriptTextOf: { $0 == "seg-morning" ? "Morning standup." : "Evening debrief." },
+            transcriptTextOf: { $0.segmentId == "seg-morning" ? "Morning standup." : "Evening debrief." },
             store: DailyRecapStore(db: db, nowMs: { now }),
             run: { await recorder.record($0) },
             prompt: AiPromptTemplate(

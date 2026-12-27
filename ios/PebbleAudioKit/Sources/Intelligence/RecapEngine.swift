@@ -296,7 +296,10 @@ public actor DailyRecapEngine {
     /// Async so the production wiring can answer from `SegmentStore`'s in-memory index rather
     /// than parsing every sidecar off disk on each refresh.
     private let listSegments: @Sendable () async -> [SegmentMeta]
-    private let transcriptTextOf: @Sendable (String) -> String?
+    private let transcriptTextOf: @Sendable (ConversationMember) -> String?
+    /// Which part of each recording the day is made of, when two watches recorded the same minutes
+    /// (`SourceOverlap`): the conversations' own answer, so the recap reads what they show.
+    private let contributions: @Sendable () async -> SourceContributions
     private let store: DailyRecapStore
     /// Nil = no AI configured; refresh passes are no-ops (mirrors the KMP nil router).
     private let run: RunAi?
@@ -360,11 +363,14 @@ public actor DailyRecapEngine {
     struct SegmentFingerprint: Hashable {
         let segmentId: String
         let state: TranscriptionState
+        /// What of it is shown. A recording another watch had covered can come back.
+        let pieces: [ConversationMember]
     }
 
     public init(
         listSegments: @escaping @Sendable () async -> [SegmentMeta],
-        transcriptTextOf: @escaping @Sendable (String) -> String?,
+        transcriptTextOf: @escaping @Sendable (ConversationMember) -> String?,
+        contributions: @escaping @Sendable () async -> SourceContributions = { .whole },
         store: DailyRecapStore,
         run: RunAi?,
         prompt: AiPromptTemplate,
@@ -386,6 +392,7 @@ public actor DailyRecapEngine {
         self.singleCallCapacityChars = singleCallCapacityChars
         self.listSegments = listSegments
         self.transcriptTextOf = transcriptTextOf
+        self.contributions = contributions
         self.store = store
         self.run = run
         self.prompt = prompt
@@ -536,6 +543,7 @@ public actor DailyRecapEngine {
         guard let run else { return false }
         var wrote = false
         let segments = await listSegments().filter { !$0.isOpen }
+        let shown = await contributions()
         var byDay: [String: [SegmentMeta]] = [:]
         for meta in segments {
             byDay[dayKey(of: meta), default: []].append(meta)
@@ -547,7 +555,9 @@ public actor DailyRecapEngine {
             if calls >= maxGenerationsPerRefresh { break }
             try Task.checkCancellation()
             let fingerprint = Set(daySegments.map {
-                SegmentFingerprint(segmentId: $0.segmentId, state: $0.transcriptionState)
+                SegmentFingerprint(
+                    segmentId: $0.segmentId, state: $0.transcriptionState,
+                    pieces: shown.pieces(of: $0.segmentId))
             })
             if settledDays[day] == fingerprint { continue }
             // A day whose recap failed waits out its backoff. Skipped, not settled: its
@@ -564,8 +574,10 @@ public actor DailyRecapEngine {
                 // by retention must never churn (or degrade) an already-complete digest, and
                 // no-speech segments never become content.
                 let hasNewContent = fresh.contains { meta in
-                    let text = transcriptTextOf(meta.segmentId)
-                    return !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    shown.pieces(of: meta.segmentId).contains { piece in
+                        let text = transcriptTextOf(piece)
+                        return !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }
                 }
                 if !hasNewContent {
                     settledDays[day] = fingerprint
@@ -573,22 +585,30 @@ public actor DailyRecapEngine {
                 }
             }
             let excerpts = daySegments
+                // The parts that are shown, each at its own start: where two watches recorded the
+                // same minutes they are read once, and minutes deleted from one of them are not
+                // read from the other.
+                .flatMap { meta -> [(meta: SegmentMeta, piece: ConversationMember, startMs: Int64)] in
+                    guard let slices = shown.slices(of: meta.segmentId) else {
+                        // `startTimeMs` anchors the STREAM, not this segment: on a resumed or
+                        // rotated segment the two differ by a median of 1 h and a max of 24.4 h.
+                        return [(meta, ConversationMember(segmentId: meta.segmentId), meta.startWallMs)]
+                    }
+                    return slices.map { (meta, $0.piece, $0.startWallMs) }
+                }
                 // Ordered on the same anchor they are bucketed and labelled with. Sorting on
                 // the raw `startTimeMs` ordered the day's recordings by when their STREAMS
                 // began, which is a different sequence entirely once a stream spans a day: over
                 // the 2026-09-08 backup 602 of 774 segments carry an anchor that is not their
                 // own, 594 of them by more than a minute. A recap read out of order narrates
                 // the evening before the morning.
-                .sorted { $0.startWallMs < $1.startWallMs }
-                .compactMap { meta -> TranscriptExcerpt? in
+                .sorted { $0.startMs < $1.startMs }
+                .compactMap { meta, piece, startMs -> TranscriptExcerpt? in
                     guard
-                        let text = transcriptTextOf(meta.segmentId)?
+                        let text = transcriptTextOf(piece)?
                             .trimmingCharacters(in: .whitespacesAndNewlines),
                         !text.isEmpty
                     else { return nil }
-                    // `startTimeMs` anchors the STREAM, not this segment: on a resumed or
-                    // rotated segment the two differ by a median of 1 h and a max of 24.4 h.
-                    let startMs = meta.startWallMs
                     return TranscriptExcerpt(
                         segmentId: meta.segmentId,
                         text: text,

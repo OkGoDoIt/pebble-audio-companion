@@ -970,6 +970,13 @@ public actor EnrichmentService {
             contributions: cachedContributions)
     }
 
+    /// Which part of each recording the conversations are made from, for a reader that goes by
+    /// recordings and must not read the same minutes from two watches.
+    public func shownContributions() async -> SourceContributions {
+        _ = await grouping()
+        return cachedContributions
+    }
+
     /// The pieces of a segment that are in any conversation: none of one another watch covers.
     public func shownPieces(ofSegment segmentId: String) async -> [ConversationMember] {
         await owners(ofSegment: segmentId).map(\.piece)

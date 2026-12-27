@@ -75,7 +75,7 @@ private let dailySummaryPrompt = AiPromptTemplate(
         let store = DailyRecapStore(db: db, nowMs: { harness.clock.now })
         let engine = DailyRecapEngine(
             listSegments: { harness.segments },
-            transcriptTextOf: { harness.transcript($0) },
+            transcriptTextOf: { harness.transcript($0.segmentId) },
             store: store,
             run: { harness.run($0) },
             prompt: dailySummaryPrompt,

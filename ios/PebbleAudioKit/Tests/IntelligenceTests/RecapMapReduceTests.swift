@@ -84,7 +84,7 @@ struct RecapMapReduceTests {
             capacity.map { value in { @Sendable in value } }
         let engine = DailyRecapEngine(
             listSegments: { harness.segments },
-            transcriptTextOf: { harness.text($0) },
+            transcriptTextOf: { harness.text($0.segmentId) },
             store: store,
             run: { try harness.run($0) },
             prompt: dailySummary,

@@ -949,9 +949,10 @@ final class AppComposition {
                 // And without the stretches judged to hold no conversation: a day is not
                 // summarised around the TV that was on.
                 transcriptTextOf: {
-                    transcripts.load($0)?.withLoopedArtefactsCollapsed()
-                        .withStretchesWithheld(audioContentMask.aiRanges($0)).text
+                    transcripts.load($0.segmentId)?.piece($0).withLoopedArtefactsCollapsed()
+                        .withStretchesWithheld(audioContentMask.aiRanges($0.segmentId)).text
                 },
+                contributions: { await enrichment.shownContributions() },
                 store: recapStore,
                 run: { request in try await aiRouter.run(request) },
                 prompt: AiPromptTemplates.dailySummary,
