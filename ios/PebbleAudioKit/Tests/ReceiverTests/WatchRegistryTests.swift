@@ -97,14 +97,14 @@ import WireProtocol
         let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
         registry.update(second) { $0.hasAccepted = true }
         #expect(registry.active.value.id == .first, "adding a watch does not put it in use")
-        registry.activate(second)
+        registry.activate(second, because: .chosen)
         box.nowMs = 9_000
-        registry.activate(second)
-        registry.activate(WatchID(rawValue: "w9"))
-        #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000))
+        registry.activate(second, because: .chosen)
+        registry.activate(WatchID(rawValue: "w9"), because: .chosen)
+        #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000, reason: .chosen))
         #expect(WatchRegistry(defaults: box.defaults).active.value.id == second)
         registry.forget(second)
-        #expect(registry.active.value == ActiveWatch(id: .first, sinceMs: 9_000))
+        #expect(registry.active.value == ActiveWatch(id: .first, sinceMs: 9_000, reason: .removed))
     }
 
     @Test("removing the watch in use puts the one that is left in use")
@@ -113,7 +113,7 @@ import WireProtocol
         let registry = Self.registryWithOneWatch(box, nowMs: { box.nowMs })
         let second = registry.add(peripheralId: UUID(), name: "Pebble 9C03")
         registry.forget(.first)
-        #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000))
+        #expect(registry.active.value == ActiveWatch(id: second, sinceMs: 5_000, reason: .removed))
         // The first watch's recordings still carry its id, so the next one does not get it.
         #expect(registry.add(peripheralId: UUID(), name: "Pebble 7A7A").rawValue == "w3")
     }

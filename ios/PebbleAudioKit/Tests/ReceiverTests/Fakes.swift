@@ -117,6 +117,21 @@ final class FakeAudioGattLink: AudioGattLink, @unchecked Sendable {
 
     func watchAcceptedPhone() { lock.withLock { _acceptedCount += 1 } }
 
+    let deviceName = StateSubject<String?>(nil)
+    let watchBatteryPercent = StateSubject<Int?>(nil)
+    let watchFirmwareRevision = StateSubject<String?>(nil)
+    let watchHardware = StateSubject<WatchHardware>(WatchHardware())
+
+    private var _connects = 0
+    private var _forgets = 0
+    /// Times the link was asked to dial, and to forget its watch.
+    var connects: Int { lock.withLock { _connects } }
+    var forgets: Int { lock.withLock { _forgets } }
+
+    func connect() { lock.withLock { _connects += 1 } }
+    func disconnect() { linkState.value = .disconnected }
+    func forgetWatch() { lock.withLock { _forgets += 1 } }
+
     var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
     var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
 

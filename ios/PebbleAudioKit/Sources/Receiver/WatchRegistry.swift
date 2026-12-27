@@ -8,8 +8,11 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
     public let id: WatchID
     /// This phone's Bluetooth identifier for it, or nil while none has been dialled.
     public var peripheralId: UUID?
-    /// The name it goes by. Not unique, and the person can change it, so never identity.
+    /// The name it goes by over Bluetooth. Not unique, and the person can change it on the watch
+    /// or in the Pebble app, so never identity.
     public var name: String?
+    /// The name the person gave it in this app, or nil when they did not.
+    public var givenName: String?
     /// Whether it has accepted this phone. See `AudioGattLink.watchAcceptedPhone`.
     public var hasAccepted: Bool
     /// The person picked this very watch from a list, so its link is for it from the start and
@@ -30,6 +33,9 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
         self.hardware = hardware
     }
 
+    /// What to call it: the name given here, otherwise its own.
+    public var displayName: String? { givenName ?? name }
+
     /// The watch as Bluetooth would show it, or nil while none has been dialled.
     var peer: WatchPeer? {
         peripheralId.map { WatchPeer(id: $0, name: name, serialHash: hardware?.serialHash) }
@@ -39,15 +45,37 @@ public struct KnownWatch: Codable, Equatable, Sendable, Identifiable {
     var boundPeer: WatchPeer? { hasAccepted || isChosen ? peer : nil }
 }
 
-/// Which watch is in use, and since when.
+/// Which watch is in use, since when, and why. The one place that says so.
 public struct ActiveWatch: Codable, Equatable, Sendable {
+    /// Why a watch is the one in use.
+    public enum Reason: String, Codable, Sendable {
+        /// The person said so in the app.
+        case chosen
+        /// It was put on.
+        case worn
+        /// The one in use before it was removed.
+        case removed
+    }
+
     public var id: WatchID
     /// When it took over (epoch ms), or nil when no other watch was ever in use before it.
     public var sinceMs: Int64?
+    /// Why it is in use, or nil when it is only because no other watch ever was.
+    public var reason: Reason?
+    /// The watch that is to take over as soon as its first audio is stored. Until then the one
+    /// in use goes on recording.
+    public var next: WatchID?
+    public var nextReason: Reason?
 
-    public init(id: WatchID, sinceMs: Int64? = nil) {
+    public init(
+        id: WatchID, sinceMs: Int64? = nil, reason: Reason? = nil, next: WatchID? = nil,
+        nextReason: Reason? = nil
+    ) {
         self.id = id
         self.sinceMs = sinceMs
+        self.reason = reason
+        self.next = next
+        self.nextReason = nextReason
     }
 }
 
@@ -99,8 +127,14 @@ public final class WatchRegistry: @unchecked Sendable {
         // One that was still being asked when the app ended was never added.
         stored.watches.removeAll { $0.id == .first || !$0.hasAccepted }
         stored.watches.insert(Self.firstWatch(known, in: defaults), at: 0)
-        if !stored.watches.contains(where: { $0.id == stored.active.id }) {
-            stored.active = ActiveWatch(id: .first)
+        let met = Set(stored.watches.filter { $0.peripheralId != nil }.map(\.id))
+        if !met.contains(stored.active.id) {
+            stored.active = ActiveWatch(
+                id: stored.watches.first { met.contains($0.id) }?.id ?? .first)
+        }
+        if let next = stored.active.next, !met.contains(next) {
+            stored.active.next = nil
+            stored.active.nextReason = nil
         }
         self.stored = stored
         self.watches = StateSubject(stored.watches)
@@ -151,6 +185,17 @@ public final class WatchRegistry: @unchecked Sendable {
         return id
     }
 
+    /// The watch accepted this phone, so it is on the list from here on.
+    func accept(_ id: WatchID) {
+        update(id) { $0.hasAccepted = true }
+    }
+
+    /// Gives a watch a name of the person's own, or with nil (or nothing but spaces) its own back.
+    public func rename(_ id: WatchID, to name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        update(id) { $0.givenName = trimmed?.isEmpty == false ? trimmed : nil }
+    }
+
     /// Forgets which watch this was. Its recordings stay. The first watch leaves its place empty
     /// for the next one; any other leaves the list. If it was in use, a watch that is left is now.
     public func forget(_ id: WatchID) {
@@ -161,21 +206,38 @@ public final class WatchRegistry: @unchecked Sendable {
             } else {
                 stored.watches.removeAll { $0.id == id }
             }
+            if stored.active.next == id {
+                stored.active.next = nil
+                stored.active.nextReason = nil
+            }
             guard stored.active.id == id,
                 let left = stored.watches.first(where: { $0.peripheralId != nil })?.id
                     ?? (id == .first ? nil : .first)
             else { return }
-            stored.active = ActiveWatch(id: left, sinceMs: now)
+            stored.active = ActiveWatch(id: left, sinceMs: now, reason: .removed)
         }
     }
 
-    /// Puts another watch in use. One already in use keeps its time, and one that is not here is
-    /// refused.
-    func activate(_ id: WatchID) {
+    /// Says which watch is to take over, or with nil that none is any more. Kept over a relaunch:
+    /// the app can be ended while the chosen watch is still out of reach.
+    func setNext(_ id: WatchID?, because reason: ActiveWatch.Reason? = nil) {
+        mutate { stored in
+            guard id != stored.active.id,
+                id == nil || stored.watches.contains(where: { $0.id == id })
+            else { return }
+            stored.active.next = id
+            stored.active.nextReason = id == nil ? nil : reason
+        }
+    }
+
+    /// Puts another watch in use. One already in use keeps its time and only learns the new
+    /// reason, and one that is not here is refused.
+    func activate(_ id: WatchID, because reason: ActiveWatch.Reason) {
         let now = nowMs()
         mutate { stored in
-            guard stored.active.id != id, stored.watches.contains(where: { $0.id == id }) else { return }
-            stored.active = ActiveWatch(id: id, sinceMs: now)
+            guard stored.watches.contains(where: { $0.id == id }) else { return }
+            stored.active = ActiveWatch(
+                id: id, sinceMs: stored.active.id == id ? stored.active.sinceMs : now, reason: reason)
         }
     }
 

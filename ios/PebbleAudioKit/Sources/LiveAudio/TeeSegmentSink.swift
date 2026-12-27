@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SegmentStore
 import WireProtocol
 
@@ -14,8 +15,15 @@ public final class TeeSegmentSink: SegmentSink {
     private let nowMs: @Sendable () -> Int64
     /// Optional live-audio fan-out for real-time cloud transcription; nil disables it.
     private let tap: LiveAudioTap?
+    /// Whether this watch is the one to follow live. A watch that is not in use can still be
+    /// sending what it recorded earlier, and that is stored but not shown, or transcribed, as
+    /// happening now.
+    private let isLive: @Sendable () -> Bool
     /// Called when a segment becomes newly eligible for closed-segment processing.
     private let onSegmentClosed: @Sendable () -> Void
+    /// The segment the live side was last told is open. Only the session of this one watch calls
+    /// this sink, one call at a time.
+    private let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     public init(
         store: SegmentStore,
@@ -23,6 +31,7 @@ public final class TeeSegmentSink: SegmentSink {
         monitor: LiveAudioMonitor,
         nowMs: @escaping @Sendable () -> Int64,
         tap: LiveAudioTap? = nil,
+        isLive: @escaping @Sendable () -> Bool = { true },
         onSegmentClosed: @escaping @Sendable () -> Void = {}
     ) {
         self.store = store
@@ -31,6 +40,7 @@ public final class TeeSegmentSink: SegmentSink {
         self.monitor = monitor
         self.nowMs = nowMs
         self.tap = tap
+        self.isLive = isLive
         self.onSegmentClosed = onSegmentClosed
     }
 
@@ -44,11 +54,8 @@ public final class TeeSegmentSink: SegmentSink {
         let continuation = try await durable.openSegment(
             start: start, receivedAtMs: receivedAtMs, provenance: provenance)
         let segmentId = await store.openSegmentId(of: watch)
-        if let previousId, previousId != segmentId {
-            tap?.emit(.segmentClosed(segmentId: previousId))
-            onSegmentClosed()
-        }
-        if let segmentId { await emitSegmentOpened(segmentId) }
+        if let previousId, previousId != segmentId { onSegmentClosed() }
+        await follow(isLive() ? segmentId : nil, reopened: true)
         return continuation
     }
 
@@ -63,7 +70,9 @@ public final class TeeSegmentSink: SegmentSink {
         // Only forward what the store actually persisted: a post-RESUME rewind re-sends frames
         // the store dedupes, and the live waveform / live transcription must not replay them.
         let accepted = try await durable.appendFrames(streamId: streamId, frames: frames)
-        if !accepted.isEmpty {
+        if !accepted.isEmpty, isLive() {
+            // Its recording was open already when this watch became the one in use.
+            await follow(receivingSegmentId)
             await monitor.onFrames(segmentId: receivingSegmentId, frames: accepted, receivedAtMs: nowMs())
             if let tap, let receivingSegmentId {
                 tap.emit(.framesAppended(segmentId: receivingSegmentId, frames: accepted))
@@ -71,11 +80,8 @@ public final class TeeSegmentSink: SegmentSink {
         }
 
         let nextSegmentId = await store.openSegmentId(of: watch)
-        if let receivingSegmentId, receivingSegmentId != nextSegmentId {
-            tap?.emit(.segmentClosed(segmentId: receivingSegmentId))
-            onSegmentClosed()
-            if let nextSegmentId { await emitSegmentOpened(nextSegmentId) }
-        }
+        if let receivingSegmentId, receivingSegmentId != nextSegmentId { onSegmentClosed() }
+        await follow(isLive() ? nextSegmentId : nil)
         return accepted
     }
 
@@ -91,6 +97,7 @@ public final class TeeSegmentSink: SegmentSink {
         } else {
             silence = false
         }
+        guard isLive() else { return }
         await monitor.onGap(
             receivedAtMs: nowMs(),
             approxDurationMs: Int64(gap.missingFrameCount) * 20,
@@ -101,10 +108,18 @@ public final class TeeSegmentSink: SegmentSink {
     public func closeSegment(reason: SegmentCloseReason) async throws {
         let closingId = await store.openSegmentId(of: watch)
         try await durable.closeSegment(reason: reason)
-        if let closingId {
-            tap?.emit(.segmentClosed(segmentId: closingId))
-            onSegmentClosed()
+        await follow(nil)
+        if closingId != nil { onSegmentClosed() }
+    }
+
+    /// Tells the live side which of this watch's recordings is open now, when that is news.
+    private func follow(_ segmentId: String?, reopened: Bool = false) async {
+        let before = announced.withLock { announced in
+            defer { announced = segmentId }
+            return announced
         }
+        if let before, before != segmentId { tap?.emit(.segmentClosed(segmentId: before)) }
+        if let segmentId, reopened || before != segmentId { await emitSegmentOpened(segmentId) }
     }
 
     private func emitSegmentOpened(_ segmentId: String) async {

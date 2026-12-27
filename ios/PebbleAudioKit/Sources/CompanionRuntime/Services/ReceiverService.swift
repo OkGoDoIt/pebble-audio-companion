@@ -101,18 +101,20 @@ public enum BackgroundWake: Sendable, Equatable {
     case audioSession
 }
 
-/// Owns the receiver session and the user's capture intent.
+/// Owns the user's capture intent, and what recording means for the rest of the app: the pause
+/// journal, notices, residency. The watches themselves are `WatchReceivers`'.
+///
+/// Everything published here is about the watch in use. Which one that is can change while the app
+/// runs; the subjects stay the same ones.
 public actor ReceiverService {
-    private let link: any AudioGattLink
+    /// Every watch's receiver, which of them records, and adding and removing them.
+    public nonisolated let watches: WatchReceivers
     private let store: SegmentStore
-    private let resumeStore: any ReceiverResumeStore
     private let pauseJournal: PauseJournal?
     private let clock: RuntimeClock
     private let log: RuntimeLog
 
-    private let session: AudioReceiverSession
     private let intentBox: IntentBox
-    private let enableRequestArmed: ArmedFlag
     private let deliveryHoldPolicy: DeliveryHoldPolicy
     private let onCoverageTrigger: @Sendable (CoverageSnapshotTrigger) async -> Void
     /// The silent audio session that keeps the process out of iOS's suspended state — see
@@ -122,15 +124,6 @@ public actor ReceiverService {
     private let residency: BackgroundResidency?
     private let backgroundWake: BackgroundWake
 
-    private var sessionTask: Task<Void, Never>?
-    /// `start()` was asked for a session; it begins the moment the store is recovered.
-    private var sessionWanted = false
-    /// Whether `SegmentStore.recover()` has run. The session must not open a segment before it:
-    /// `recover()` closes any segment it finds open as interrupted, so a session that raced ahead
-    /// of recovery would have its first live segment cut from under it. The gate lets every
-    /// caller `start()` the receiver as early as it likes (foreground entry, restoration) and
-    /// leaves the ordering to the runtime, which flips this once, after recovery.
-    private var storeRecovered: Bool
     /// Watches the session state so residency tracks the watch's stream.
     private var residencyFollower: Task<Void, Never>?
     /// Fires the "watch turned background audio off" notice once per entry into that state.
@@ -146,11 +139,19 @@ public actor ReceiverService {
     /// nothing.
     private static let residencyGraceMs: Int64 = 20_000
 
+    /// - Parameters:
+    ///   - resumeStore: where one watch's place in its stream is kept.
+    ///   - sessionWaitsForStoreRecovery: no session opens a segment before `markStoreRecovered()`.
+    ///     `SegmentStore.recover()` closes any segment it finds open as interrupted, so a session
+    ///     that raced ahead of it would have its first live segment cut from under it. This lets
+    ///     every caller `start()` the receiver as early as it likes (foreground entry, restoration)
+    ///     and leaves the ordering to the runtime.
     public init(
-        link: any AudioGattLink,
+        registry: WatchRegistry,
+        links: any WatchLinks,
         store: SegmentStore,
         retention: RetentionManager,
-        resumeStore: any ReceiverResumeStore,
+        resumeStore: @escaping @Sendable (WatchID) -> any ReceiverResumeStore,
         config: ReceiverConfig,
         clock: RuntimeClock,
         initialIntent: CaptureIntent = .off,
@@ -169,114 +170,117 @@ public actor ReceiverService {
     ) {
         let intent = IntentBox()
         intent.set(initialIntent)
-        let armed = ArmedFlag()
         let holdPolicy = DeliveryHoldPolicy()
         self.deliveryHoldPolicy = holdPolicy
-        self.storeRecovered = !sessionWaitsForStoreRecovery
         self.lossEvaluator = lossEvaluator
 
-        self.link = link
         self.store = store
-        self.resumeStore = resumeStore
         self.pauseJournal = pauseJournal
         self.clock = clock
         self.log = log
         self.intentBox = intent
-        self.enableRequestArmed = armed
         self.onCoverageTrigger = onCoverageTrigger
         self.residency = residency
         self.backgroundWake = backgroundWake
 
+        // A watch that is not in use may still be sending what it recorded before. That audio is
+        // stored like any other; nobody is told about it as it happens.
+        let isInUse: @Sendable (WatchID) -> Bool = { registry.active.value.id == $0 }
         // Sink chain, innermost first.
-        let watch = config.watch
-        let durable: any SegmentSink
-        if let liveMonitor {
-            durable = TeeSegmentSink(
-                store: store,
-                watch: watch,
-                monitor: liveMonitor,
-                nowMs: { clock.nowMs },
-                tap: liveAudioTap,
-                onSegmentClosed: onStoreEvent
+        let sink: @Sendable (WatchID) -> any SegmentSink = { watch in
+            let durable: any SegmentSink
+            if let liveMonitor {
+                durable = TeeSegmentSink(
+                    store: store,
+                    watch: watch,
+                    monitor: liveMonitor,
+                    nowMs: { clock.nowMs },
+                    tap: liveAudioTap,
+                    isLive: { isInUse(watch) },
+                    onSegmentClosed: onStoreEvent
+                )
+            } else {
+                durable = store.sink(for: watch)
+            }
+            return LossObservingSink(
+                downstream: durable,
+                openSegmentId: { await store.openSegmentId(of: watch) },
+                onGapPersisted: { segmentId, gap in
+                    guard isInUse(watch), let lossEvaluator,
+                        let meta = await store.readMeta(segmentId)
+                    else { return }
+                    _ = await lossEvaluator.gapPersisted(
+                        meta: meta,
+                        gap: GapMeta.from(gap),
+                        isSegmentOpen: true,
+                        nowMs: clock.nowMs
+                    )
+                },
+                onSegmentOpened: { _ in await onCoverageTrigger(.manual) },
+                onSegmentClosed: { segmentId in
+                    // Release the B21-deferred loss candidate now that the segment is terminal.
+                    if let lossEvaluator {
+                        _ = await lossEvaluator.segmentClosed(
+                            segmentId: segmentId, nowMs: clock.nowMs
+                        )
+                    }
+                    onStoreEvent()
+                    await onCoverageTrigger(.segmentClosed)
+                }
             )
-        } else {
-            durable = store.sink(for: watch)
         }
 
-        let observed = LossObservingSink(
-            downstream: durable,
-            openSegmentId: { await store.openSegmentId(of: watch) },
-            onGapPersisted: { segmentId, gap in
-                guard let lossEvaluator, let meta = await store.readMeta(segmentId) else { return }
-                _ = await lossEvaluator.gapPersisted(
-                    meta: meta,
-                    gap: GapMeta.from(gap),
-                    isSegmentOpen: true,
-                    nowMs: clock.nowMs
-                )
-            },
-            onSegmentOpened: { _ in await onCoverageTrigger(.manual) },
-            onSegmentClosed: { segmentId in
-                // Release the B21-deferred loss candidate now that the segment is terminal.
-                if let lossEvaluator {
-                    _ = await lossEvaluator.segmentClosed(
-                        segmentId: segmentId, nowMs: clock.nowMs
-                    )
-                }
-                onStoreEvent()
-                await onCoverageTrigger(.segmentClosed)
-            }
-        )
-
-        self.session = AudioReceiverSession(
-            link: link,
-            sink: observed,
+        self.watches = WatchReceivers(
+            registry: registry,
+            links: links,
             policy: retention,
-            resumeStore: resumeStore,
             config: config,
             clock: clock,
+            sink: sink,
+            resumeStore: resumeStore,
             captureIntent: { intent.value },
             stayAwake: { backgroundWake == .audioSession || stayAwake() },
             deliveryHold: { holdPolicy.choose() },
-            consumeEnableRequestPermission: { armed.consume() },
             phoneMediaProbe: { PhoneMediaProbe.read() },
+            waitsForStore: sessionWaitsForStoreRecovery,
             log: sessionLog
         )
     }
 
     // --- published state ---------------------------------------------------------------------
 
-    public nonisolated var state: StateSubject<ReceiverSessionState> { session.state }
-    public nonisolated var watchServiceState: StateSubject<Int?> { session.watchServiceState }
+    public nonisolated var state: StateSubject<ReceiverSessionState> { watches.face.state }
+    public nonisolated var watchServiceState: StateSubject<Int?> { watches.face.watchServiceState }
     /// What still backs the `.streaming` latch. Read by the status layer so "Recording" is a
     /// weighed claim rather than a flag nobody rechecks — see `Receiver.StreamEvidence`.
-    public nonisolated var streamEvidence: StateSubject<StreamEvidence> { session.streamEvidence }
-    public nonisolated var watchInfo: StateSubject<InfoSnapshot?> { session.watchInfo }
+    public nonisolated var streamEvidence: StateSubject<StreamEvidence> { watches.face.streamEvidence }
+    public nonisolated var watchInfo: StateSubject<InfoSnapshot?> { watches.face.watchInfo }
     /// Frames the watch sent that this app had no stream to put them in. Non-zero means the two
     /// sides disagreed about whether a stream existed, and that audio was lost on this side.
-    public nonisolated var orphanedFrameCount: StateSubject<Int> { session.orphanedFrameCount }
+    public nonisolated var orphanedFrameCount: StateSubject<Int> { watches.face.orphanedFrameCount }
     /// The last `ERROR` the watch sent. Read by the status/diagnostics layer through
     /// `WatchLinkFault`: without it a de-authorized receiver loops connect → authorize → resync
     /// forever behind the word "Connecting…", with nothing anywhere to say why.
     public nonisolated var lastProtocolError: StateSubject<ErrorMessage?> {
-        session.lastProtocolError
+        watches.face.lastProtocolError
     }
     /// The version the watch granted at authorization (nil until one is). Diagnostics only.
-    public nonisolated var grantedProtoVersion: StateSubject<Int?> { session.grantedProtoVersion }
-    /// The bound watch's advertised name, straight from the link. Nil until one has been seen.
-    public nonisolated var deviceName: StateSubject<String?> { link.deviceName }
+    public nonisolated var grantedProtoVersion: StateSubject<Int?> { watches.face.grantedProtoVersion }
+    /// What to call the watch: the name given to it here, otherwise the one it advertises. Nil
+    /// until one has been seen.
+    public nonisolated var deviceName: StateSubject<String?> { watches.face.deviceName }
     /// The watch's own battery level, from its Battery Service. Nil until one has been read.
-    public nonisolated var watchBatteryPercent: StateSubject<Int?> { link.watchBatteryPercent }
+    public nonisolated var watchBatteryPercent: StateSubject<Int?> { watches.face.watchBatteryPercent }
     /// The watch's exact firmware build, from its Device Information Service. Nil until read.
     public nonisolated var watchFirmwareRevision: StateSubject<String?> {
-        link.watchFirmwareRevision
+        watches.face.watchFirmwareRevision
     }
     /// Which watch it is, from what it has said about itself. Nothing known until it has.
-    public nonisolated var watchHardware: StateSubject<WatchHardware> { link.watchHardware }
-    /// Control messages the session has written to the watch. Telemetry for the heartbeat.
-    public nonisolated var outboundControlCount: StateSubject<Int> { session.outboundControlCount }
+    public nonisolated var watchHardware: StateSubject<WatchHardware> { watches.face.watchHardware }
+    /// Control messages written to the watches, all of them. Telemetry for the heartbeat.
+    public nonisolated var outboundControlCount: StateSubject<Int> { watches.outboundControlCount }
     public nonisolated var captureIntent: CaptureIntent { intentBox.value }
-    public nonisolated var isRunning: Bool { intentBox.running }
+    public nonisolated var isRunning: Bool { watches.isRunning }
     /// Restoration relaunch flag — see `applyLaunchedInBackground()`.
     public nonisolated var launchedInBackground: Bool { intentBox.launchedInBackground }
 
@@ -285,31 +289,31 @@ public actor ReceiverService {
     public func sendMuseSetup(
         _ build: @escaping @Sendable (Int) -> [UInt8]
     ) async -> AudioReceiverSession.MuseSetupReply {
-        await session.sendMuseSetup(build)
+        await watches.session.sendMuseSetup(build)
     }
 
     public func sendControlRequest(
         _ build: @escaping @Sendable (Int) -> [UInt8]
     ) async -> AudioReceiverSession.MuseSetupReply {
-        await session.sendControlRequest(build)
+        await watches.session.sendControlRequest(build)
     }
 
     public func setAssistantHandler(
         _ handler: (@Sendable (AudioReceiverSession.AssistantInbound) -> Void)?
     ) async {
-        await session.setAssistantHandler(handler)
+        watches.setAssistantHandler(handler)
     }
 
     public func setMomentHandler(
         _ handler: (@Sendable (AudioReceiverSession.MarkedMoment) async -> Bool)?
     ) async {
-        await session.setMomentHandler(handler)
+        watches.setMomentHandler(handler)
     }
 
     public func setMuseSetupHandler(
         _ handler: (@Sendable (AudioReceiverSession.MuseSetupInbound) -> Void)?
     ) async {
-        await session.setMuseSetupHandler(handler)
+        watches.setMuseSetupHandler(handler)
     }
 
     // --- lifecycle ---------------------------------------------------------------------------
@@ -324,7 +328,7 @@ public actor ReceiverService {
     /// while the status card said recording. `connect()` is idempotent, returns immediately when a
     /// link is up or in progress, and cannot prompt the watch: only `armWatchEnableRequest()` can
     /// do that (plan 4.2).
-    public func start() {
+    public func start() async {
         // BEFORE dialling. Residency is what stops iOS suspending us between Core Bluetooth
         // wakes, and a suspended app cannot answer the watch's 15 s liveness watchdog — the watch
         // then stops its microphone. Taking it first means the very first reconnect of a launch is
@@ -332,9 +336,7 @@ public actor ReceiverService {
         syncResidency()
         startResidencyFollower()
         startWatchOffFollower()
-        link.connect()
-        sessionWanted = true
-        startSessionIfReady()
+        await watches.start()
     }
 
     /// The watch saying "disabled" while the person wants recording is the one link state the
@@ -343,7 +345,7 @@ public actor ReceiverService {
     /// the person has to be told, once, the moment it happens — not discover it hours later.
     private func startWatchOffFollower() {
         guard watchOffFollower == nil else { return }
-        let states = session.state.stream()
+        let states = state.stream()
         watchOffFollower = Task { [weak self] in
             for await state in states {
                 guard let self else { return }
@@ -367,9 +369,8 @@ public actor ReceiverService {
 
     /// The runtime's statement that `SegmentStore.recover()` has run. A `start()` that arrived
     /// earlier begins its session now; later ones begin immediately.
-    public func markStoreRecovered() {
-        storeRecovered = true
-        startSessionIfReady()
+    public func markStoreRecovered() async {
+        await watches.storeRecovered()
         // Hands the startup hold (`holdResidencyThroughStartup`) back to the stream rule: kept if
         // the session is already streaming, otherwise released after the usual grace — long
         // enough for the STREAM_START that follows authorization within a second or two.
@@ -400,12 +401,6 @@ public actor ReceiverService {
         residency.setWanted(true)
     }
 
-    private func startSessionIfReady() {
-        guard sessionWanted, storeRecovered, sessionTask == nil else { return }
-        intentBox.running = true
-        sessionTask = session.start()
-    }
-
     /// Brings the radio up without starting the session.
     ///
     /// Split out of `start()` for launch ordering: the GATT dance (connect, discover services and
@@ -416,7 +411,7 @@ public actor ReceiverService {
     public nonisolated func dialLink() {
         // Deliberately does NOT take residency: dialling is radio work, and nothing is streaming
         // yet. `syncResidency` takes it when the watch actually starts sending.
-        link.connect()
+        watches.dial()
     }
 
     /// Under `BackgroundWake.audioSession`, residency follows THE WATCH'S STREAM, not the user's
@@ -450,7 +445,7 @@ public actor ReceiverService {
     /// the audio session, and the startup hold is let go by the release below.
     private var streamWantsResidency: Bool {
         backgroundWake == .audioSession && intentBox.value == .active
-            && session.state.value.isStreaming
+            && state.value.isStreaming
     }
 
     /// Lets go a little after the stream stops, not the instant it does.
@@ -482,7 +477,7 @@ public actor ReceiverService {
     /// to remember to ask.
     private func startResidencyFollower() {
         guard residencyFollower == nil, residency != nil else { return }
-        let states = session.state.stream()
+        let states = state.stream()
         residencyFollower = Task { [weak self] in
             for await _ in states {
                 guard let self else { return }
@@ -520,17 +515,15 @@ public actor ReceiverService {
     public nonisolated let playbackHold = PlaybackHold()
 
     /// Tears the session down without touching the user's intent or the watch's pause state.
-    public func stop() {
+    public func stop() async { await stop(disconnecting: false) }
+
+    private func stop(disconnecting: Bool) async {
         residencyFollower?.cancel()
         residencyFollower = nil
         residency?.setWanted(false)
         watchOffFollower?.cancel()
         watchOffFollower = nil
-        sessionWanted = false
-        sessionTask?.cancel()
-        sessionTask = nil
-        intentBox.running = false
-        enableRequestArmed.disarm()
+        await watches.stop(disconnecting: disconnecting)
     }
 
     /// Arms EXACTLY ONE phone-initiated watch enable prompt.
@@ -539,19 +532,16 @@ public actor ReceiverService {
     /// Start/Settings tap may ask the watch to turn Background Audio on. When the watch already
     /// refused because the feature is disabled there, a resync is required for a fresh
     /// authorization (and therefore the new enable request) to happen at all.
-    public func armWatchEnableRequest() {
-        enableRequestArmed.arm()
-        if session.state.value.deniedStatus == .deniedDisabled {
-            link.resync()
-        }
+    public func armWatchEnableRequest() async {
+        await watches.armEnablePrompt()
     }
 
     /// True while a one-shot enable request is armed (diagnostics/tests).
-    public nonisolated var isWatchEnableRequestArmed: Bool { enableRequestArmed.isArmed }
+    public nonisolated var isWatchEnableRequestArmed: Bool { watches.isEnablePromptArmed }
 
     /// User-facing "Reconnect": a fresh GATT session now, without changing the intent.
     public nonisolated func reconnect() {
-        link.resync()
+        watches.link.resync()
     }
 
     /// Decides how long the watch may hold audio before sending it in a burst (`DeliveryHold`).
@@ -564,7 +554,7 @@ public actor ReceiverService {
     /// Asks the choice again now and tells the watch if it changed — on moving between the
     /// foreground and the background. The session also asks on its own keepalive tick.
     public func refreshDeliveryHold() async {
-        await session.refreshDeliveryHold()
+        await watches.session.refreshDeliveryHold()
     }
 
     /// Asks the watch what it is doing, now, and refreshes the stream evidence with the answer.
@@ -574,7 +564,7 @@ public actor ReceiverService {
     /// screen is about to be looked at and everything the phone knows is hours old.
     @discardableResult
     public func verifyWatchState() async -> Bool {
-        await session.verifyWatchState()
+        await watches.session.verifyWatchState()
     }
 
     /// "Someone is about to look at this": if the watch says it is recording while this app holds
@@ -594,7 +584,7 @@ public actor ReceiverService {
             return false
         }
         log.write("watch reports recording while we hold no stream; forcing a fresh session")
-        link.resync()
+        watches.link.resync()
         return true
     }
 
@@ -630,21 +620,20 @@ public actor ReceiverService {
         guard intentBox.value == .off else { return }
         log.write("quiet link \(wanted ? "kept" : "dropped") with recording off")
         if wanted {
-            start()
+            await start()
         } else {
             await stopReceiving()
         }
     }
 
     public func stopReceiving() async {
-        _ = await session.requestPause()
+        _ = await watches.pause()
         if intentBox.value == .active {
-            _ = await session.requestResume()
+            _ = await watches.resume()
             return
         }
         guard !quietLinkWanted else { return }
-        stop()
-        link.disconnect()
+        await stop(disconnecting: true)
     }
 
     // --- capture intent (plan 6.1) -------------------------------------------------------------
@@ -673,13 +662,13 @@ public actor ReceiverService {
 
         switch intent {
         case .active:
-            start()
-            if previous == .paused, await session.requestResume() {
+            await start()
+            if previous == .paused, await watches.resume() {
                 await endPauseInterval()
             }
         case .paused:
             // Pause only means something against a live session; otherwise record intent only.
-            if sessionTask != nil, await session.requestPause() {
+            if isRunning, await watches.pause() {
                 await beginPauseInterval(source: source)
             }
         case .off:
@@ -688,7 +677,7 @@ public actor ReceiverService {
             if quietLinkWanted {
                 // Recording stops but the link stays, so a question asked on the watch still
                 // reaches the phone. The watch holds a user pause: its mic is off.
-                _ = await session.requestPause()
+                _ = await watches.pause()
             } else {
                 await stopReceiving()
             }
@@ -731,13 +720,12 @@ public actor ReceiverService {
 
     // --- teardown helpers used by destructive flows --------------------------------------------
 
-    /// Local revoke: forget the binding so the next connection re-consents on the watch, and
-    /// forget which watch it was, so the next setup may be for a different one.
+    /// Local revoke of the watch in use: forget the binding so the next connection re-consents on
+    /// the watch, and forget which watch it was, so the next setup may be for a different one.
+    /// With another watch on the list, that one is in use from here on.
     public func revokeReceiverLocally() async {
-        stop()
-        link.disconnect()
-        link.forgetWatch()
-        await resumeStore.clear()
+        if watches.list.value.count <= 1 { await stop() }
+        await watches.remove(watches.registry.active.value.id)
     }
 
     /// Closes the open segment (interrupted) — used by "delete all data", so the cascade has
@@ -753,7 +741,7 @@ public actor ReceiverService {
     /// Pair it with `resumeAfterBulkDelete()`: until the stream is re-established the session has
     /// no context and drops STREAM_DATA on the floor (uncheckpointed, so the watch keeps it).
     public func closeOpenSegment() async {
-        await session.endOpenSegment()
+        for session in watches.sessions { await session.endOpenSegment() }
         // Belt and braces. A session owns every open segment, so this is a no-op in practice;
         // if the two ever disagreed, "delete all" leaving a live recording behind is the failure
         // this whole path exists to prevent.
@@ -768,8 +756,8 @@ public actor ReceiverService {
     /// 15 minutes away. Called AFTER the cascade, so the re-announced stream cannot reattach to a
     /// segment that is about to be deleted.
     public func resumeAfterBulkDelete() {
-        guard sessionTask != nil else { return }
-        link.resync()
+        guard isRunning else { return }
+        watches.resyncAll()
     }
 
     private func beginPauseInterval(source: PauseSource) async {
@@ -793,42 +781,18 @@ public actor ReceiverService {
 
 // --- tiny shared boxes ---------------------------------------------------------------------
 
-/// Capture intent + run flags shared with the session's synchronous closures.
+/// Capture intent and launch flag shared with the session's synchronous closures.
 final class IntentBox: @unchecked Sendable {
     private let lock = NSLock()
     private var intent: CaptureIntent = .off
-    private var _running = false
     private var _launchedInBackground = false
 
     var value: CaptureIntent { lock.withLock { intent } }
     func set(_ newValue: CaptureIntent) { lock.withLock { intent = newValue } }
 
-    var running: Bool {
-        get { lock.withLock { _running } }
-        set { lock.withLock { _running = newValue } }
-    }
-
     var launchedInBackground: Bool {
         get { lock.withLock { _launchedInBackground } }
         set { lock.withLock { _launchedInBackground = newValue } }
-    }
-}
-
-/// One-shot permission flag for the watch enable prompt.
-final class ArmedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var armed = false
-
-    var isArmed: Bool { lock.withLock { armed } }
-    func arm() { lock.withLock { armed = true } }
-    func disarm() { lock.withLock { armed = false } }
-
-    func consume() -> Bool {
-        lock.withLock {
-            let was = armed
-            armed = false
-            return was
-        }
     }
 }
 
