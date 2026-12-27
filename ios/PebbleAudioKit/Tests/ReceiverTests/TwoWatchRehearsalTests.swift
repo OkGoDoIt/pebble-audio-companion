@@ -6,7 +6,7 @@ import Testing
 import WireProtocol
 
 /// Two watches running the firmware's own recording service, two receiver sessions, one store.
-@Suite(.enabled(if: VirtualWatch.program != nil), .serialized)
+@Suite(.enabled(if: VirtualWatch.program != nil), .serialized, .timeLimit(.minutes(2)))
 struct TwoWatchRehearsalTests {
     /// 2026-12-26 18:00 UTC.
     static let start: Int64 = 1_798_308_000_000
@@ -54,61 +54,10 @@ struct TwoWatchRehearsalTests {
             try #require(watch.state.microphoneOn, "watch \(watch.number) is not recording: \(watch.log.suffix(6))")
         }
 
-        struct Account {
-            var stored: [HeardFrame: Int] = [:]
-            /// Frames whose place on the timeline is more than two seconds from when they were heard.
-            var misplaced: [(HeardFrame, Int64)] = []
-            /// Recordings with another watch's audio in them.
-            var mixed: [String] = []
-            var lossMs: [UInt8: Int64] = [:]
-        }
+        func account() async -> HeardAudio { await HeardAudio(in: store) }
 
-        func account(clockErrorsMs: [Int64] = [0, 0]) async -> Account {
-            var account = Account()
-            for meta in await store.listSegments() {
-                var watchesHeard = Set<UInt8>()
-                for frame in await store.readFrames(meta.segmentId) {
-                    guard let heard = HeardFrame(payload: frame.payload) else {
-                        Issue.record("a frame no watch sent, in \(meta.segmentId)")
-                        continue
-                    }
-                    watchesHeard.insert(heard.watch)
-                    account.stored[heard, default: 0] += 1
-                    let placed = meta.sampleClockAnchorMs + Int64(frame.sampleIndex / 16)
-                    let off = placed - (heard.capturedAtMs - 20)
-                    if abs(off) > 2_000 { account.misplaced.append((heard, off)) }
-                }
-                if watchesHeard.count > 1 { account.mixed.append(meta.segmentId) }
-                if let watch = watchesHeard.first {
-                    account.lossMs[watch, default: 0] += meta.gaps.reduce(0) {
-                        $0 + Int64($1.missingFrameCount) * 20
-                    }
-                    let own = watch == 1 ? nil : "w\(watch)"
-                    #expect(meta.watchId == own, "\(meta.segmentId) is filed under \(meta.watchId ?? "the first watch")")
-                }
-            }
-            return account
-        }
-
-        /// Everything a watch heard is stored once, apart from its newest `tail` frames, which may
-        /// still be on their way.
-        func expectAllStored(_ account: Account, tail: UInt32 = 100, sourceLocation: SourceLocation = #_sourceLocation) {
-            for watch in watches {
-                let numbers = Set(account.stored.keys.filter { $0.watch == watch.number }.map(\.number))
-                let due = watch.state.captured > tail ? watch.state.captured - tail : 0
-                let missing = (0..<due).filter { !numbers.contains($0) }
-                #expect(
-                    missing.isEmpty,
-                    "watch \(watch.number): \(missing.count) of \(due) frames not stored, from \(missing.first ?? 0)",
-                    sourceLocation: sourceLocation)
-            }
-            let twice = account.stored.filter { $0.value > 1 }
-            #expect(twice.isEmpty, "\(twice.count) frames stored more than once", sourceLocation: sourceLocation)
-            #expect(account.mixed.isEmpty, "mixed: \(account.mixed)", sourceLocation: sourceLocation)
-            #expect(
-                account.misplaced.isEmpty,
-                "\(account.misplaced.count) frames misplaced, the first by \(account.misplaced.first?.1 ?? 0) ms",
-                sourceLocation: sourceLocation)
+        func expectAllStored(_ audio: HeardAudio, sourceLocation: SourceLocation = #_sourceLocation) {
+            audio.expectAll(from: watches, sourceLocation: sourceLocation)
         }
     }
 
