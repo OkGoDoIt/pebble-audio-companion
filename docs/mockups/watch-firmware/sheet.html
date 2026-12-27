@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>One flow</title>
+<link rel="stylesheet" href="../two-watches/design.css"><link rel="stylesheet" href="design.css">
+<style>
+  body { margin: 0; background: #DDDDE3; color: #1C1C1E; font: 15px/20px -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  #sheet { width: max-content; padding: 28px; } h1 { font-size: 34px; line-height: 41px; margin: 0; } p { font-size: 20px; line-height: 27px; margin: 2px 0 18px; color: #5E5E64; }
+  h2 { font-size: 20px; line-height: 25px; margin: 24px 0 8px; } .r { display: flex; gap: 18px; } figure { margin: 0; } figcaption { font-size: 15px; line-height: 20px; margin-bottom: 6px; color: #5E5E64; }
+  .phone { border-radius: 30px; } .r { zoom: .8; }
+</style></head><body><div id="sheet"></div>
+<script src="../two-watches/screens.js"></script><script src="screens.js"></script><script>
+// sheet.html?f=B&t=dark&w=430: one direction, every screen.
+const q = new URLSearchParams(location.search), f = q.get('f') || 'A', F = FLOWS[f], o = { theme: q.get('t') || 'light', w: +(q.get('w') || 375) };
+const r = (ids) => `<div class="r">${ids.map((id) => `<figure><figcaption>${LABEL[id]}</figcaption>${flowPhone(f, id, o)}</figure>`).join('')}</div>`;
+document.getElementById('sheet').innerHTML = `<h1>${f === 'now' ? 'Now' : `${f} · ${F.name}`}</h1><p>${F.line}</p>${r(F.order)}${F.ask.length ? `<h2>If the watch hasn’t said which model it is</h2>${r(F.ask)}` : ''}`;
+</script></body></html>

@@ -256,6 +256,9 @@
       <div class="card" style="align-items:center">${mockRound(206)}${T('footnote c-meta', 'The prompt on the watch')}</div>` }),
   };
 
+  // The pieces, for mockups that build on these (../watch-firmware/).
+  window.KIT = { T, glyph, tile, obj, dot, sys, list, sheet, chev, check, spinner, looking, stateCard, mockRound, quiet: cQuiet, NAME, ADD };
+
   // ── Catalog ───────────────────────────────────────────────────────────────────────────────────
   window.DIRECTIONS = {
     A: { chosen: false, name: 'Side by side', line: 'Both watches are drawn as objects, always in the same place. The one recording has sound on its screen.', screens: A },

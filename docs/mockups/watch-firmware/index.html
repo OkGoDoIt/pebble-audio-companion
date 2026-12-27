@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Adding a watch that needs firmware</title>
+<link rel="stylesheet" href="../two-watches/design.css"><link rel="stylesheet" href="design.css">
+<style>
+  :root { --bg: #DDDDE3; --ink: #1C1C1E; --soft: #5E5E64; --line: rgba(60, 60, 67, .22); --card: #F2F2F7; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/22px -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  header { padding: 20px 20px 4px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+  h1 { font-size: 26px; line-height: 32px; margin: 0; } header p { margin: 2px 0 0; color: var(--soft); }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .seg { display: flex; background: rgba(60, 60, 67, .1); border-radius: 11px; padding: 2px; }
+  .seg button { font: 600 14px/18px inherit; font-family: inherit; min-height: 40px; padding: 0 14px; border: 0; border-radius: 9px; background: none; color: var(--ink); cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .14); }
+  main { display: flex; gap: 28px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 20px; padding: 14px 20px 28px; }
+  section { flex: none; scroll-snap-align: start; width: calc(375px * var(--z)); --z: .8; }
+  section h2 { font-size: 20px; line-height: 25px; margin: 0; } section > p { margin: 2px 0 10px; color: var(--soft); font-size: 14px; line-height: 19px; min-height: 38px; }
+  .hold { zoom: var(--z); } .hold .phone { border-radius: 34px; }
+  .after { display: flex; gap: 8px; margin-top: 10px; min-height: 44px; }
+  .after button { font: 600 14px/18px inherit; font-family: inherit; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: none; color: var(--ink); cursor: pointer; }
+  .after .event { background: #1C1C1E; color: #fff; border-color: #1C1C1E; }
+  @media (max-width: 600px) { section { --z: calc(min(100vw - 40px, 375px) / 375px); } @supports not (zoom: calc(1px / 1px)) { section { --z: .93; } } }
+  button:focus-visible { outline: 3px solid #5B5BD6; outline-offset: 2px; }
+</style></head><body>
+<header><div><h1>Adding a watch that needs firmware</h1><p>Tap through each one. The black buttons are things that happen outside the app.</p></div>
+  <div class="opts"><div class="seg" data-opt="asks"><button data-v="">The app knows the model</button><button data-v="1">It has to ask</button></div>
+    <div class="seg" data-opt="theme"><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div></header>
+<main></main>
+<script src="../two-watches/screens.js"></script><script src="screens.js"></script><script>
+const main = document.querySelector('main'), at = {}, opt = { asks: '', theme: 'light' };
+const first = (f) => (opt.asks && FLOWS[f].ask[0]) || FLOWS[f].order[0];
+main.innerHTML = Object.entries(FLOWS).map(([f, x]) => `<section data-f="${f}"><h2>${f === 'now' ? '' : f + ' · '}${x.name}</h2><p>${x.line}</p><div class="hold"></div><div class="after"></div></section>`).join('');
+const draw = (f) => {
+  const s = main.querySelector(`[data-f="${f}"]`), out = OUTSIDE[at[f]];
+  s.querySelector('.hold').innerHTML = flowPhone(f, at[f], { theme: opt.theme });
+  s.querySelector('.after').innerHTML = (out ? `<button class="event" data-go="${out[1]}">${out[0]}</button>` : '') + (at[f] !== first(f) ? '<button data-go="">Start Over</button>' : '');
+};
+const all = (reset) => { for (const f in FLOWS) { if (reset) at[f] = first(f); draw(f); } document.querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === opt[g.dataset.opt]))); };
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const g = b.closest('.seg'); if (g) { opt[g.dataset.opt] = b.dataset.v; return all(g.dataset.opt === 'asks'); }
+  const f = b.closest('section').dataset.f;
+  if (b.classList.contains('cancel') || b.dataset.go === '' || (at[f] === 'done' && b.classList.contains('primary'))) at[f] = first(f); else if (b.dataset.go) at[f] = b.dataset.go; else return;
+  draw(f);
+});
+all(true);
+</script></body></html>
