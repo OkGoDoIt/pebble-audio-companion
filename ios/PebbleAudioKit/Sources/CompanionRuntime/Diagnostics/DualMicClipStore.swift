@@ -23,7 +23,7 @@ public enum DualMicCondition: String, CaseIterable, Codable, Sendable, Identifia
             // All the watch will take: a passage is about 40 seconds of reading, and a slow
             // reader is not cut off. Done ends it early.
             ProtocolConstants.dualMicTestMaxSeconds
-        case .findMicrophones: 15
+        case .findMicrophones: 30
         }
     }
 
@@ -79,6 +79,8 @@ public struct DualMicClipInfo: Codable, Equatable, Sendable {
     public var crcOk: Bool
     public var startWallMs: UInt64
     public var watchFirmware: String?
+    /// Which model: each has its microphones in other places.
+    public var watchHardware: String?
     public var appBuild: String
 
     enum CodingKeys: String, CodingKey {
@@ -98,6 +100,7 @@ public struct DualMicClipInfo: Codable, Equatable, Sendable {
         case crcOk = "crc_ok"
         case startWallMs = "start_wall_ms"
         case watchFirmware = "watch_firmware"
+        case watchHardware = "watch_hardware"
         case appBuild = "app_build"
     }
 
@@ -120,6 +123,7 @@ public struct DualMicClipInfo: Codable, Equatable, Sendable {
         try c.encode(crcOk, forKey: .crcOk)
         try c.encode(startWallMs, forKey: .startWallMs)
         try c.encode(watchFirmware, forKey: .watchFirmware)
+        try c.encode(watchHardware, forKey: .watchHardware)
         try c.encode(appBuild, forKey: .appBuild)
     }
 
@@ -127,7 +131,7 @@ public struct DualMicClipInfo: Codable, Equatable, Sendable {
         clipId: UInt32, condition: DualMicCondition, passage: DualMicPassage?, channels: Int,
         sampleRateHz: Int, frames: Int, gainMdb: Int, droppedMs: Int, overruns: Int,
         endDetail: Int, crc32: UInt32, crcOk: Bool, startWallMs: UInt64, watchFirmware: String?,
-        appBuild: String
+        watchHardware: String? = nil, appBuild: String
     ) {
         self.clipId = clipId
         self.condition = condition.rawValue
@@ -144,6 +148,7 @@ public struct DualMicClipInfo: Codable, Equatable, Sendable {
         self.crcOk = crcOk
         self.startWallMs = startWallMs
         self.watchFirmware = watchFirmware
+        self.watchHardware = watchHardware
         self.appBuild = appBuild
     }
 }

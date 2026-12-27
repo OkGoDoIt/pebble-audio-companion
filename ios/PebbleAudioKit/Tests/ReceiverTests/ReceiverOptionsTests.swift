@@ -46,7 +46,7 @@ import WireProtocol
         + " captured=2500000 sent=2498500 silence=120000 backpressure=17 mic_s=50000"
         + " mic_drop_ms=0 mic_overruns=0 receiver_gone=3 bursts=0 burst_max_ms=0 hold_max_s=0"
         + " trial_sessions=12 trial_written_kib=9000 trial_verified_kib=17000 trial_bad_words=0"
-        + " battery=87"
+        + " battery=87 both_mics=0"
 
     @Test func optionsAskForStatsAfterAuthorizationFromAWatchThatOffersThem() async {
         let fx = FakeSinkSession()
@@ -70,6 +70,38 @@ import WireProtocol
         #expect(options(fx).count == 1)
     }
 
+    // A watch that can record both microphones is asked to, and each frame reaches storage as the
+    // recording and what the second microphone heard. The rest of the session sees one stream.
+    @Test func bothMicrophonesAreAskedForAndStoredApart() async throws {
+        let fx = FakeSinkSession()
+        fx.link.infoBytes = FakeAudioGattLink.defaultInfo(
+            watchCapabilities: ProtocolConstants.capabilityReceiverOptions
+                | ProtocolConstants.capabilitySecondMic
+        ).encode()
+        await fx.authorize()
+        #expect(await fx.waitUntil { !options(fx).isEmpty })
+        #expect(options(fx).first?.features == 0x7)
+
+        func speex(_ fill: UInt8) -> [UInt8] {
+            var bytes = [UInt8](repeating: fill, count: 42)
+            (bytes[0], bytes[37]) = (0b0010_1000, 0b1001)
+            return bytes
+        }
+        fx.link.pushData(StreamStart(
+            protocolVersion: 1, streamId: streamId, codecIdRaw: 1, channels: 1, frameSamples: 320,
+            sampleRateHz: 16000, bitRateBps: 16_800, frameDurationMs: 20,
+            startTimeMs: 1_781_000_000_000, startMonotonicMs: 1, flags: 0))
+        fx.link.pushData(StreamData(
+            streamId: streamId, firstSequence: 0, firstSampleIndex: 0, flags: 0,
+            frames: [speex(1) + speex(2), speex(3)]))
+        #expect(await fx.waitUntil { !fx.sink.appends.isEmpty })
+        #expect(fx.sink.appends.flatMap { $0 } == [
+            SegmentFrame(sequence: 0, sampleIndex: 0, payload: speex(1), secondPayload: speex(2)),
+            SegmentFrame(sequence: 1, sampleIndex: 320, payload: speex(3)),
+        ])
+        #expect(fx.sink.gaps.isEmpty)
+    }
+
     @Test func aWatchWithoutTheCapabilityIsNeverSentOptions() async {
         let fx = FakeSinkSession()
         await fx.authorize()
@@ -79,7 +111,7 @@ import WireProtocol
         #expect(optionLines(fx).isEmpty)
     }
 
-    // Unanswered: one line, no retry, and the session carries on. The keepalive allows two
+    // Unanswered: one line, no retry for a minute, and the session carries on. The keepalive allows two
     // unanswered pings before rebuilding the link; if the options' silence counted as one, the
     // first unanswered ping below would rebuild it.
     @Test func anUnansweredOptionsRequestIsHarmless() async {
@@ -89,7 +121,7 @@ import WireProtocol
         #expect(await fx.waitUntil { !options(fx).isEmpty })
 
         await fx.clock.advance(by: 9_500)
-        #expect(options(fx).count == 1, "never retried")
+        #expect(options(fx).count == 1, "not at once")
         #expect(optionLines(fx) == ["receiver options (features=0x3 hold_s=0) not acknowledged by the watch"])
         let pings = fx.link.controlWrites.filter { $0.first == UInt8(MessageId.receiverHealth) }
         #expect(pings.count == 1, "one keepalive ping went unanswered in the window")
@@ -107,6 +139,34 @@ import WireProtocol
         fx.link.pushControl(Ack(requestToken: request?.requestToken ?? -1, statusRaw: 0))
         await fx.clock.settle()
         #expect(await pause.value)
+    }
+
+    // A watch that has just restarted has forgotten the second microphone, so the request has to
+    // reach it; one that never answers is not asked for ever.
+    @Test func anUnansweredOptionsRequestIsAskedAgainAFewTimes() async {
+        func session(answeringThe answered: Int?) async -> Int {
+            let fx = FakeSinkSession()
+            withOptionsCapability(fx)
+            await fx.authorize()
+            #expect(await fx.waitUntil { !options(fx).isEmpty })
+            for _ in 0..<80 {
+                let sent = options(fx)
+                if sent.count == answered {
+                    fx.link.pushControl(Ack(requestToken: sent.last?.requestToken ?? -1, statusRaw: 0))
+                }
+                // Everything else is answered, so only the options are in question
+                for write in fx.link.controlWrites.suffix(2) {
+                    if case .decoded(let m) = AudioCompanionProtocol.decodeControlIn(write),
+                        let ping = m as? ReceiverHealth {
+                        fx.link.pushControl(Ack(requestToken: ping.requestToken, statusRaw: 0))
+                    }
+                }
+                await fx.clock.advance(by: 5_000)
+            }
+            return options(fx).count
+        }
+        #expect(await session(answeringThe: 2) == 2)
+        #expect(await session(answeringThe: nil) == 4)
     }
 
     @Test func aRefusedOptionsRequestIsLoggedOnce() async {

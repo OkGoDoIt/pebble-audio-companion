@@ -325,7 +325,8 @@ final class AppComposition {
                 transcripts.loadSpeechTimings(segmentId)?.compactMap {
                     $0.endMs > $0.startMs ? $0.startMs..<$0.endMs : nil
                 }
-            })
+            },
+            watchInUse: { watchUse.timeline.watch(atMs: nowMs()) })
         self.voiceRecognition = voiceRecognition
 
         let coldStorage = ColdAudioTier(
@@ -1393,6 +1394,7 @@ final class AppComposition {
             watchFirmware: {
                 receiver.watchFirmwareRevision.value ?? receiver.watchInfo.value?.fwVersionText
             },
+            watchHardware: { receiver.watchHardware.value.revision },
             appBuild: "\(BuildInfo.gitRevision) \(BuildInfo.builtAtISO8601)",
             keepAwake: { [workInFlight] in
                 micTestAwake.renew()

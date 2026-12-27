@@ -230,6 +230,7 @@ public enum HistoryDayBuilder {
         case .lowBattery?: return .watchBattery
         case .codecError?: return .watchAudioFault
         case .transportReset?: return .connectionReset
+        case .watchBusy?: return .watchBusy
         // Neither is loss (`GapClassifier`), so neither can explain a missing minute.
         case .powerSave?, .silenceSuppressed?, nil: return nil
         }

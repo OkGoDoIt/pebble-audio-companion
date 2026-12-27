@@ -233,6 +233,7 @@ private extension HistoryDay {
         #expect(HistoryDayBuilder.lossCause(of: gap(at: 0, seconds: 1, reason: .userDisabled)) == .stoppedOnWatch)
         #expect(HistoryDayBuilder.lossCause(of: gap(at: 0, seconds: 1, reason: .lowBattery)) == .watchBattery)
         #expect(HistoryDayBuilder.lossCause(of: gap(at: 0, seconds: 1, reason: .codecError)) == .watchAudioFault)
+        #expect(HistoryDayBuilder.lossCause(of: gap(at: 0, seconds: 1, reason: .watchBusy)) == .watchBusy)
         #expect(HistoryDayBuilder.lossCause(of: gap(at: 0, seconds: 1, reason: .powerSave)) == nil)
     }
 

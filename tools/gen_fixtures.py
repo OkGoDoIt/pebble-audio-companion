@@ -177,9 +177,10 @@ def moment_mark(mark_id, flags, stream_id, sample_index, wall_ms) -> bytes:
         "<BBBBIQQ", MSG_MOMENT_MARK, mark_id, flags, 0, stream_id, sample_index, wall_ms)
 
 
-# Receiver options, watch statistics and stream time (Sections 4.7-4.9)
+# Receiver options, watch statistics and stream time (Section 4.8)
 RECEIVER_OPTIONS_FEATURE_WATCH_STATS = 0x1
 RECEIVER_OPTIONS_FEATURE_STREAM_TIME = 0x2
+RECEIVER_OPTIONS_FEATURE_SECOND_MIC = 1 << 2
 
 
 def receiver_options(token, features, max_hold_seconds) -> bytes:
@@ -231,7 +232,7 @@ def stream_time(stream_id, sequence, sample_index, wall_ms, flags=0) -> bytes:
     return struct.pack("<BIIQQB", MSG_STREAM_TIME, stream_id, sequence, sample_index, wall_ms, flags)
 
 
-# Presence: which watch is being used (Section 4.9)
+# Presence: which watch is being used (Section 4.10)
 PRESENCE_NEVER = 0xFFFFFFFF
 PRESENCE_FLAG_EXTERNAL_POWER = 0x1
 PRESENCE_FLAG_IN_MOTION = 0x2
@@ -471,6 +472,15 @@ def frame_payload(seq: int, length: int) -> bytes:
         state = (state * 1103515245 + 12345) & 0xFFFFFFFF
         out.append((state >> 16) & 0xFF)
     return bytes(out)
+
+
+def speex_frame(fill: int) -> bytes:
+    """The shape of a 16.8 kbps wideband Speex frame: its mode bits, narrowband mode 5 (300 bits)
+    and wideband mode 1 (36 bits), over filler. Not decodable audio."""
+    bits = [fill >> (i % 8) & 1 for i in range(336)]
+    bits[0:5] = [0, 0, 1, 0, 1]
+    bits[300:304] = [1, 0, 0, 1]
+    return bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, 336, 8))
 
 
 def stream_data(stream_id, first_sequence, first_sample_index, frames, flags=0) -> bytes:
@@ -1255,6 +1265,19 @@ def build_fixtures():
         "Receiver understands STREAM_TIME and lets the watch hold audio for up to five minutes",
     )
     add(
+        "receiver_options_second_mic",
+        receiver_options(
+            0x33,
+            RECEIVER_OPTIONS_FEATURE_WATCH_STATS | RECEIVER_OPTIONS_FEATURE_STREAM_TIME
+            | RECEIVER_OPTIONS_FEATURE_SECOND_MIC,
+            300,
+        ),
+        "control_in",
+        "parse",
+        {"request_token": 0x33, "features": 0x7, "max_hold_seconds": 300},
+        "Receiver also asks for the second microphone",
+    )
+    add(
         "receiver_options_truncated",
         receiver_options(
             0x32,
@@ -1569,6 +1592,18 @@ def build_fixtures():
         "Typical MTU-sized batch of 8 variable-length frames",
     )
     add(
+        "stream_data_second_mic",
+        stream_data(
+            0x5EED0001, 1600, 512_000,
+            [speex_frame(1) + speex_frame(2), speex_frame(3)],
+        ),
+        "data",
+        "parse",
+        {"stream_id": 0x5EED0001, "first_sequence": 1600, "first_sample_index": 512_000,
+         "frame_count": 2, "frame_lengths": [84, 42]},
+        "Two frames at 16.8 kbps: the first carries both microphones, the second one alone",
+    )
+    add(
         "ptt_audio_2frames",
         ptt_audio(7, 0, [frame_payload(0, 25), frame_payload(1, 27)]),
         "data",
@@ -1674,7 +1709,7 @@ def build_fixtures():
     gap_reasons = {
         1: "spool_overflow", 2: "mic_conflict", 3: "user_disabled",
         4: "low_battery", 5: "codec_error", 6: "transport_reset",
-        7: "power_save", 8: "silence_suppressed",
+        7: "power_save", 8: "silence_suppressed", 9: "watch_busy",
     }
     for reason, label in gap_reasons.items():
         add(

@@ -22,8 +22,12 @@ struct HeardFrame: Hashable {
     /// The watch's running count of frames, never repeated, across restarts too.
     let number: UInt32
 
-    init?(payload: [UInt8]) {
-        guard payload.count >= 16, payload[0] == 0x56, payload[1] == 0x57 else { return nil }
+    /// `second`: what the second microphone heard. A watch that records both sends real frames'
+    /// mode bits in front, which is what the two are told apart by; an older one does not.
+    init?(payload entry: [UInt8], second: Bool = false) {
+        let payload = entry.first == 0x20 ? Array(entry.dropFirst()) : entry
+        guard payload.count >= 16, payload[0] == 0x56, payload[1] == (second ? 0x32 : 0x57)
+        else { return nil }
         watch = payload[2]
         restarts = payload[3]
         capturedAtMs = payload[4..<12].reversed().reduce(0) { $0 << 8 | Int64($1) }
@@ -45,6 +49,13 @@ final class VirtualWatch {
 
     let number: UInt8
     private(set) var state = State()
+    /// Its firmware can record both microphones, and says so.
+    var recordsBothMicrophones: Bool {
+        guard case .decoded(let message) = AudioCompanionProtocol.decodeInfo(link.infoBytes),
+            let info = message as? InfoSnapshot
+        else { return false }
+        return info.watchCapabilities & ProtocolConstants.capabilitySecondMic != 0
+    }
     /// Whether Quiet Time is on for the phone's sake.
     private(set) var phoneFocus = false
     private(set) var askedForConsent = 0

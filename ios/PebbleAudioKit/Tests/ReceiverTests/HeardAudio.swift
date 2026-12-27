@@ -11,6 +11,10 @@ struct HeardAudio {
     private(set) var misplaced: [(HeardFrame, Int64)] = []
     /// Recordings with more than one watch's audio in them.
     private(set) var mixed: [String] = []
+    /// Frames with what the second microphone heard in the same 20 ms.
+    private(set) var withSecond: Set<HeardFrame> = []
+    /// Frames beside which something else is stored.
+    private(set) var mismatched: [HeardFrame] = []
     /// Audio recorded as lost, by watch.
     private(set) var lostMs: [UInt8: Int64] = [:]
 
@@ -25,6 +29,13 @@ struct HeardAudio {
                 }
                 watches.insert(heard.watch)
                 stored[heard, default: 0] += 1
+                if !frame.secondPayload.isEmpty {
+                    if HeardFrame(payload: frame.secondPayload, second: true) == heard {
+                        withSecond.insert(heard)
+                    } else {
+                        mismatched.append(heard)
+                    }
+                }
                 let placed = meta.sampleClockAnchorMs + Int64(frame.sampleIndex / 16)
                 let off = placed - (heard.capturedAtMs - (clockErrorsMs[heard.watch] ?? 0) - 20)
                 if abs(off) > 2_000 { misplaced.append((heard, off)) }
@@ -58,9 +69,31 @@ struct HeardAudio {
         #expect(twice.isEmpty, "\(twice.count) frames stored more than once", sourceLocation: sourceLocation)
         #expect(mixed.isEmpty, "mixed: \(mixed)", sourceLocation: sourceLocation)
         #expect(
+            mismatched.isEmpty, "\(mismatched.count) frames beside another moment's second microphone",
+            sourceLocation: sourceLocation)
+        #expect(
             misplaced.isEmpty,
             "\(misplaced.count) frames misplaced, the first by \(misplaced.first?.1 ?? 0) ms",
             sourceLocation: sourceLocation)
+    }
+
+    /// The second microphone is there all along, but for the start of a recording, before the phone
+    /// has asked for it. A watch that cannot record it has none.
+    func expectBothMicrophones(
+        from watches: [VirtualWatch], sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        for watch in watches {
+            let all = stored.keys.filter { $0.watch == watch.number }.count
+            let both = withSecond.filter { $0.watch == watch.number }.count
+            if watch.recordsBothMicrophones {
+                #expect(
+                    all - both <= all / 20 + 100,
+                    "watch \(watch.number): \(both) of \(all) frames have the second microphone",
+                    sourceLocation: sourceLocation)
+            } else {
+                #expect(both == 0, sourceLocation: sourceLocation)
+            }
+        }
     }
 
     /// Between these two times one watch or another heard everything: no stretch longer than a

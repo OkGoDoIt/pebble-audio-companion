@@ -30,6 +30,8 @@ public enum GapReason: UInt8, CaseIterable, Sendable {
     case transportReset = 0x06
     case powerSave = 0x07
     case silenceSuppressed = 0x08
+    /// The watch was doing something else, which comes before recording.
+    case watchBusy = 0x09
 
     /// True when the "gap" is audio the watch intentionally skipped because it was below the
     /// voice-activity threshold. This is known silence reported to save Bluetooth/battery, not

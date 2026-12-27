@@ -62,7 +62,7 @@ A fixed 20-byte snapshot:
 | 4 | 1 | `codec_bitmap` | bit0 = Speex wideband |
 | 5 | 1 | `flags` | bit0 = a receiver authorization exists, bit1 = enabled pref on, bit2 = consent prompt pending, bit3 = `send_backpressure_events` is meaningful |
 | 6 | 2 | `reserved0` | 0 |
-| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6), bit7 phone Focus (4.7), bit8 receiver options (4.8), bit9 two-microphone test (4.9); other bits 0 |
+| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6), bit7 phone Focus (4.7), bit8 receiver options (4.8), bit9 two-microphone test (4.9), bit10 presence (4.10), bit11 second microphone (5.1); other bits 0 |
 | 12 | 4 | `fw_version_packed` | `(major << 24) \| (minor << 16) \| patch`, diagnostics only |
 | 16 | 4 | `send_backpressure_events` | notifications the transport refused since service init; 0 unless `flags` bit3 is set |
 
@@ -103,8 +103,8 @@ flight; the watch answers every request with a response notification carrying th
 | `0x0F` | `MOMENT_SAVED` | 11 |
 | `0x10` | `PHONE_FOCUS_STATE` | 3 (Section 4.7) |
 | `0x11` | `RECEIVER_OPTIONS` | 10 (Section 4.8) |
-| `0x13` | `PRESENCE_REQUEST` | 3 (Section 4.9) |
 | `0x12` | `DUAL_MIC_TEST` | 16 (Section 4.9) |
+| `0x13` | `PRESENCE_REQUEST` | 3 (Section 4.10) |
 
 `AUTH_REQUEST` (`0x01`):
 
@@ -170,8 +170,8 @@ already on, the watch may return `ACK(ok)` immediately.
 | `0x4A` | `WATCH_ACTION_RESULT` | 4 |
 | `0x4B` | `MOMENT_MARK` | 24 |
 | `0x4C` | `WATCH_STATS` | 104 for `stats_version` 1 (Section 4.8) |
-| `0x4E` | `WATCH_PRESENCE` | 18 for `presence_version` 1 (Section 4.9) |
 | `0x4D` | `DUAL_MIC_STATE` | 40 (Section 4.9) |
+| `0x4E` | `WATCH_PRESENCE` | 18 for `presence_version` 1 (Section 4.10) |
 
 `AUTH_RESULT` (`0x41`): `u8 msg_id`, `u8 request_token`, `u8 status`, `u8 granted_proto_version`.
 Status: 0 ok, 1 pending-user-consent, 2 denied-mismatch, 3 denied-disabled, 4 invalid.
@@ -519,8 +519,9 @@ never sends `RECEIVER_OPTIONS` behaves exactly as before, whichever side is olde
 
 `features` bit0 (`0x1`, `WATCH_STATS`): send this receiver `WATCH_STATS`. Bit1 (`0x2`,
 `STREAM_TIME`): the receiver understands `STREAM_TIME` and places audio by it; the watch may only
-hold audio for a receiver that sets this bit. Other bits are reserved: senders write 0, the watch
-ignores them.
+hold audio for a receiver that sets this bit. Bit2 (`0x4`, `SECOND_MIC`): record the second
+microphone too (Section 5.1); set only for a watch whose `watch_capabilities` has bit 11. Other
+bits are reserved: senders write 0, the watch ignores them.
 
 `max_hold_seconds`: 0 means send audio as it is captured (the default for a session that never
 sends this message). Above 0, the watch may hold audio for up to that many seconds before sending
@@ -586,7 +587,8 @@ only to a session that set `features` bit0.
 
 `flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
 after a fault restart; bit3 microphone capturing for the recording; bit4 held delivery is in
-effect (holding, or a burst between holds); bit5 memory trial switched on. Other bits reserved.
+effect (holding, or a burst between holds); bit5 memory trial switched on; bit6 the second
+microphone is being recorded too (Section 5.1). Other bits reserved.
 
 `reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
 began. Receivers log unknown values as numbers.
@@ -620,56 +622,6 @@ receiver then places the audio by arrival time, as it does without this message.
 
 A watch with room to hold minutes of audio (its spool in external RAM) does so only for a
 receiver that set bit1, since audio placed by arrival would be filed at the wrong time.
-
-### 4.9 Presence: which watch is being used
-
-For a receiver with more than one watch. Each watch says what it has seen of being used; which
-one to record from is the receiver's decision. A receiver with one watch has no reason to ask,
-and until it is asked a watch does none of this.
-
-Info `watch_capabilities` bit 10 (`0x00000400`, `PRESENCE`): the watch understands
-`PRESENCE_REQUEST`. A receiver sends it only to a watch that sets this bit. Ids `0x12` and
-`0x4D`, and capability bit 9, are reserved for two-microphone capture.
-
-`PRESENCE_REQUEST` (`0x13`, phone → watch, 3 bytes): `u8 msg_id`, `u8 request_token`, `u8 mode`.
-
-| mode | meaning |
-|---|---|
-| 0 | send one `WATCH_PRESENCE` now; changes go on as they were |
-| 1 | send one now, and one at each change, for this session |
-| 2 | send one now, and stop sending changes |
-
-The watch answers with `ACK` (ok, or rejected for another mode), then the `WATCH_PRESENCE`, or
-with `ERROR` unauthorized if the session is not authorized. Sending changes belongs to the
-session, like the receiver options: it ends when the link drops, when Control is unsubscribed,
-and when the receiver is revoked.
-
-`WATCH_PRESENCE` (`0x4E`, watch → phone, 18 bytes for `presence_version` 1):
-
-| offset | size | field |
-|---|---|---|
-| 0 | 1 | msg_id = 0x4E |
-| 1 | 1 | `presence_version` = 1 |
-| 2 | 1 | `reason` — 0 requested, 1 external power came or went, 2 started moving, 3 came to rest, 4 a button was pressed |
-| 3 | 1 | `flags` — bit0 on external power, bit1 in motion, bit2 motion is known |
-| 4 | 1 | `hw_platform` — the board, as in the firmware's metadata |
-| 5 | 1 | `battery_percent` |
-| 6 | 4 | `seconds_since_motion` |
-| 10 | 4 | `seconds_since_button` |
-| 14 | 4 | `seconds_since_power_change` |
-
-The three ages are `0xFFFFFFFF` for something that has not happened since the watch began to
-look, which is at the first `PRESENCE_REQUEST` after it starts. They are ages, not times, so the
-watches' clocks do not have to agree.
-
-The watch compares its position once a minute with the one a minute before. Two checks in a row
-that moved put it in motion, and three in a row that did not put it at rest; `seconds_since_motion`
-counts from the last check that moved, even a single one. A check made within 5 s of the watch
-vibrating is dropped, since a notification shakes every watch it reaches. Until two checks have
-been compared, bit2 is clear and bit1 means nothing. Button presses are reported at most once a
-minute. A change the link could not take is sent with the next check.
-
-A decoder requires at least 18 bytes for `presence_version` 1 and ignores any beyond.
 
 ### 4.9 Two-microphone test
 
@@ -733,6 +685,55 @@ watch shows its microphone banner meanwhile. A clip outlives a dropped link. It 
 minutes after it was last read, when background audio is switched off, and when the receiver is
 revoked.
 
+### 4.10 Presence: which watch is being used
+
+For a receiver with more than one watch. Each watch says what it has seen of being used; which
+one to record from is the receiver's decision. A receiver with one watch has no reason to ask,
+and until it is asked a watch does none of this.
+
+Info `watch_capabilities` bit 10 (`0x00000400`, `PRESENCE`): the watch understands
+`PRESENCE_REQUEST`. A receiver sends it only to a watch that sets this bit.
+
+`PRESENCE_REQUEST` (`0x13`, phone → watch, 3 bytes): `u8 msg_id`, `u8 request_token`, `u8 mode`.
+
+| mode | meaning |
+|---|---|
+| 0 | send one `WATCH_PRESENCE` now; changes go on as they were |
+| 1 | send one now, and one at each change, for this session |
+| 2 | send one now, and stop sending changes |
+
+The watch answers with `ACK` (ok, or rejected for another mode), then the `WATCH_PRESENCE`, or
+with `ERROR` unauthorized if the session is not authorized. Sending changes belongs to the
+session, like the receiver options: it ends when the link drops, when Control is unsubscribed,
+and when the receiver is revoked.
+
+`WATCH_PRESENCE` (`0x4E`, watch → phone, 18 bytes for `presence_version` 1):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x4E |
+| 1 | 1 | `presence_version` = 1 |
+| 2 | 1 | `reason` — 0 requested, 1 external power came or went, 2 started moving, 3 came to rest, 4 a button was pressed |
+| 3 | 1 | `flags` — bit0 on external power, bit1 in motion, bit2 motion is known |
+| 4 | 1 | `hw_platform` — the board, as in the firmware's metadata |
+| 5 | 1 | `battery_percent` |
+| 6 | 4 | `seconds_since_motion` |
+| 10 | 4 | `seconds_since_button` |
+| 14 | 4 | `seconds_since_power_change` |
+
+The three ages are `0xFFFFFFFF` for something that has not happened since the watch began to
+look, which is at the first `PRESENCE_REQUEST` after it starts. They are ages, not times, so the
+watches' clocks do not have to agree.
+
+The watch compares its position once a minute with the one a minute before. Two checks in a row
+that moved put it in motion, and three in a row that did not put it at rest; `seconds_since_motion`
+counts from the last check that moved, even a single one. A check made within 5 s of the watch
+vibrating is dropped, since a notification shakes every watch it reaches. Until two checks have
+been compared, bit2 is clear and bit1 means nothing. Button presses are reported at most once a
+minute. A change the link could not take is sent with the next check.
+
+A decoder requires at least 18 bytes for `presence_version` 1 and ignores any beyond.
+
 ## 5. Data Channel
 
 One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
@@ -758,7 +759,7 @@ One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
 | 7 | 1 | `channels` (1) |
 | 8 | 2 | `frame_samples` (320) |
 | 10 | 4 | `sample_rate_hz` (16000) |
-| 14 | 4 | `bit_rate_bps` (9800) |
+| 14 | 4 | `bit_rate_bps` — the encoder's rate: 16800, or 9800 from older firmware |
 | 18 | 2 | `frame_duration_ms` (20) |
 | 20 | 8 | `start_time_ms` — watch wall clock at stream birth, UTC ms |
 | 28 | 8 | `start_monotonic_ms` — watch monotonic ms at stream birth |
@@ -814,6 +815,35 @@ Sequence semantics: `sequence` increments per encoded frame within a stream, sta
 `sample_index` is the cumulative count of 16 kHz samples since stream start, advancing by
 `frame_samples` per delivered frame and by the estimated missed sample count across gaps.
 
+### 5.1 The second microphone
+
+Info `watch_capabilities` bit 11 (`0x00000800`, `SECOND_MIC`): the watch can record its second
+microphone beside the first, for a receiver that sets `RECEIVER_OPTIONS` `features` bit2. The watch
+keeps doing so while that receiver is out of reach, until options without the bit or a forgotten
+receiver end it. Turning it on or off while recording restarts the microphone, which the stream
+reports as a `STREAM_GAP` (mic conflict) for as long as it took.
+
+A frame entry then carries both: the first microphone's Speex frame, padded to a whole byte as
+always, followed directly by the second's. `length` is that of the two together. They cover the
+same 20 ms, under one sequence number and one sample index, so gaps, resends and checkpoints always
+apply to both. The first is the recording, the microphone every other stream carries; the second is
+extra. `STREAM_START` does not change (`channels` stays 1).
+
+Any frame may carry the first alone, and a receiver decides frame by frame. The watch leaves the
+second out while its spool is on the heap or past 60 % full, while the receiver is away and the
+first may need the rest of the spool, while it is too busy to encode both, and while it is short of
+memory. Quiet is judged on the first microphone and skips both.
+
+A Speex wideband frame states its own size, which is how the two are told apart. From its first
+bit, most significant first: one 0 bit, then 4 bits of narrowband mode; the narrowband part is
+43, 119, 160, 220, 300, 364, 492 or 79 bits for modes 1 to 8, those 5 included. Then one 1 bit and
+3 bits of wideband mode; the wideband part is 4, 36, 112, 192 or 352 bits for modes 0 to 4, those 4
+included. The frame is the two parts, rounded up to a whole byte: 42 bytes at 16.8 kbps, 25 at
+9.8 kbps. The entry holds a second frame only when a whole one, by the same rule, fills the rest
+exactly. Anything else after the first frame is not a second one, and the entry is the first's.
+
+A receiver that only decodes the first Speex frame of an entry hears the first microphone.
+
 ## 6. Authorization And Session Flow
 
 1. Phone subscribes to Control, reads Info.
@@ -865,7 +895,12 @@ Codec ids: `0x01` Speex wideband, `0x02` PCM16 debug, `0x03` Opus (reserved), `0
 
 Gap reasons: `0x01` spool overflow, `0x02` mic conflict, `0x03` user disabled,
 `0x04` low battery, `0x05` codec error, `0x06` transport reset, `0x07` power save,
-`0x08` silence suppressed.
+`0x08` silence suppressed, `0x09` watch busy.
+
+Watch busy is audio lost because the watch was doing something else, which comes before recording.
+It can happen many times a second, so the watch adds such losses up and reports them at most every
+30 s: the first where it happened, those after it together, up to 30 s late. The missing time is
+exact.
 
 Stop reasons: `0x01` user disabled, `0x02` policy, `0x03` error, `0x04` shutdown.
 

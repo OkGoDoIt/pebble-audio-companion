@@ -106,6 +106,7 @@ struct SwapRehearsalTests {
         try await r.pass(60_000)
         let audio = await r.audio()
         audio.expectAll(from: r.both)
+        audio.expectBothMicrophones(from: r.both)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 
@@ -124,6 +125,7 @@ struct SwapRehearsalTests {
         #expect(r.now > changedAt)
         let audio = await r.audio()
         audio.expectAll(from: r.both)
+        audio.expectBothMicrophones(from: r.both)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 
@@ -205,7 +207,8 @@ struct SwapRehearsalTests {
         #expect(stub <= 150, "it recorded \(stub * 20) ms before it was parked again")
         let audio = await r.audio()
         audio.expectAll(from: r.both)
-        #expect((audio.lostMs[1] ?? 0) == 0)
+        // But for the frame it takes the watch in use to start again with both microphones.
+        #expect((audio.lostMs[1] ?? 0) <= 20)
     }
 
     @Test("a change of mind before the new watch has begun leaves the first one recording")

@@ -1,13 +1,16 @@
 """python -m pytest tools/dual_mic -q   (or run the file). Known sounds in, known answers out."""
 import sys
+import wave
 from pathlib import Path
 
 import numpy as np
 from scipy.signal import butter, sosfilt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check
 import compare
 import fuse
+import recordings
 import simulate
 import speex_lab
 
@@ -66,6 +69,32 @@ def test_delay_is_found_with_its_sign():
         assert abs(fuse.gcc_lag(spec, fuse.speech_mask(spec)) - delay) < 0.25
 
 
+def _saved(folder, pair):
+    pair = pair.copy()
+    pair[:480] = 32000 * np.exp(-np.arange(480) / 120)[:, None]  # the pop reaches both microphones at once
+    with wave.open(str(folder / "clip.wav"), "wb") as w:
+        w.setparams((2, 2, FS, 0, "NONE", ""))
+        w.writeframes(np.round(pair).clip(-32768, 32767).astype("<i2").tobytes())
+    return check.read(folder / "clip.wav")
+
+
+def test_the_pop_a_clip_opens_with_is_left_out(tmp_path):
+    rng = np.random.default_rng(5)
+    voice = _talker(rng) * 300
+    hiss = rng.standard_normal((len(voice), 2)) * 3
+    heard = _saved(tmp_path, np.stack([voice, _delayed(voice, 1.5)], -1) + hiss)
+    assert np.abs(heard).max() < 10000
+    assert abs(check.describe(heard)["lag"] - 1.5) < 0.2
+
+    knocks = hiss.copy()
+    for at, louder in ((2 * FS, 0), (4 * FS, 1)):
+        knock = rng.standard_normal(320) * np.exp(-np.arange(320) / 60) * 2000
+        knocks[at : at + 320] += knock[:, None] * np.where(np.arange(2) == louder, 1, 0.3)
+    found = check.taps(_saved(tmp_path, knocks))
+    assert [round(at) for at, _ in found] == [2, 4]
+    assert found[0][1] > 5 and found[1][1] < -5
+
+
 def test_combining_two_microphones_beats_either():
     gain = {}
     for kind in ("separate", "diffuse", "direction"):
@@ -109,6 +138,22 @@ def test_the_watch_codec_keeps_length_and_level():
     plain = speex_lab.boosted(speech[:, 0])
     assert len(coded) == len(plain)
     assert 0.5 < coded.std() / plain.std() < 1.5
+
+
+def test_a_stored_recording_comes_back_as_two_channels(tmp_path):
+    fixtures = Path(recordings.__file__).resolve().parents[2] / "spec/fixtures"
+    sent = (fixtures / "stream_data_second_mic.bin").read_bytes()[20:]
+    entries = [sent[2:86], sent[88:130]]
+    assert [tuple(map(len, recordings.split(e))) for e in entries] == [(42, 42), (42, 0)]
+    # Out of order on disk, as a refilled gap is, and cut short at the end
+    log = b"".join(recordings.RECORD.pack(n, n * 320, len(entries[n])) + entries[n] for n in (1, 0))
+    (tmp_path / "a.spxlog").write_bytes(log + log[:30])
+    pairs = recordings.read(tmp_path / "a.spxlog")
+    assert pairs == [recordings.split(e) for e in entries]
+    recordings.write(pairs, tmp_path / "a.wav")
+    with wave.open(str(tmp_path / "a.wav")) as w:
+        assert (w.getnchannels(), w.getnframes()) == (2, 640)
+        assert not np.frombuffer(w.readframes(640), "<i2").reshape(-1, 2)[320:, 1].any()
 
 
 def test_voting_keeps_what_most_transcripts_say():

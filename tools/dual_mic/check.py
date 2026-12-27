@@ -16,13 +16,15 @@ from scipy.signal import butter, coherence, sosfiltfilt
 import fuse
 
 FS = 16000
+START_POP = FS // 10  # the microphones power up with a full-scale pop, about 30 ms long
 
 
 def read(path):
+    """A clip's two channels, without the pop it opens with: louder than any voice, it decides the delay by itself."""
     with wave.open(str(path)) as w:
         if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (2, 2, FS):
             raise SystemExit(f"{path} is not a 16 kHz two-microphone clip")
-        return np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)
+        return np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)[START_POP:]
 
 
 def dbfs(x, percent):
@@ -73,7 +75,7 @@ def taps(pcm):
         if energy[at] > limit:
             window = x[max(0, at - 160) : at + 800]
             peak = np.abs(window).max(0)
-            found.append((at / FS, 20 * np.log10((peak[0] + 1) / (peak[1] + 1))))
+            found.append(((at + START_POP) / FS, 20 * np.log10((peak[0] + 1) / (peak[1] + 1))))
             at += int(0.25 * FS)
         at += 1
     return found

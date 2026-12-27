@@ -20,7 +20,6 @@ import json
 import os
 import pickle
 import time
-import wave
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -28,6 +27,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
 import numpy as np
 
+import check
 import fuse
 import speex_lab
 
@@ -51,11 +51,14 @@ def load(path):
         if info.get("crc_ok") is False or info.get("dropped_ms") or info.get("overruns"):
             print(f"left out {note.stem}: audio is missing or damaged")
             continue
-        with wave.open(str(sound)) as w:
-            assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (2, 2, 16000), sound
-            pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)
         clips.append(
-            dict(id=note.stem, condition=info["condition"], speaker=note.stem, pcm=pcm, reference=info["reference_text"])
+            dict(
+                id=note.stem,
+                condition=info["condition"],
+                speaker=note.stem,
+                pcm=check.read(sound),
+                reference=info["reference_text"],
+            )
         )
     return clips
 

@@ -183,7 +183,7 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .testTarget(
-            name: "AudioCodecTests", dependencies: ["AudioCodec"],
+            name: "AudioCodecTests", dependencies: ["AudioCodec", "WireProtocol"],
             resources: [.copy("Fixtures")], swiftSettings: swiftSettings
         ),
         .testTarget(name: "IntelligenceTests", dependencies: ["Intelligence"], swiftSettings: swiftSettings),

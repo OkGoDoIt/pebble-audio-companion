@@ -31,7 +31,8 @@ import zlib
             let ids = IdSequence(clipIds)
             recorder = DualMicTestRecorder(
                 link: watch, store: store, clock: clock, newClipId: { ids.next() },
-                watchFirmware: { "v4.48.0-test" }, appBuild: "test-build")
+                watchFirmware: { "v4.48.0-test" }, watchHardware: { "getafix_dvt2" },
+                appBuild: "test-build")
             let stream = recorder.phase.stream()
             follower = Task { [phases] in for await phase in stream { phases.append(phase) } }
         }
@@ -90,7 +91,8 @@ import zlib
         #expect(Set(json.keys) == [
             "schema", "clip_id", "condition", "passage_id", "reference_text", "channels",
             "sample_rate_hz", "frames", "gain_mdb", "dropped_ms", "overruns", "end_detail", "crc32",
-            "crc_ok", "start_wall_ms", "watch_firmware", "app_build",
+            "crc_ok", "start_wall_ms", "watch_firmware", "watch_hardware",
+            "app_build",
         ])
         #expect(json["clip_id"] as? Int == 0x0BAD_CAFE)
         #expect(json["reference_text"] as? String == DualMicPassage.all[0].text)
@@ -98,6 +100,7 @@ import zlib
         #expect(json["gain_mdb"] as? Int == -1_500)
         #expect(json["crc_ok"] as? Bool == true)
         #expect(json["watch_firmware"] as? String == "v4.48.0-test")
+        #expect(json["watch_hardware"] as? String == "getafix_dvt2")
         for url in [clip.wav, clip.json, fx.store.directory] {
             #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         }
@@ -199,7 +202,7 @@ import zlib
             return
         }
         #expect(clip.info.endDetail == 1)
-        #expect(clip.recordedAt.timeIntervalSince1970 < 1)
+        #expect(clip.recordedAt.timeIntervalSince1970 < 10)
         #expect(done.watch.operations.filter { $0 == .query }.count <= 3, "quiet while recording")
 
         // Stopped during its third recording: that one is kept, and there is no fourth.

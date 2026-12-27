@@ -72,10 +72,12 @@ object ProtocolConstants {
     const val CAPABILITY_PHONE_FOCUS: UInt = 128u
     /** RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8). */
     const val CAPABILITY_RECEIVER_OPTIONS: UInt = 256u
-    /** PRESENCE_REQUEST is understood, and answered with WATCH_PRESENCE (Section 4.9). */
+    /** PRESENCE_REQUEST is understood, and answered with WATCH_PRESENCE (Section 4.10). */
     const val CAPABILITY_PRESENCE: UInt = 1024u
     /** The two-microphone test (Section 4.9), in firmware built for it. */
     const val CAPABILITY_DUAL_MIC_TEST: UInt = 512u
+    /** The watch can record its second microphone beside the first (Section 5.1). */
+    const val CAPABILITY_SECOND_MIC: UInt = 2048u
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     const val RECEIVER_OPTIONS_BYTES: Int = 10

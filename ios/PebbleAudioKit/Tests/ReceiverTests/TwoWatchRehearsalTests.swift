@@ -66,7 +66,9 @@ struct TwoWatchRehearsalTests {
         let phone = try await Phone()
         for watch in phone.watches { try await phone.meets(watch) }
         try await phone.pass(120_000)
-        phone.expectAllStored(await phone.account())
+        let account = await phone.account()
+        phone.expectAllStored(account)
+        account.expectBothMicrophones(from: phone.watches)
     }
 
     @Test("links that drop at different times lose nothing the watches held")

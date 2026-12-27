@@ -57,6 +57,7 @@ public func gapDescription(_ gap: GapMeta) -> String {
     case .transportReset: return "connection was interrupted"
     case .powerSave: return "watch was saving power"
     case .silenceSuppressed: return "quiet audio was skipped"
+    case .watchBusy: return "watch was busy"
     case nil: return "audio missing"
     }
 }
@@ -79,6 +80,7 @@ public func gapReasonCode(_ gap: GapMeta) -> String {
     case .transportReset: return "transportReset"
     case .powerSave: return "powerSave"
     case .silenceSuppressed: return "silenceSuppressed"
+    case .watchBusy: return "watchBusy"
     case nil: return "unknown"
     }
 }

@@ -145,6 +145,7 @@ extension Copy {
             case .watchBattery: return watchGapDescription(for: .lowBattery)
             case .watchAudioFault: return watchGapDescription(for: .codecError)
             case .connectionReset: return watchGapDescription(for: .transportReset)
+            case .watchBusy: return watchGapDescription(for: .watchBusy)
             case .phoneMissedAudio:
                 // A phone-side skip the length of a History gap is never "brief".
                 return gapDescription(

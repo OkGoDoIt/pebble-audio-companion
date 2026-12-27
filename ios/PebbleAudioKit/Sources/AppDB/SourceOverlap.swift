@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import SegmentStore
+import WireProtocol
 
 // Which part of each recording the timeline is made of, when two watches recorded the same minutes.
 //
@@ -232,6 +233,11 @@ public enum SourceOverlap {
                     let upper = min(startMs + offset + length, endMs)
                     guard upper > lower else { continue }
                     if classifier.classify(gap) == .quiet {
+                        quiet.append(lower..<upper)
+                    } else if gap.reasonRaw == Int(GapReason.watchBusy.rawValue) {
+                        // Moments lost over up to half a minute, added up where the watch got to
+                        // say so. The other watch's audio of that place would be words this one
+                        // has, and what was lost would still be missing.
                         quiet.append(lower..<upper)
                     } else {
                         holes.append(lower..<upper)

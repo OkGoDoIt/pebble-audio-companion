@@ -256,6 +256,7 @@ struct HistoryFormatTests {
         #expect(Copy.History.lossCause(.watchBattery) == watch(4))
         #expect(Copy.History.lossCause(.watchAudioFault) == watch(5))
         #expect(Copy.History.lossCause(.connectionReset) == watch(6))
+        #expect(Copy.History.lossCause(.watchBusy) == watch(9))
         #expect(Copy.History.lossCause(.watchBufferFull) == "watch buffer filled while disconnected")
         #expect(Copy.History.lossCause(.connectionReset) == "connection was interrupted")
         #expect(Copy.History.lossCause(.phoneMissedAudio) == "phone missed audio")

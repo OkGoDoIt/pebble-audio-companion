@@ -93,11 +93,11 @@ enum SegmentFrameLog {
             let sampleIndex = reader.u64()
             let len = reader.u16()
             if len > ProtocolConstants.maxEncodedFrameBytes || reader.remaining < len { break }
+            let (first, second) = SpeexFramePair.split(reader.readBytes(len))
             records.append(
                 FrameRecord(
-                    sequence: sequence, sampleIndex: sampleIndex, payload: reader.readBytes(len)
-                )
-            )
+                    sequence: sequence, sampleIndex: sampleIndex, payload: first,
+                    secondPayload: second))
             offset += SegmentStore.recordHeaderBytes + len
         }
         return (records, offset)

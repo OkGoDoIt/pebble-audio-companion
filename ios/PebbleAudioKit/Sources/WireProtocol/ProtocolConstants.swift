@@ -59,11 +59,12 @@ public enum ProtocolConstants {
     public static let capabilityPhoneFocus: UInt32 = 1 << 7
     /// RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8).
     public static let capabilityReceiverOptions: UInt32 = 1 << 8
-    /// PRESENCE_REQUEST is understood, and answered with WATCH_PRESENCE (Section 4.9). Bit 9 is
-    /// reserved.
-    public static let capabilityPresence: UInt32 = 1 << 10
     /// The two-microphone test (Section 4.9), in firmware built for it.
     public static let capabilityDualMicTest: UInt32 = 1 << 9
+    /// PRESENCE_REQUEST is understood, and answered with WATCH_PRESENCE (Section 4.10).
+    public static let capabilityPresence: UInt32 = 1 << 10
+    /// The watch can record its second microphone beside the first (Section 5.1).
+    public static let capabilitySecondMic: UInt32 = 1 << 11
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     public static let receiverOptionsBytes: Int = 10

@@ -396,6 +396,15 @@ private struct SplitMix64: RandomNumberGenerator {
         #expect(text == "watch was saving power")
     }
 
+    @Test func aBusyWatchIsNamedAndItsLossStaysVisible() {
+        let gap = GapMeta(
+            firstMissingSequence: 1, missingFrameCount: 50, firstMissingSampleIndex: 320,
+            origin: GapMeta.originWatch, reasonRaw: Int(GapReason.watchBusy.rawValue))
+        #expect(gapDescription(gap) == "watch was busy")
+        #expect(gapReasonCode(gap) == "watchBusy")
+        #expect(!isSilenceGap(gap))
+    }
+
     @Test func silenceSuppressedGapIsExplainedAsQuietAudio() {
         let text = gapDescription(
             GapMeta(
