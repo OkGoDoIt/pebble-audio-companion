@@ -1828,6 +1828,13 @@ public actor AudioReceiverSession {
     /// The hold this connection last asked for; nil until the first RECEIVER_OPTIONS after
     /// authorization.
     private var requestedHoldSeconds: Int?
+    /// When to ask again after a request nobody answered, and how often that may still happen. A
+    /// watch that has just restarted knows nothing of what it was asked before, so one lost message
+    /// would leave it on one microphone, and without its clock, for as long as the link lasts.
+    private var optionsRetryAtMs: Int64?
+    private var optionsRetriesLeft = 0
+    private static let optionsRetryAfterMs: Int64 = 60_000
+    private static let optionsMaxRetries = 3
     /// The hold the watch acknowledged. Anything but an ACK ok sets it to zero: an unanswered
     /// request may or may not have reached the watch, and assuming "live" keeps every recovery on
     /// its short timescale. Being wrong that way costs battery, never a dead link left standing.
@@ -1886,7 +1893,10 @@ public actor AudioReceiverSession {
         guard force || requestedHoldSeconds != nil else { return }
         let hold = deliveryHold()
         let seconds = max(0, min(hold.seconds, Int(UInt16.max)))
-        guard force || seconds != requestedHoldSeconds else { return }
+        let retry = optionsRetriesLeft > 0 && optionsRetryAtMs.map { clock.nowMs >= $0 } ?? false
+        guard force || retry || seconds != requestedHoldSeconds else { return }
+        optionsRetriesLeft = retry ? optionsRetriesLeft - 1 : Self.optionsMaxRetries
+        optionsRetryAtMs = nil
         // Before the await, so a refresh that lands meanwhile sees what is already on its way.
         requestedHoldSeconds = seconds
         // What the watch says from here on is about this request. Reset now, not when the ACK is
@@ -1919,6 +1929,7 @@ public actor AudioReceiverSession {
     private func resetDeliveryHold() {
         closeBurst()
         requestedHoldSeconds = nil
+        optionsRetryAtMs = nil
         acknowledgedHoldSeconds = 0
         holdAcknowledgedAtMs = 0
         watchShowsHolding = nil
@@ -2059,8 +2070,10 @@ public actor AudioReceiverSession {
             log("receiver options (\(asked)) refused by the watch: status \(raw)")
         case .noAnswer:
             log("receiver options (\(asked)) not acknowledged by the watch")
+            optionsRetryAtMs = clock.nowMs + Self.optionsRetryAfterMs
         case .notSent:
             log("receiver options (\(asked)) not sent")
+            optionsRetryAtMs = clock.nowMs + Self.optionsRetryAfterMs
         }
         return false
     }

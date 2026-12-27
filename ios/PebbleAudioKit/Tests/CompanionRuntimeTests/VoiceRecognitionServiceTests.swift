@@ -398,6 +398,21 @@ private struct UnavailableVoiceKey: VoiceProfileProtecting {
                                                now: head + lag + 3_600_000) == nil, "No recent watch audio")
     }
 
+    /// The watch put down is still sending what it held. None of that is the sample.
+    @Test func aSampleIsReadFromTheWatchInUseOnly() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await Self.openRecording(root)
+        let files = SegmentFileReader(root: root)
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        let own = WatchVoiceSampleReader(files: files)
+        #expect(own.clockLagMs(now: now) != nil)
+        #expect(try own.audio(fromWallMs: Self.t0, toWallMs: Self.t0 + 6_000) != nil)
+        let other = WatchVoiceSampleReader(files: files, watch: "w2")
+        #expect(other.clockLagMs(now: now) == nil)
+        #expect(try other.audio(fromWallMs: Self.t0, toWallMs: Self.t0 + 6_000) == nil)
+    }
+
     @Test func watchSampleIsItsOwnSourceAndSkipsThePhoneCodecVariant() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

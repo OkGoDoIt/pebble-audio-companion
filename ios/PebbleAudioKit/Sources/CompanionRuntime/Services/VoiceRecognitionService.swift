@@ -87,6 +87,8 @@ public actor VoiceRecognitionService {
     /// A recording's transcript turns on the media clock; nil when it has no transcript
     /// (not the same as no speech).
     private let transcriptTurns: @Sendable (String) -> [Range<Int64>]?
+    /// The watch a sample recorded right now comes through.
+    private let watchInUse: @Sendable () -> String
     /// The recording being worked through. Reading and hashing one is 45,000 frames, and it
     /// used to happen again for every slice.
     private var openRecording: (source: VoiceAudioSource, turns: [Range<Int64>]?)?
@@ -99,7 +101,8 @@ public actor VoiceRecognitionService {
     public init(database: AppDatabase, files: SegmentFileReader, models: SpeakerModelStore,
                 policy: SpeakerMatchPolicy = VoiceRecognitionService.initialPolicy,
                 protector: any VoiceProfileProtecting = VoiceProfileCipher(),
-                transcriptTurns: @escaping @Sendable (String) -> [Range<Int64>]? = { _ in nil }) {
+                transcriptTurns: @escaping @Sendable (String) -> [Range<Int64>]? = { _ in nil },
+                watchInUse: @escaping @Sendable () -> String = { SegmentMeta.firstWatchId }) {
         store = VoiceIdentityStore(db: database)
         history = VoiceHistoryPlanStore(db: database)
         prints = VoicePrintStore(db: database)
@@ -110,12 +113,14 @@ public actor VoiceRecognitionService {
         recipeID = LocalSpeakerDiarizer.recipeID
         self.protector = protector
         self.transcriptTurns = transcriptTurns
+        self.watchInUse = watchInUse
     }
 
     public init(database: AppDatabase, files: SegmentFileReader, models: any VoiceModelManaging,
                 analyzer: any SpeakerSpeechAnalyzing, policy: SpeakerMatchPolicy,
                 recipeID: String, protector: any VoiceProfileProtecting = VoiceProfileCipher(),
-                transcriptTurns: @escaping @Sendable (String) -> [Range<Int64>]? = { _ in nil }) {
+                transcriptTurns: @escaping @Sendable (String) -> [Range<Int64>]? = { _ in nil },
+                watchInUse: @escaping @Sendable () -> String = { SegmentMeta.firstWatchId }) {
         store = VoiceIdentityStore(db: database)
         history = VoiceHistoryPlanStore(db: database)
         prints = VoicePrintStore(db: database)
@@ -123,6 +128,7 @@ public actor VoiceRecognitionService {
         self.files = files; self.models = models; self.analyzer = analyzer
         self.policy = policy; self.recipeID = recipeID; self.protector = protector
         self.transcriptTurns = transcriptTurns
+        self.watchInUse = watchInUse
     }
 
     public func status() async throws -> VoiceRecognitionStatus {
@@ -548,7 +554,7 @@ public actor VoiceRecognitionService {
     public func enrollWatch(personId: String, fromWallMs: Int64, toWallMs: Int64,
                             sessionID: String) async throws -> VoiceEnrollmentOutcome {
         let generation = beginEnrollment()
-        let reader = WatchVoiceSampleReader(files: files)
+        let reader = WatchVoiceSampleReader(files: files, watch: watchInUse())
         guard let audio = try await Task.detached(priority: .utility, operation: {
             try reader.audio(fromWallMs: fromWallMs, toWallMs: toWallMs)
         }).value else { throw VoiceEnrollmentError.audioUnavailable }
@@ -564,7 +570,7 @@ public actor VoiceRecognitionService {
     /// `watchToMs` are what `enrollWatch` takes. Nil when no watch audio has arrived recently.
     public nonisolated func watchSampleAudio(phoneStartMs: Int64, phoneEndMs: Int64,
                                              now: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)) async -> WatchVoiceSampleAudio? {
-        let reader = WatchVoiceSampleReader(files: files)
+        let reader = WatchVoiceSampleReader(files: files, watch: watchInUse())
         return await Task.detached(priority: .utility) {
             guard let lag = reader.clockLagMs(now: now),
                   let audio = try? reader.audio(fromWallMs: phoneStartMs - lag, toWallMs: phoneEndMs - lag + 1_500)

@@ -130,6 +130,16 @@ struct SourceOverlapTests {
         #expect(contributions([quiet, other], .firstWatchOnly).isCovered("other"))
     }
 
+    @Test("what a busy watch lost is not filled: its record does not say where it was lost")
+    func busyLossIsNotFilled() {
+        let worn = TwoWatch.recording(
+            "worn", watch: nil, from: at(0), to: at(30), holes: [.busy(at(10), at(10.1))])
+        let other = TwoWatch.recording("other", watch: "w2", from: at(0), to: at(30))
+        let result = contributions([worn, other], .firstWatchOnly)
+        #expect(result.isCovered("other"))
+        #expect(result.slices(of: "worn") == nil)
+    }
+
     @Test("two seconds missing are not worth hearing the other watch's quarter of an hour for")
     func tinyHole() {
         let worn = TwoWatch.recording(

@@ -43,9 +43,16 @@ public struct WatchVoiceSampleAudio: Equatable, Sendable {
 /// Reads the watch's own audio for a voice sample the person is recording right now. The
 /// recording it lands in is usually still open, so the frames are decoded and copied rather
 /// than referenced: an open recording's content (and so its revision) changes until it closes.
+///
+/// Only the recordings of `watch`, the one in use. Another watch may be sending what it held at the
+/// same moment: other minutes, and perhaps someone else speaking.
 public struct WatchVoiceSampleReader: Sendable {
     let files: SegmentFileReader
-    public init(files: SegmentFileReader) { self.files = files }
+    let watch: String
+    public init(files: SegmentFileReader, watch: String = SegmentMeta.firstWatchId) {
+        self.files = files
+        self.watch = watch
+    }
 
     /// Decoded audio recorded between the two instants. Each continuous run is decoded on its
     /// own (codec state never spans a quiet stretch the watch skipped) and the runs are joined.
@@ -97,9 +104,10 @@ public struct WatchVoiceSampleReader: Sendable {
     /// the delivery time, plus whatever the watch's clock has lost since the recording's least
     /// lag was seen. Nil with no recent audio.
     public func clockLagMs(now: Int64) -> Int64? {
-        let newest = recentMetaURLs(since: now - 15 * 60_000).max { $0.1 < $1.1 }
-        guard let (url, modified) = newest,
-              let meta = files.readMeta(String(url.lastPathComponent.dropLast(SegmentStore.metaSuffix.count))),
+        let newestFirst = recentMetaURLs(since: now - 15 * 60_000).sorted { $0.1 > $1.1 }
+        guard let (meta, modified) = newestFirst.lazy.compactMap({ url, modified in
+                  readOwnMeta(url).map { ($0, modified) }
+              }).first,
               let head = Self.endWallMs(meta) else { return nil }
         return (meta.headReceivedAtMs ?? Int64(modified.timeIntervalSince1970 * 1_000)) - head
     }
@@ -115,9 +123,13 @@ public struct WatchVoiceSampleReader: Sendable {
     /// Only sidecars written recently: the open recording and any that closed in the window.
     /// Decoding every sidecar in a large library on each poll would cost far more than this.
     private func recentMetas(since wallMs: Int64) -> [SegmentMeta] {
-        recentMetaURLs(since: wallMs).compactMap { url, _ in
-            files.readMeta(String(url.lastPathComponent.dropLast(SegmentStore.metaSuffix.count)))
-        }
+        recentMetaURLs(since: wallMs).compactMap { url, _ in readOwnMeta(url) }
+    }
+
+    /// Nil for another watch's recording.
+    private func readOwnMeta(_ url: URL) -> SegmentMeta? {
+        files.readMeta(String(url.lastPathComponent.dropLast(SegmentStore.metaSuffix.count)))
+            .flatMap { $0.watch == watch ? $0 : nil }
     }
 
     private func recentMetaURLs(since wallMs: Int64) -> [(URL, Date)] {

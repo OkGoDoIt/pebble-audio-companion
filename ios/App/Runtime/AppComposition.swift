@@ -325,7 +325,8 @@ final class AppComposition {
                 transcripts.loadSpeechTimings(segmentId)?.compactMap {
                     $0.endMs > $0.startMs ? $0.startMs..<$0.endMs : nil
                 }
-            })
+            },
+            watchInUse: { watchUse.timeline.watch(atMs: nowMs()) })
         self.voiceRecognition = voiceRecognition
 
         let coldStorage = ColdAudioTier(

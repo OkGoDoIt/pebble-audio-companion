@@ -111,7 +111,7 @@ import WireProtocol
         #expect(optionLines(fx).isEmpty)
     }
 
-    // Unanswered: one line, no retry, and the session carries on. The keepalive allows two
+    // Unanswered: one line, no retry for a minute, and the session carries on. The keepalive allows two
     // unanswered pings before rebuilding the link; if the options' silence counted as one, the
     // first unanswered ping below would rebuild it.
     @Test func anUnansweredOptionsRequestIsHarmless() async {
@@ -121,7 +121,7 @@ import WireProtocol
         #expect(await fx.waitUntil { !options(fx).isEmpty })
 
         await fx.clock.advance(by: 9_500)
-        #expect(options(fx).count == 1, "never retried")
+        #expect(options(fx).count == 1, "not at once")
         #expect(optionLines(fx) == ["receiver options (features=0x3 hold_s=0) not acknowledged by the watch"])
         let pings = fx.link.controlWrites.filter { $0.first == UInt8(MessageId.receiverHealth) }
         #expect(pings.count == 1, "one keepalive ping went unanswered in the window")
@@ -139,6 +139,34 @@ import WireProtocol
         fx.link.pushControl(Ack(requestToken: request?.requestToken ?? -1, statusRaw: 0))
         await fx.clock.settle()
         #expect(await pause.value)
+    }
+
+    // A watch that has just restarted has forgotten the second microphone, so the request has to
+    // reach it; one that never answers is not asked for ever.
+    @Test func anUnansweredOptionsRequestIsAskedAgainAFewTimes() async {
+        func session(answeringThe answered: Int?) async -> Int {
+            let fx = FakeSinkSession()
+            withOptionsCapability(fx)
+            await fx.authorize()
+            #expect(await fx.waitUntil { !options(fx).isEmpty })
+            for _ in 0..<80 {
+                let sent = options(fx)
+                if sent.count == answered {
+                    fx.link.pushControl(Ack(requestToken: sent.last?.requestToken ?? -1, statusRaw: 0))
+                }
+                // Everything else is answered, so only the options are in question
+                for write in fx.link.controlWrites.suffix(2) {
+                    if case .decoded(let m) = AudioCompanionProtocol.decodeControlIn(write),
+                        let ping = m as? ReceiverHealth {
+                        fx.link.pushControl(Ack(requestToken: ping.requestToken, statusRaw: 0))
+                    }
+                }
+                await fx.clock.advance(by: 5_000)
+            }
+            return options(fx).count
+        }
+        #expect(await session(answeringThe: 2) == 2)
+        #expect(await session(answeringThe: nil) == 4)
     }
 
     @Test func aRefusedOptionsRequestIsLoggedOnce() async {

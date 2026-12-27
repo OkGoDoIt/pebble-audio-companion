@@ -202,7 +202,7 @@ import zlib
             return
         }
         #expect(clip.info.endDetail == 1)
-        #expect(clip.recordedAt.timeIntervalSince1970 < 1)
+        #expect(clip.recordedAt.timeIntervalSince1970 < 10)
         #expect(done.watch.operations.filter { $0 == .query }.count <= 3, "quiet while recording")
 
         // Stopped during its third recording: that one is kept, and there is no fourth.

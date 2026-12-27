@@ -26,6 +26,9 @@ enum TwoWatch {
         static func quiet(_ startMs: Int64, _ endMs: Int64) -> Hole {
             Hole(startMs: startMs, endMs: endMs, reason: .silenceSuppressed)
         }
+        static func busy(_ startMs: Int64, _ endMs: Int64) -> Hole {
+            Hole(startMs: startMs, endMs: endMs, reason: .watchBusy)
+        }
         static func powerSave(_ startMs: Int64, _ endMs: Int64) -> Hole {
             Hole(startMs: startMs, endMs: endMs, reason: .powerSave)
         }

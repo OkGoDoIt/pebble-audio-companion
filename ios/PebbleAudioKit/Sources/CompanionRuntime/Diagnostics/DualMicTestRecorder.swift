@@ -246,6 +246,7 @@ public actor DualMicTestRecorder {
             return previous
         }
         let startedAtMs = clock.nowMs
+        let (firmware, hardware) = (watchFirmware(), watchHardware())
         log("\(request.condition.rawValue) \(request.passage?.id ?? "-"): recording \(seconds) s")
         let ready = try await awaitReady()
         log("ready: \(ready.totalBytes) bytes, detail \(ready.detail), dropped \(ready.droppedMs) ms, "
@@ -268,8 +269,8 @@ public actor DualMicTestRecorder {
             frames: pcm.count / (ready.channels * 2), gainMdb: Int(ready.gainMdb),
             droppedMs: Int(ready.droppedMs), overruns: Int(ready.overruns),
             endDetail: Int(ready.detail), crc32: ready.crc32, crcOk: crcOk,
-            startWallMs: ready.startWallMs, watchFirmware: watchFirmware(),
-            watchHardware: watchHardware(), appBuild: appBuild)
+            startWallMs: ready.startWallMs, watchFirmware: firmware,
+            watchHardware: hardware, appBuild: appBuild)
         let clip: DualMicClip
         do {
             clip = try store.save(
