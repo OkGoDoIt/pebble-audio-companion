@@ -12,20 +12,20 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1] / 'src/PebbleAudio.Server/wwwroot'
-OVERVIEW = ('The speaker asked for careful review of database optimization tradeoffs, logs, recent functionality, '
-            'battery use, and reliability issues, and requested a smart alarm for about 11 AM. They also asked '
-            'about recent heart-rate and walking data and requested nightly walking updates.')
-# The visible portion of Roger's screenshot, paraphrased to end naturally; the hidden text is not known.
-C = dict(found=True, id='preview', day='2026-10-21', title='App Review and Pebble Feature Follow-Ups',
-         startedAt='2026-10-21T03:40:00+07:00', endedAt='2026-10-21T04:12:00+07:00', minutes=32,
-         timeZone='Asia/Ho_Chi_Minh', overview=OVERVIEW, tags=['health', 'Pebble Watch', 'reminders', 'software'],
+OVERVIEW = ('Dana and Sam compared paint samples for the kitchen, went through the delivery dates, the budget, '
+            'and what is left to order, and agreed to keep the tall shelves. Dana also asked about parking '
+            'for the workshop trip and wanted a reminder on the morning of the visit.')
+# Everything here is invented.
+C = dict(found=True, id='preview', day='2026-10-21', title='Kitchen Paint, Delivery Dates, and the Workshop Trip',
+         startedAt='2026-10-21T15:40:00-04:00', endedAt='2026-10-21T16:12:00-04:00', minutes=32,
+         timeZone='America/New_York', overview=OVERVIEW, tags=['home', 'shopping', 'reminders', 'travel'],
          people=[], followUps=[], quietMinutes=19, lostMinutes=.4, url='https://example.invalid/conversation',
-         gaps=[dict(kind='quiet', startedAt=f'2026-10-21T{a}:00+07:00', endedAt=f'2026-10-21T{b}:00+07:00')
-               for a,b in [('03:40','03:41'), ('03:42','03:45'), ('03:49','04:02'), ('04:06','04:08')]] )
-C['gaps'].append(dict(kind='lost', startedAt='2026-10-21T04:05:00+07:00', endedAt='2026-10-21T04:05:24+07:00', minutes=.4))
+         gaps=[dict(kind='quiet', startedAt=f'2026-10-21T{a}:00-04:00', endedAt=f'2026-10-21T{b}:00-04:00')
+               for a,b in [('15:40','15:41'), ('15:42','15:45'), ('15:49','16:02'), ('16:06','16:08')]] )
+C['gaps'].append(dict(kind='lost', startedAt='2026-10-21T16:05:00-04:00', endedAt='2026-10-21T16:05:24-04:00', minutes=.4))
 LONG = OVERVIEW + '\n\n' + ('This is illustrative long-summary text for checking expansion, wrapping, and keyboard access. ' * 14)
 SECOND = dict(C, id='preview-2', title='Choosing a weekend walking route', overview=LONG[:399]+'…',
-              startedAt='2026-10-21T08:20:00+07:00', endedAt='2026-10-21T08:45:00+07:00', minutes=25, lostMinutes=0)
+              startedAt='2026-10-21T17:20:00-04:00', endedAt='2026-10-21T17:45:00-04:00', minutes=25, lostMinutes=0)
 DAY = dict(found=True, day=C['day'], timeZone=C['timeZone'], weekday='Wednesday', recap=dict(headline='App ideas and plans for the week'),
            conversations=[dict(C, overview=LONG[:399]+'…'), SECOND], url='https://example.invalid/day',
            coverage=dict(recordedMinutes=38, lostMinutes=.4, spans=[dict(kind='recorded', startedAt=C['startedAt'], endedAt=C['endedAt']),
@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
             if scenario in ('live','legacy'): data=fixtures.get(name,data).copy()
             if scenario=='legacy': data.pop('overview',None)
             if scenario=='ready' and name=='clip-player':
-                data=dict(CLIP, status='ready', title='Preview clip · silent sample', endedAt='2026-10-21T03:40:30+07:00')
+                data=dict(CLIP, status='ready', title='Preview clip · silent sample', endedAt='2026-10-21T15:40:30-04:00')
                 meta={'pebbleaudio/audio':{'url':'http://localhost:'+str(args.port)+'/sample.wav'}}
             if scenario=='long': data['overview']=LONG
             if scenario=='days' and name=='day-timeline': data=DAYS
@@ -99,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
             boot='''<script>
 window.addEventListener('error',e=>parent.postMessage({previewError:e.message},'*'));
 window.addEventListener('unhandledrejection',e=>parent.postMessage({previewError:String(e.reason)},'*'));
-window.openai={toolOutput:DATA,toolResponseMetadata:META,theme:THEME,notifyIntrinsicHeight:h=>parent.postMessage({method:'ui/notifications/size-changed',params:{height:h}},'*'),openExternal:({href})=>parent.postMessage({previewOpen:href},'*'),callTool:async(name)=>{if(ERROR)throw Error('Preview unavailable');if(name==='get_audio')return {structuredContent:CLIP};return {structuredContent:{found:true,overview:OVERVIEW_RESULT,transcript:{items:[{kind:'turn',at:'2026-10-21T03:40:00+07:00',speaker:'1',text:'Could we make the summary easier to read?'},{kind:'turn',at:'2026-10-21T03:40:10+07:00',speaker:'2',text:'Yes. Give the description more room and label the times.'},{kind:'turn',at:'2026-10-21T03:40:20+07:00',speaker:'1',text:'Keep the recording details quiet and secondary.'}]}}};}};
+window.openai={toolOutput:DATA,toolResponseMetadata:META,theme:THEME,notifyIntrinsicHeight:h=>parent.postMessage({method:'ui/notifications/size-changed',params:{height:h}},'*'),openExternal:({href})=>parent.postMessage({previewOpen:href},'*'),callTool:async(name)=>{if(ERROR)throw Error('Preview unavailable');if(name==='get_audio')return {structuredContent:CLIP};return {structuredContent:{found:true,overview:OVERVIEW_RESULT,transcript:{items:[{kind:'turn',at:'2026-10-21T15:40:00-04:00',speaker:'1',text:'Could we make the summary easier to read?'},{kind:'turn',at:'2026-10-21T15:40:10-04:00',speaker:'2',text:'Yes. Give the description more room and label the times.'},{kind:'turn',at:'2026-10-21T15:40:20-04:00',speaker:'1',text:'Keep the recording details quiet and secondary.'}]}}};}};
 </script>'''.replace('DATA',json.dumps(data)).replace('META',json.dumps(meta)).replace('THEME',json.dumps(q.get('theme','light'))).replace('ERROR',str(scenario=='error').lower()).replace('CLIP',json.dumps(CLIP)).replace('OVERVIEW_RESULT',json.dumps(fixtures.get('conversation-card',{}).get('overview',LONG) if scenario in ('live','legacy') else LONG))
             body=compose(root,name).replace('<script type="module">',boot+'<script type="module">')
         else: self.send_error(404); return
