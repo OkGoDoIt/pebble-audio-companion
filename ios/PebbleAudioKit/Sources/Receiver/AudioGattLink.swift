@@ -1,4 +1,5 @@
 import Foundation
+import SegmentStore
 
 // Port of `core/transport/.../AudioGattLink.kt` — the platform seam (implementation plan 6.1).
 // Implemented by `CoreBluetoothAudioGattLink`; the receiver session never touches BLE APIs
@@ -92,6 +93,11 @@ public protocol AudioGattLink: Sendable {
     /// Links that cannot tell (fakes, command-line tools) keep the default, with nothing known.
     var watchHardware: StateSubject<WatchHardware> { get }
 
+    /// Which watch and firmware are at the other end now, for the recordings made from it. Unlike
+    /// `watchFirmwareRevision`, which goes on saying what was last read, the firmware is nil until
+    /// it has been read on this connection: the last one may have ended with an update.
+    var capturedBy: CapturedByMeta { get }
+
     /// Reads the Info characteristic (raw 20-byte snapshot).
     func readInfo() async throws -> [UInt8]
 
@@ -158,6 +164,9 @@ public extension AudioGattLink {
     var watchBatteryPercent: StateSubject<Int?> { unknownWatchBattery }
     var watchFirmwareRevision: StateSubject<String?> { unknownFirmwareRevision }
     var watchHardware: StateSubject<WatchHardware> { unknownHardware }
+    var capturedBy: CapturedByMeta {
+        CapturedByMeta(hardware: watchHardware.value.revision, firmware: watchFirmwareRevision.value)
+    }
     func connect() {}
     func disconnect() {}
     func resync() {}

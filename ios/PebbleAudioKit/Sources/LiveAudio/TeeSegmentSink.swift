@@ -89,6 +89,10 @@ public final class TeeSegmentSink: SegmentSink {
         try await durable.noteStreamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
     }
 
+    public func noteCapturedBy(_ source: CapturedByMeta) async {
+        await durable.noteCapturedBy(source)
+    }
+
     public func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         try await durable.recordGap(streamId: streamId, gap: gap)
         let silence: Bool

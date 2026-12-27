@@ -99,6 +99,7 @@ import WireProtocol
         func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
             calls.record("time")
         }
+        func noteCapturedBy(_ source: CapturedByMeta) async { calls.record("capturedBy") }
         func closeSegment(reason: SegmentCloseReason) async throws { calls.record("close") }
     }
 
@@ -192,6 +193,7 @@ import WireProtocol
             try await downstream.noteStreamTime(
                 streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
         }
+        func noteCapturedBy(_ source: CapturedByMeta) async { await downstream.noteCapturedBy(source) }
         func closeSegment(reason: SegmentCloseReason) async throws {
             try await downstream.closeSegment(reason: reason)
             openId.value = nil

@@ -189,6 +189,51 @@ import WireProtocol
         #expect(try #require(gaps.last?.first).missingFrameCount > 3_600_000 / 20)
     }
 
+    @Test("each recording says which watch and firmware made it, there and back")
+    func capturedBy() async throws {
+        let phone = try TwoWatchPhone()
+        let said = [
+            WatchID.first: CapturedByMeta(hardware: "obelix_pvt", firmware: "v4.48.0-1590-g874d13f3d"),
+            w2: CapturedByMeta(hardware: "getafix_dvt2", firmware: "v4.48.0-1618-gef7b0fe26"),
+        ]
+        for (id, source) in said {
+            // The first one's board is known from having the audio service and not naming a board.
+            phone.links.link(id).watchHardware.value.note(revision: id == .first ? "" : source.hardware)
+            phone.links.link(id).watchFirmwareRevision.value = source.firmware
+        }
+        await phone.wearsTheFirst()
+        for id in [w2, .first] {
+            await phone.watches.record(from: id)
+            await phone.pass(2_000)
+            phone.watch(id).sends(8)
+            await phone.pass(20_000)
+        }
+        #expect(await phone.recordings(.first).map(\.capturedBy) == [said[.first], said[.first]])
+        #expect(await phone.recordings(w2).map(\.capturedBy) == [said[w2]])
+    }
+
+    @Test("a watch that says what it is after its first audio has it filled in, once")
+    func capturedByArrivesLate() async throws {
+        let phone = try TwoWatchPhone(watches: 1)
+        let link = phone.links.link(.first)
+        await phone.watches.start()
+        phone.watch(.first).comesIntoReach()
+        await phone.pass(3_000)
+        phone.watch(.first).sends(4)
+        await phone.pass(500)
+        #expect(await phone.recordings(.first).map(\.capturedBy) == [nil], "unknown is not guessed")
+        link.watchHardware.value.revision = "getafix_dvt2"
+        phone.watch(.first).sends(4)
+        await phone.pass(500)
+        #expect(await phone.recordings(.first).map(\.capturedBy) == [CapturedByMeta(hardware: "getafix_dvt2")])
+        // Nothing more is said in this recording; the end of it is early enough.
+        link.watchFirmwareRevision.value = "v4.48.0-1618-gef7b0fe26"
+        phone.watch(.first).goesOutOfReach()
+        await phone.pass(1_000)
+        let whole = CapturedByMeta(hardware: "getafix_dvt2", firmware: "v4.48.0-1618-gef7b0fe26")
+        #expect(await phone.recordings(.first).map(\.capturedBy) == [whole])
+    }
+
     @Test("worn again in a quiet room, a watch records from the start, though it sends nothing")
     func backInAQuietRoom() async throws {
         let phone = try TwoWatchPhone()

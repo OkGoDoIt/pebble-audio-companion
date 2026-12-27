@@ -153,6 +153,11 @@ public protocol SegmentSink: Sendable {
     /// purpose: a decorator that did not forward it would quietly go back to placing by arrival.
     func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws
 
+    /// Which watch and firmware the audio of this connection comes from, as far as the watch has
+    /// said. Told before a segment is opened, and again when more is known; a recording keeps the
+    /// first it is given. No default, for the same reason as `noteStreamTime`.
+    func noteCapturedBy(_ source: CapturedByMeta) async
+
     /// Closes the open segment. No-op when no segment is open.
     func closeSegment(reason: SegmentCloseReason) async throws
 

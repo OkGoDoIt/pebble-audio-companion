@@ -38,6 +38,10 @@ public struct WatchSegmentSink: SegmentSink {
             streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs, watch: watch)
     }
 
+    public func noteCapturedBy(_ source: CapturedByMeta) async {
+        await store.noteCapturedBy(source, watch: watch)
+    }
+
     public func closeSegment(reason: SegmentCloseReason) async throws {
         try await store.closeSegment(reason: reason, watch: watch)
     }
