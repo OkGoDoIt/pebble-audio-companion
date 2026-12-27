@@ -1,4 +1,4 @@
-"""Puts audio through the watch's own Speex: `round_trip(samples)`.
+"""Puts audio through the watch's own Speex: `round_trip(samples)`, and `decode(frames)`.
 
 Builds a small library from a PebbleOS checkout the first time (PEBBLEOS_DIR, or the checkout beside
 this repository), into the build directory next to this file.
@@ -61,6 +61,21 @@ def round_trip(samples, bit_rate=WATCH_BIT_RATE, gain=WATCH_GAIN):
     pointer = lambda a: a.ctypes.data_as(ctypes.POINTER(ctypes.c_int16))
     if _lib.lab_round_trip(pointer(pcm), frames, bit_rate, gain, pointer(out)) < 0:
         raise RuntimeError("Speex could not decode its own frame")
+    return out
+
+
+def decode(frames):
+    """One microphone's stored Speex frames as samples; an empty frame is 20 ms of silence."""
+    global _lib
+    if _lib is None:
+        _lib = _library()
+    lengths = np.array([len(f) for f in frames], np.int32)
+    out = np.zeros(len(frames) * FRAME, np.int16)
+    done = _lib.lab_decode(
+        b"".join(frames), lengths.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)), len(frames),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)))
+    if done < 0:
+        raise RuntimeError("a stored frame is not Speex")
     return out
 
 

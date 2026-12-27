@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check
 import compare
 import fuse
+import recordings
 import simulate
 import speex_lab
 
@@ -137,6 +138,22 @@ def test_the_watch_codec_keeps_length_and_level():
     plain = speex_lab.boosted(speech[:, 0])
     assert len(coded) == len(plain)
     assert 0.5 < coded.std() / plain.std() < 1.5
+
+
+def test_a_stored_recording_comes_back_as_two_channels(tmp_path):
+    fixtures = Path(recordings.__file__).resolve().parents[2] / "spec/fixtures"
+    sent = (fixtures / "stream_data_second_mic.bin").read_bytes()[20:]
+    entries = [sent[2:86], sent[88:130]]
+    assert [tuple(map(len, recordings.split(e))) for e in entries] == [(42, 42), (42, 0)]
+    # Out of order on disk, as a refilled gap is, and cut short at the end
+    log = b"".join(recordings.RECORD.pack(n, n * 320, len(entries[n])) + entries[n] for n in (1, 0))
+    (tmp_path / "a.spxlog").write_bytes(log + log[:30])
+    pairs = recordings.read(tmp_path / "a.spxlog")
+    assert pairs == [recordings.split(e) for e in entries]
+    recordings.write(pairs, tmp_path / "a.wav")
+    with wave.open(str(tmp_path / "a.wav")) as w:
+        assert (w.getnchannels(), w.getnframes()) == (2, 640)
+        assert not np.frombuffer(w.readframes(640), "<i2").reshape(-1, 2)[320:, 1].any()
 
 
 def test_voting_keeps_what_most_transcripts_say():

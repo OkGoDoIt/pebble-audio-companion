@@ -38,6 +38,19 @@ the watch does today. A change counts only when its 95% range stays on one side 
 words are needed to see a 2-point change, and about 20,000 to see 1 point, so a dozen clips can show
 only large ones. Choose a method on one set of recordings and confirm it on another.
 
+## With everyday recordings
+
+A watch whose firmware can (spec section 5.1) records both microphones all day, and the app keeps the
+second beside the first in the same files. The app itself only ever uses the first.
+
+```sh
+python recordings.py BACKUP/segments                                  # which recordings have both
+python recordings.py BACKUP/segments --out both --from 2026-12-28     # two-channel WAV of each
+```
+
+These have been through the watch's codec already, so compare them as they are: `@watch` would code
+them a second time. Nobody has written down what was said in them, so a score needs a reference first.
+
 ## Without recordings
 
 `simulate.py` makes pretend ones from the real spacing of the microphones, to check the tools and to
