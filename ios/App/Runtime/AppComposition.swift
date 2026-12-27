@@ -724,8 +724,10 @@ final class AppComposition {
             decodePcm: LiveTranscriber.defaultDecodePcm
         )
         self.audioExporter = audioExporter
+        let watches = WatchRegistry()
         let live = LiveAudioService(
             store: store,
+            watchInUse: { watches.active.value.id },
             monitor: monitor,
             localLive: localLive,
             cloudLive: cloudLive,
@@ -1018,7 +1020,6 @@ final class AppComposition {
         // create its manager lazily on the first user-driven connect, so a Core Bluetooth
         // relaunch found no manager, got no restored peripheral, and the whole restoration path
         // never ran once in production.
-        let watches = WatchRegistry()
         let watchCentral = WatchCentral(registry: watches)
         self.watchCentral = watchCentral
         // Every Core Bluetooth transition now also lands in Detailed Logs. Without this the one
@@ -1056,10 +1057,11 @@ final class AppComposition {
         }
 
         let receiver = ReceiverService(
-            link: watchCentral.link(for: .first),
+            registry: watches,
+            links: watchCentral,
             store: store,
             retention: retention,
-            resumeStore: FileReceiverResumeStore(root: containerRoot),
+            resumeStore: { FileReceiverResumeStore(root: containerRoot, watch: $0) },
             config: ReceiverConfig(
                 receiverId: AppComposition.receiverId(keychain: keychain),
                 receiverName: AppComposition.receiverName
@@ -1192,7 +1194,7 @@ final class AppComposition {
                 // Newest words first: the open segment's live preview if one exists, else the
                 // durable transcript of the newest member that has one. Never a fabricated
                 // placeholder — an empty line reads honestly as "nothing recognized yet".
-                let openSegmentId = await store.openSegmentId(of: .first)
+                let openSegmentId = await store.openSegmentId(of: watches.active.value.id)
                 if let openSegmentId {
                     let preview = LiveTranscriptPreview.merged(
                         cloud: await cloudLive.previews[openSegmentId],

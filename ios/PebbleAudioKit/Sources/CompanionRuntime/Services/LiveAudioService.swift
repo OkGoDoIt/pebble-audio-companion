@@ -15,6 +15,8 @@ public actor LiveAudioService {
     private let exporter: AudioExportManager?
     private let playback: SegmentPlaybackController?
     private let store: SegmentStore
+    /// The watch whose recording is the live one.
+    private let watchInUse: @Sendable () -> WatchID
     private let hasDurableTranscript: @Sendable (String) -> Bool
     private let automaticWavExportEnabled: @Sendable () -> Bool
     /// Sync-readable mirror of the two transcribers' previews, for callers that cannot await an
@@ -27,6 +29,7 @@ public actor LiveAudioService {
 
     public init(
         store: SegmentStore,
+        watchInUse: @escaping @Sendable () -> WatchID = { .first },
         monitor: LiveAudioMonitor? = nil,
         localLive: LiveTranscriber? = nil,
         cloudLive: CloudLiveTranscriber? = nil,
@@ -39,6 +42,7 @@ public actor LiveAudioService {
         log: RuntimeLog = .silent
     ) {
         self.store = store
+        self.watchInUse = watchInUse
         self.monitor = monitor
         self.localLive = localLive
         self.cloudLive = cloudLive
@@ -83,7 +87,7 @@ public actor LiveAudioService {
     public func localLivePass() async throws -> Bool {
         guard let localLive else { return false }
         var claimed = SampleRanges()
-        if let cloudLive, let open = await store.openSegmentId(of: .first) {
+        if let cloudLive, let open = await store.openSegmentId(of: watchInUse()) {
             claimed = await cloudLive.claim(for: open)
         }
         let worked = try await localLive.processOnce(excluding: claimed)
@@ -121,7 +125,7 @@ public actor LiveAudioService {
     /// True when a segment is open AND a live transcriber follows it — the 5 s pacing case.
     public func isFollowingOpenSegment() async -> Bool {
         guard localLive != nil || cloudLive != nil else { return false }
-        return await store.openSegmentId(of: .first) != nil
+        return await store.openSegmentId(of: watchInUse()) != nil
     }
 
     public func exportWavIfEnabled() async throws {
