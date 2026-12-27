@@ -61,6 +61,10 @@ final class LossObservingSink: SegmentSink, @unchecked Sendable {
             streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
     }
 
+    func noteCapturedBy(_ source: CapturedByMeta) async {
+        await downstream.noteCapturedBy(source)
+    }
+
     func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         // Durability first, always: the gap is evaluated only once it is on disk.
         try await downstream.recordGap(streamId: streamId, gap: gap)

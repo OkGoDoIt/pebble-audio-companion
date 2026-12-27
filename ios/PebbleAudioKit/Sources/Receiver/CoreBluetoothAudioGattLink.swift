@@ -63,6 +63,11 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// flash installed replaces the old one as soon as the watch is back.
     public let watchFirmwareRevision = StateSubject<String?>(nil)
     public let watchHardware = StateSubject<WatchHardware>(WatchHardware())
+    /// The firmware revision read on this connection, nil until it has been.
+    private let connectedFirmware = Locked<String?>(nil)
+    public var capturedBy: CapturedByMeta {
+        CapturedByMeta(hardware: watchHardware.value.revision, firmware: connectedFirmware.value)
+    }
 
     // Bounded so an unconsumed link (receiver stopped, link still subscribed) cannot grow
     // memory without limit; at ~7 data notifications/s the data bound is ~10 minutes.
@@ -971,6 +976,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         controlCharacteristic = nil
         dataCharacteristic = nil
         batteryLevelCharacteristic = nil
+        connectedFirmware.value = nil
         pendingNotifyCharacteristics.removeAll()
         failPendingOperations(reason)
         // The channels outlive the connection; their CONTENTS must not. A new GATT session takes a
@@ -1341,7 +1347,9 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         let text = WatchHardware.text(value)
         switch uuid {
         case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
-            guard !text.isEmpty, watchFirmwareRevision.value != text else { return }
+            guard !text.isEmpty else { return }
+            connectedFirmware.value = text
+            guard watchFirmwareRevision.value != text else { return }
             watchFirmwareRevision.value = text
             log("watch firmware \(text)")
         case AudioCompanionGattIds.hardwareRevisionCharacteristicUUID:

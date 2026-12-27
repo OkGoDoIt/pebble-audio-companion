@@ -142,6 +142,10 @@ struct StoredAudioSink: SegmentSink {
             streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
     }
 
+    func noteCapturedBy(_ source: CapturedByMeta) async {
+        await downstream.noteCapturedBy(source)
+    }
+
     func closeSegment(reason: SegmentCloseReason) async throws {
         try await downstream.closeSegment(reason: reason)
     }

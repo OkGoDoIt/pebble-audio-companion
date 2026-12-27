@@ -85,6 +85,12 @@ public struct SegmentMeta: Equatable, Sendable {
         didSet { if watchId == Self.firstWatchId { watchId = nil } }
     }
 
+    /// The watch that captured this, by what it said about itself. `watchId` cannot stand for it:
+    /// a watch can be taken off the list, and the first one's id passes to whichever comes after
+    /// it. Nil in older sidecars, and omitted when nil. For the record only: nothing is grouped,
+    /// matched, transcribed, or shown by it.
+    public var capturedBy: CapturedByMeta?
+
     /// The name of the watch a sidecar does not name.
     public static let firstWatchId = "w1"
     /// The watch that recorded this, first watch included.
@@ -120,7 +126,8 @@ public struct SegmentMeta: Equatable, Sendable {
         recordedTimeZone: String? = nil,
         recoveredAtMs: Int64? = nil,
         coldStorage: ColdStorageMeta? = nil,
-        watchId: String? = nil
+        watchId: String? = nil,
+        capturedBy: CapturedByMeta? = nil
     ) {
         self.segmentId = segmentId
         self.streamId = streamId
@@ -152,6 +159,7 @@ public struct SegmentMeta: Equatable, Sendable {
         self.recoveredAtMs = recoveredAtMs
         self.coldStorage = coldStorage
         self.watchId = watchId == Self.firstWatchId ? nil : watchId
+        self.capturedBy = capturedBy
     }
 
     public var isOpen: Bool { closeReason == nil }
@@ -360,7 +368,7 @@ extension SegmentMeta: Codable {
         case lastSampleIndexExclusive, headReceivedAtMs, watchClock, frameCount, logBytes, gaps
         case closeReason, closedAtMs
         case transcriptionState, provenance, dedupeFloorSequence, recordedTimeZone
-        case recoveredAtMs, coldStorage, watchId
+        case recoveredAtMs, coldStorage, watchId, capturedBy
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +405,7 @@ extension SegmentMeta: Codable {
         coldStorage = try c.decodeIfPresent(ColdStorageMeta.self, forKey: .coldStorage)
         let namedWatch = try c.decodeIfPresent(String.self, forKey: .watchId)
         watchId = namedWatch == Self.firstWatchId ? nil : namedWatch
+        capturedBy = try c.decodeIfPresent(CapturedByMeta.self, forKey: .capturedBy)
         startTimeMs = Self.repairedStartTimeMs(
             storedStartTimeMs: startTimeMs,
             receivedAtMs: receivedAtMs,
@@ -475,6 +484,7 @@ extension SegmentMeta: Codable {
         try c.encodeIfPresent(recoveredAtMs, forKey: .recoveredAtMs)
         try c.encodeIfPresent(coldStorage, forKey: .coldStorage)
         try c.encodeIfPresent(watchId, forKey: .watchId)
+        try c.encodeIfPresent(capturedBy, forKey: .capturedBy)
     }
 }
 
@@ -697,6 +707,26 @@ public enum TranscriptionState: String, Codable, CaseIterable, Sendable {
     case noSpeech = "NoSpeech"
     case failed = "Failed"
     case disabled = "Disabled"
+}
+
+/// The exact watch and firmware behind a recording, each nil until the watch has said it.
+public struct CapturedByMeta: Codable, Equatable, Sendable {
+    /// The board, as its firmware spells it (`obelix_pvt`, `getafix_dvt2`).
+    public var hardware: String?
+    /// The build (`v4.48.0-1618-gef7b0fe26`).
+    public var firmware: String?
+
+    public init(hardware: String? = nil, firmware: String? = nil) {
+        self.hardware = hardware
+        self.firmware = firmware
+    }
+
+    /// This with what it lacks taken from `other`, and nil when that leaves nothing known.
+    func filled(from other: CapturedByMeta?) -> CapturedByMeta? {
+        let all = CapturedByMeta(
+            hardware: hardware ?? other?.hardware, firmware: firmware ?? other?.firmware)
+        return all == CapturedByMeta() ? nil : all
+    }
 }
 
 public struct ProvenanceMeta: Equatable, Codable, Sendable {

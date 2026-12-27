@@ -66,6 +66,8 @@ import WireProtocol
 
         // The watch comes back with the stream it had, and goes on in the same recording.
         let watch = phone.watch(.first)
+        phone.links.link(.first).watchHardware.value.note(revision: "")
+        phone.links.link(.first).watchFirmwareRevision.value = "v4.48.0-1590-g874d13f3d"
         watch.isMidStream(at: 8)
         await phone.watches.start()
         watch.comesIntoReach()
@@ -77,6 +79,8 @@ import WireProtocol
         #expect(await phone.recordings(.first).map(\.segmentId) == [left.segment])
         #expect(await phone.stored(.first) == 12)
         #expect(await phone.recordings(.first).first?.gaps.isEmpty == true)
+        #expect(await phone.recordings(.first).first?.capturedBy
+            == CapturedByMeta(hardware: "obelix_pvt", firmware: "v4.48.0-1590-g874d13f3d"))
         #expect(watch.requests.compactMap { ($0 as? AuthRequest)?.receiverId }
             == [Array(repeating: 7, count: 32)], "one receiver key for every watch, the one it had")
         #expect(watch.count(of: EnableRequest.self) == 0)

@@ -251,6 +251,8 @@ final class FakeSegmentSink: SegmentSink, @unchecked Sendable {
         lock.withLock { _events.append(.gap(streamId: streamId, gap: gap)) }
     }
 
+    func noteCapturedBy(_ source: CapturedByMeta) async {}
+
     func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
         scheduler.noteEvent()
         lock.withLock {

@@ -2429,6 +2429,7 @@ public actor AudioReceiverSession {
             return
         }
         trackBurst(message)
+        await noteCapturedBy()
         if let streamChange { _ = await streamChange.result }
         if let start = setAside {
             switch message {
@@ -2525,6 +2526,18 @@ public actor AudioReceiverSession {
         }
     }
 
+    /// What the storage was last told about which watch this is.
+    private var notedCapturedBy: CapturedByMeta?
+
+    /// Says which watch the recordings are made by, when more is known than was said before. The
+    /// reads that tell are not waited for, so they can arrive after the first audio.
+    private func noteCapturedBy() async {
+        let source = link.capturedBy
+        guard source != notedCapturedBy else { return }
+        notedCapturedBy = source
+        await sink.noteCapturedBy(source)
+    }
+
     /// A stream begins, or goes on after the connection was lost.
     private func beginStream(_ start: StreamStart) async throws {
         setAside = nil
@@ -2540,6 +2553,7 @@ public actor AudioReceiverSession {
         } else {
             try await closeOpenSegment(.superseded)
         }
+        await noteCapturedBy()
         let continuation = try await sink.openSegment(
             start: start,
             receivedAtMs: clock.nowMs,
@@ -2901,6 +2915,7 @@ public actor AudioReceiverSession {
     private func closeOpenSegment(_ reason: SegmentCloseReason) async throws {
         guard let ctx = stream else { return }
         stream = nil
+        await noteCapturedBy()
         try await sink.closeSegment(reason: reason)
         await resumeStore.save(
             ReceiverResumeState(

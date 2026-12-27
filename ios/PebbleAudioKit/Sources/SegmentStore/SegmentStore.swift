@@ -146,6 +146,9 @@ public actor SegmentStore {
     /// Each watch's newest reading of its stream's capture clock (`noteStreamTime`).
     private var streamClocks: [WatchID: (streamId: UInt32, reading: WatchClockMeta)] = [:]
 
+    /// What each watch has said on its present connection about which one it is.
+    private var captureSources: [WatchID: CapturedByMeta] = [:]
+
     private final class OpenSegment {
         let watch: WatchID
         var meta: SegmentMeta
@@ -373,6 +376,9 @@ public actor SegmentStore {
         // is not evidence of anything. Until then nothing may treat that file as this
         // segment's transcript (`SegmentMeta.hasCurrentTranscript`).
         continued.transcriptionState = .pending
+        // Made by an older build, or cut off before the watch had said. The stream is the same
+        // one, and no stream outlives a restart of the watch, so the firmware is too.
+        continued.capturedBy = (continued.capturedBy ?? CapturedByMeta()).filled(from: captureSources[watch])
         try writeMetaAtomically(continued)
         openByWatch[watch] = OpenSegment(
             watch: watch,
@@ -456,7 +462,8 @@ public actor SegmentStore {
         receivedAtMs: Int64,
         provenance: SegmentProvenance?,
         watch: WatchID,
-        dedupeFloorSequence: UInt32? = nil
+        dedupeFloorSequence: UInt32? = nil,
+        capturedBy: CapturedByMeta? = nil
     ) throws {
         try fm.createDirectory(at: segmentsDir, withIntermediateDirectories: true)
         segmentCounter += 1
@@ -515,6 +522,7 @@ public actor SegmentStore {
             recordedTimeZone: timeZoneId()
         )
         meta.watchId = watch.stored
+        meta.capturedBy = (capturedBy ?? CapturedByMeta()).filled(from: captureSources[watch])
         if let clock = streamClocks[watch], clock.streamId == start.streamId {
             meta.watchClock = clock.reading
         }
@@ -801,6 +809,17 @@ public actor SegmentStore {
         try writeMetaAtomically(segment.meta)
     }
 
+    /// See `SegmentSink.noteCapturedBy`. Goes on the open recording at once where that lacks it.
+    package func noteCapturedBy(_ source: CapturedByMeta, watch: WatchID = .first) {
+        captureSources[watch] = source
+        guard let segment = openByWatch[watch] else { return }
+        let known = (segment.meta.capturedBy ?? CapturedByMeta()).filled(from: source)
+        guard known != segment.meta.capturedBy else { return }
+        segment.meta.capturedBy = known
+        // Not worth a connection. If this write fails, the next one of this sidecar carries it.
+        try? writeMetaAtomically(segment.meta)
+    }
+
     /// Closes the recording one watch has open. No-op when it has none.
     package func closeSegment(reason: SegmentCloseReason, watch: WatchID = .first) throws {
         try closeSegmentInternal(.from(reason), watch: watch)
@@ -862,7 +881,7 @@ public actor SegmentStore {
         try closeSegmentInternal(.rotated, watch: segment.watch)
         try openSegmentInternal(
             start: start, receivedAtMs: nowMs(), provenance: provenance, watch: segment.watch,
-            dedupeFloorSequence: floor)
+            dedupeFloorSequence: floor, capturedBy: segment.meta.capturedBy)
     }
 
     // --- meta persistence ---------------------------------------------------------------------
