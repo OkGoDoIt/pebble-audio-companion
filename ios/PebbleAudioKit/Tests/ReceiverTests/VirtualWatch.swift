@@ -11,6 +11,8 @@ import WireProtocol
 // did, so a rehearsal can account for all of the audio instead of trusting either side.
 //
 // Set VIRTUAL_WATCH_BIN to the built program to run the suites that use it; without it they skip.
+// Set VIRTUAL_WATCH_BIN_1 as well to have the first watch run another build, so that a watch on
+// older firmware is rehearsed next to one on new.
 
 /// One frame's own account of itself.
 struct HeardFrame: Hashable {
@@ -31,6 +33,9 @@ struct HeardFrame: Hashable {
 
 final class VirtualWatch {
     static var program: String? { ProcessInfo.processInfo.environment["VIRTUAL_WATCH_BIN"] }
+    private static func program(for number: UInt8) -> String? {
+        ProcessInfo.processInfo.environment["VIRTUAL_WATCH_BIN_\(number)"] ?? program
+    }
 
     struct State {
         var microphoneOn = false
@@ -59,7 +64,7 @@ final class VirtualWatch {
         self.link = link
         let toWatch = Pipe()
         let fromWatch = Pipe()
-        process.executableURL = URL(fileURLWithPath: try #require(Self.program))
+        process.executableURL = URL(fileURLWithPath: try #require(Self.program(for: number)))
         process.arguments = ["audio_companion.serve"]
         process.environment = ["VIRTUAL_WATCH": "\(number)"]
         process.standardInput = toWatch
