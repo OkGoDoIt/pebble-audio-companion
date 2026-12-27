@@ -164,6 +164,7 @@ enum AddWatchStop: Equatable, Sendable {
     var actionTitle: String {
         switch self {
         case .lost: return Copy.Common.tryAgain
+        case .refused(.cantSendAudio): return Copy.FirmwareInstall.install
         case .refused(let failure): return failure.actionTitle
         }
     }

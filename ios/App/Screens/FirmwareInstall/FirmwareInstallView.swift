@@ -497,17 +497,33 @@ struct FirmwareAboutSheet: View {
     }
 }
 
-// MARK: - From Today and Settings → Watch
+// MARK: - From Today, Settings → Watch, and Add a Watch
 
 /// The same install for a watch that has lost the audio firmware — an official update replaced
-/// it — or carries one too old for this app. Closes itself once the watch comes back offering
-/// the audio service.
+/// it — or carries one too old for this app, and for a watch that is being added. Closes itself
+/// once the watch comes back offering the audio service.
 struct FirmwareInstallSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = FirmwareInstallModel()
+    @State private var model: FirmwareInstallModel
+    /// Whether the watch being added has turned up, or nil when this is for the watch in use.
+    private let newWatchIsHere: Bool?
 
     private var watch: any WatchStatusSource { SettingsDataSources.current.watch }
+
+    init() {
+        newWatchIsHere = nil
+        _model = State(initialValue: FirmwareInstallModel())
+    }
+
+    /// For a watch being added. Nothing is known about it yet, and what is known about the watch in
+    /// use must not answer for it, so this asks which watch it is before offering anything.
+    init(newWatchIsHere: Bool) {
+        self.newWatchIsHere = newWatchIsHere
+        _model = State(
+            initialValue: FirmwareInstallModel(
+                firmware: FirmwareUpdateModel(watch: { ConnectedWatchIdentity() })))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -526,13 +542,16 @@ struct FirmwareInstallSheet: View {
         }
         .background(Tokens.ground)
         .onChange(of: watch.needsAudioFirmware) { _, needs in
-            if !needs, model.hasSent { dismiss() }
+            if newWatchIsHere == nil, !needs, model.hasSent { dismiss() }
+        }
+        .onChange(of: newWatchIsHere) { _, here in
+            if here == true, model.hasSent { dismiss() }
         }
         // While the watch restarts into the new build, ask for it now and then — only while
         // this sheet is on screen and the app in front. The link's own backoff would find it
-        // too, up to two minutes later.
+        // too, up to two minutes later. A watch being added is looked for by the screen under this.
         .task(id: model.hasSent && scenePhase == .active) {
-            guard model.hasSent, scenePhase == .active else { return }
+            guard newWatchIsHere == nil, model.hasSent, scenePhase == .active else { return }
             while !Task.isCancelled {
                 watch.findWatch()
                 try? await Task.sleep(for: .seconds(15))

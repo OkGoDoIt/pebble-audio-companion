@@ -6,7 +6,7 @@ struct AddWatchSheet: View {
     @State private var model: AddWatchModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var showsFirmwareGuide = false
+    @State private var installsFirmware = false
 
     init(source: any WatchesSource) {
         _model = State(initialValue: AddWatchModel(source: source))
@@ -20,7 +20,7 @@ struct AddWatchSheet: View {
                 AddWatchList(
                     rows: model.rows, nothingToAdd: model.nothingToAdd, blocked: model.blocked,
                     choose: { model.choose($0) },
-                    openGuide: { showsFirmwareGuide = true }, openSettings: openPhoneSettings
+                    install: { installsFirmware = true }, openSettings: openPhoneSettings
                 )
                 .task { await model.look() }
             case .asking(let watch):
@@ -40,7 +40,9 @@ struct AddWatchSheet: View {
         .background(Tokens.ground.ignoresSafeArea())
         .presentationBackground(Tokens.ground)
         .presentationCornerRadius(Tokens.sheetRadius)
-        .sheet(isPresented: $showsFirmwareGuide) { FirmwareSetupGuideSheet() }
+        .sheet(isPresented: $installsFirmware) {
+            FirmwareInstallSheet(newWatchIsHere: !model.rows.isEmpty)
+        }
         .onDisappear { model.close() }
         #if DEBUG
         .onAppear { if let watch = DemoWatches.askedAtOnce { model.choose(watch) } }
@@ -63,7 +65,7 @@ struct AddWatchSheet: View {
 
     private func act(on why: AddWatchStop) {
         switch why {
-        case .refused(.cantSendAudio): showsFirmwareGuide = true
+        case .refused(.cantSendAudio): installsFirmware = true
         case .refused(.bluetoothDenied), .refused(.bluetoothOff): openPhoneSettings()
         default: model.tryAgain()
         }
@@ -82,7 +84,7 @@ struct AddWatchList: View {
     let nothingToAdd: Bool
     var blocked: OnboardingFailure?
     let choose: (FoundWatch) -> Void
-    let openGuide: () -> Void
+    let install: () -> Void
     let openSettings: () -> Void
 
     var body: some View {
@@ -112,8 +114,8 @@ struct AddWatchList: View {
                             dotColor: Tokens.neutralDot, headline: Copy.Watches.noneToAdd,
                             line: Copy.Watches.noneToAddLine,
                             action: .init(
-                                title: Copy.Onboarding.Failure.firmwareGuide, style: .bordered,
-                                handler: openGuide)
+                                title: Copy.FirmwareInstall.install, style: .bordered,
+                                handler: install)
                         )
                         .transition(.opacity)
                     }
