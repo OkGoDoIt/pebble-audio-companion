@@ -1,5 +1,6 @@
 import CompanionRuntime
 import Foundation
+import Receiver
 
 // Diagnostics · Two-microphone test. One person making a set of recordings: what to do now, in as
 // few words as it takes, and the words to read.
@@ -48,9 +49,18 @@ extension Copy {
             case .findMicrophones: nil
             }
         }
-        static let edges =
-            "Tap the upper left edge of your watch five times. Wait a moment. Then tap the lower "
-            + "right edge five times."
+        /// Where the round watch has its microphones is what this finds out, so it goes all the way
+        /// around.
+        static func edges(_ shape: WatchShape) -> String {
+            switch shape {
+            case .rectangular:
+                "Tap the upper left edge of your watch five times. Wait a moment. Then tap the "
+                    + "lower right edge five times."
+            case .round:
+                "Tap the edge of your watch at 12 o’clock five times. Wait a moment. Then do the "
+                    + "same at 3, 6, and 9 o’clock."
+            }
+        }
         static func passage(_ number: Int, of total: Int) -> String { "\(number) of \(total)" }
         static let record = "Record"
         static let connect = "Connect your watch to record."

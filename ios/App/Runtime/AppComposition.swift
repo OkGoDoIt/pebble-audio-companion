@@ -1392,6 +1392,7 @@ final class AppComposition {
             watchFirmware: {
                 receiver.watchFirmwareRevision.value ?? receiver.watchInfo.value?.fwVersionText
             },
+            watchHardware: { receiver.watchHardware.value.revision },
             appBuild: "\(BuildInfo.gitRevision) \(BuildInfo.builtAtISO8601)",
             keepAwake: { [workInFlight] in
                 micTestAwake.renew()

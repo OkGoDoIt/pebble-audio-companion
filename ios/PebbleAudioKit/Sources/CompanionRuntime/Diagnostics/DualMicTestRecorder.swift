@@ -98,6 +98,7 @@ public actor DualMicTestRecorder {
     private let clock: any ReceiverClock
     private let newClipId: @Sendable () -> UInt32
     private let watchFirmware: @Sendable () -> String?
+    private let watchHardware: @Sendable () -> String?
     private let appBuild: String
     private let keepAwake: @Sendable () -> Void
     private let log: @Sendable (String) -> Void
@@ -108,6 +109,7 @@ public actor DualMicTestRecorder {
         clock: any ReceiverClock = SystemClock(),
         newClipId: @escaping @Sendable () -> UInt32 = { .random(in: 1...UInt32.max) },
         watchFirmware: @escaping @Sendable () -> String? = { nil },
+        watchHardware: @escaping @Sendable () -> String? = { nil },
         appBuild: String = "",
         keepAwake: @escaping @Sendable () -> Void = {},
         log: @escaping @Sendable (String) -> Void = { _ in }
@@ -117,6 +119,7 @@ public actor DualMicTestRecorder {
         self.clock = clock
         self.newClipId = newClipId
         self.watchFirmware = watchFirmware
+        self.watchHardware = watchHardware
         self.appBuild = appBuild
         self.keepAwake = keepAwake
         self.log = log
@@ -265,7 +268,8 @@ public actor DualMicTestRecorder {
             frames: pcm.count / (ready.channels * 2), gainMdb: Int(ready.gainMdb),
             droppedMs: Int(ready.droppedMs), overruns: Int(ready.overruns),
             endDetail: Int(ready.detail), crc32: ready.crc32, crcOk: crcOk,
-            startWallMs: ready.startWallMs, watchFirmware: watchFirmware(), appBuild: appBuild)
+            startWallMs: ready.startWallMs, watchFirmware: watchFirmware(),
+            watchHardware: watchHardware(), appBuild: appBuild)
         let clip: DualMicClip
         do {
             clip = try store.save(

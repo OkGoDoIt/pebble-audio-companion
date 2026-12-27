@@ -83,7 +83,8 @@ def main():
         note = log.with_name(name + ".meta.json")
         if (a.id and name not in a.id) or not note.exists():
             continue
-        when = datetime.datetime.fromtimestamp(json.loads(note.read_text())["receivedAtMs"] / 1000)
+        meta = json.loads(note.read_text())
+        when = datetime.datetime.fromtimestamp(meta["receivedAtMs"] / 1000)
         if not a.first <= when.date().isoformat() <= a.last:
             continue
         pairs = read(log)
@@ -91,7 +92,9 @@ def main():
         if not second:
             continue
         totals += (len(pairs), second)
-        print(f"{when:%Y-%m-%d %H:%M}  {name}  {len(pairs) / 50:7.0f} s, both microphones {second / len(pairs):4.0%}")
+        # Each model has its microphones in other places, so what fits one may not fit the other.
+        watch = (meta.get("capturedBy") or {}).get("hardware") or "unknown watch"
+        print(f"{when:%Y-%m-%d %H:%M}  {name}  {watch}  {len(pairs) / 50:7.0f} s, both microphones {second / len(pairs):4.0%}")
         if a.out:
             write(pairs, a.out / f"{name}.wav")
     print(f"{totals[0] / 180000:.1f} hours, {totals[1] / 180000:.1f} of them with both microphones")

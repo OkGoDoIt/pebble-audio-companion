@@ -146,7 +146,7 @@ private struct DualMicTestCard: View {
     /// The words to read, or what to tap. Large, and never cut short.
     @ViewBuilder private var script: some View {
         if let words = test.passage?.text
-            ?? (test.condition == .findMicrophones ? Copy.MicTest.edges : nil)
+            ?? (test.condition == .findMicrophones ? Copy.MicTest.edges(test.shape) : nil)
         {
             Text(words)
                 .font(AppFont.sectionTitle.weight(.regular))
@@ -181,7 +181,7 @@ private struct DualMicTestCard: View {
                 ProgressView(value: total - left, total: total).tint(Tokens.tint)
                 if test.repeats {
                     finishButton(Copy.MicTest.stop)
-                } else if test.condition != .findMicrophones {
+                } else {
                     finishButton(Copy.MicTest.done)
                 }
             }

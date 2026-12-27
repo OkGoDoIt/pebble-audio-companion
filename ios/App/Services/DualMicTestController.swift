@@ -18,6 +18,7 @@ final class DualMicTestController {
     private(set) var isAvailable = false
     private(set) var connected = false
     private(set) var supported = false
+    private(set) var shape: WatchShape = .rectangular
     private(set) var phase: DualMicTestRecorder.Phase = .idle
     private(set) var clips: [DualMicClip] = []
     /// Stop was pressed; the clip under way is still being finished.
@@ -66,6 +67,11 @@ final class DualMicTestController {
                 guard let info else { continue }
                 self?.setSupported(
                     info.watchCapabilities & ProtocolConstants.capabilityDualMicTest != 0)
+            }
+        })
+        followers.append(Task { [weak self] in
+            for await hardware in receiver.watchHardware.stream() {
+                if let shape = hardware.shape { self?.update(\.shape, to: shape) }
             }
         })
     }
@@ -160,7 +166,7 @@ final class DualMicTestController {
 
 /// `-dualmic.preview <state>` opens the screen in one state without a watch, for reviewing it in
 /// the Simulator: ready, noisy, unavailable, recording, copying, waiting, saved, savedlost,
-/// failed, conversation, speaker, stopping, find, or empty. `live` runs the real recorder against
+/// failed, conversation, speaker, stopping, find, findround, or empty. `live` runs the real recorder against
 /// a stand-in watch.
 enum DualMicPreview {
     static var state: String? {
@@ -213,6 +219,9 @@ extension DualMicTestController {
             finishing = true
             phase = .copying(percent: 68, waiting: false)
         case "find": condition = .findMicrophones
+        case "findround":
+            condition = .findMicrophones
+            shape = .round
         default: break
         }
         return true
