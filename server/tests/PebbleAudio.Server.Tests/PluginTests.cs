@@ -166,11 +166,12 @@ public sealed partial class PluginTests(ArchiveServerFactory factory)
 		var token = await TokenAsync(userId);
 		using var http = factory.CreateClient();
 
-		// An empty archive still answers: today's date, nothing in it, and the day's link.
+		// An empty archive still answers: today's date, nothing in it, and the day's link. The phone has not said its
+		// time zone yet, so the date is UTC's, a day behind Jakarta's for part of every day.
 		var zone = LogicalDays.Zone(ArchiveFixture.Zone);
 		var today = LogicalDays.Of(DateTimeOffset.UtcNow, zone);
 		var empty = await JsonAsync(http, "/plugin/today", token);
-		Assert.Equal(ArchiveFixture.Key(today), empty.GetProperty("date").GetString());
+		Assert.Equal(ArchiveFixture.Key(LogicalDays.Of(DateTimeOffset.UtcNow, TimeZoneInfo.Utc)), empty.GetProperty("date").GetString());
 		Assert.Equal(0, empty.GetProperty("conversationCount").GetInt32());
 		Assert.Equal(JsonValueKind.Null, empty.GetProperty("current").ValueKind);
 		Assert.Equal(JsonValueKind.Null, empty.GetProperty("last").ValueKind);
