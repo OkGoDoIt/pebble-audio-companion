@@ -93,6 +93,6 @@ import Testing
         await service.refresh()
 
         #expect(service.publishCount == 2)
-        #expect(service.snapshot.value.openSegmentId != nil)
+        #expect(service.snapshot.value.openSegmentIds.isEmpty == false)
     }
 }

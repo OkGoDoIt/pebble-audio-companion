@@ -1,13 +1,15 @@
 #if canImport(CoreBluetooth)
 import CoreBluetooth
 import Foundation
+import SegmentStore
 import WireProtocol
 
 // Port of `adapter/ble-ios/.../IosAudioGattLink.kt` (plan 6.4) onto CoreBluetooth directly.
 //
-// The app creates this at launch so Core Bluetooth can restore the central. It prefers joining
-// an existing system connection over scanning and keeps notification handling append-and-return
-// fast: no decode, no transcription, just forwarding whole protocol messages into streams.
+// One link per watch, all on the phone's one central (`WatchCentral`), which sorts Core Bluetooth's
+// callbacks between them. It prefers joining an existing system connection over scanning and keeps
+// notification handling append-and-return fast: no decode, no transcription, just forwarding whole
+// protocol messages into streams.
 // Failure classification uses CBError/CBATTError DOMAINS/CODES, never localized strings.
 
 /// A `CBUUID` that may be shared between threads.
@@ -39,6 +41,10 @@ public enum AudioCompanionGattIds {
     /// fills it with the build's `git describe` tag (`fw/services/bluetooth/dis.c`), the same
     /// value a release bundle's manifest carries as `versionTag`.
     public static let firmwareRevisionCharacteristicUUID = GattUUID(string: "2A26")
+    /// Hardware Revision String: the board, on builds of ours that say it. See `WatchHardware`.
+    public static let hardwareRevisionCharacteristicUUID = GattUUID(string: "2A27")
+    public static let modelNumberCharacteristicUUID = GattUUID(string: "2A24")
+    public static let serialNumberCharacteristicUUID = GattUUID(string: "2A25")
     public static let serviceUUID = GattUUID(string: ProtocolConstants.serviceUUID)
     public static let infoCharacteristicUUID = GattUUID(string: ProtocolConstants.infoCharacteristicUUID)
     public static let controlCharacteristicUUID = GattUUID(string: ProtocolConstants.controlCharacteristicUUID)
@@ -56,6 +62,12 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// See `AudioGattLink.watchFirmwareRevision`. Re-read on every connection, so the build a
     /// flash installed replaces the old one as soon as the watch is back.
     public let watchFirmwareRevision = StateSubject<String?>(nil)
+    public let watchHardware = StateSubject<WatchHardware>(WatchHardware())
+    /// The firmware revision read on this connection, nil until it has been.
+    private let connectedFirmware = Locked<String?>(nil)
+    public var capturedBy: CapturedByMeta {
+        CapturedByMeta(hardware: watchHardware.value.revision, firmware: connectedFirmware.value)
+    }
 
     // Bounded so an unconsumed link (receiver stopped, link still subscribed) cannot grow
     // memory without limit; at ~7 data notifications/s the data bound is ~10 minutes.
@@ -65,10 +77,13 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     public var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
     public var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
 
-    private let defaults: UserDefaults
-    private let restoreIdentifier: String?
+    /// The watch this link is for. What is known about it is kept in the registry.
+    let watch: WatchID
+    private unowned let central: WatchCentral
+    private var registry: WatchRegistry { central.registry }
+    private var centralManager: CBCentralManager? { central.manager }
+    private var delegateQueue: DispatchQueue { central.queue }
 
-    private var centralManager: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var infoCharacteristic: CBCharacteristic?
     private var controlCharacteristic: CBCharacteristic?
@@ -126,7 +141,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// True between `connect()` and `disconnect()`: we should (re)establish the link whenever
     /// possible. Lets an unexpected drop or a Bluetooth-off -> on transition reconnect
     /// automatically instead of stranding the link Disconnected.
-    private var wantConnected = false
+    private(set) var wantConnected = false
 
     /// Set after a `.linkRejected` failure (stale GATT cache / needs re-pair). Retrying the same
     /// cached handles can only re-fail, so we stop re-driving connects until a real recovery
@@ -141,9 +156,20 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// Monotonic id for the scheduled-retry timer, cancelled the same way the watchdog is.
     private var retryGeneration = 0
 
-    /// See `setForeground`. Defaults to false: a link built during launch has nobody watching it
-    /// yet, and the safe default is the one that never tears down a pending connect.
-    private var isForeground = false
+    /// Whether a person is currently looking at the app.
+    ///
+    /// Drives ONE decision: whether a connect attempt gets the give-up watchdog. That watchdog
+    /// exists so a user staring at a spinner is not left there forever — it tears a stalled
+    /// attempt down and, after three, surfaces a failure. In the background it is actively
+    /// harmful: the thing it tears down is the outstanding pending connect, which is the ONLY
+    /// recovery mechanism that survives suspension (Core Bluetooth resolves it whenever the watch
+    /// returns, waking us through `bluetooth-central`). A relaunched-in-background app that armed
+    /// it therefore gave up on the one thing that was going to work, three stalls later, with
+    /// nobody there to see the failure it surfaced.
+    ///
+    /// Defaults to false: a link built during launch has nobody watching it yet, and the safe
+    /// default is the one that never tears down a pending connect.
+    var isForeground = false
 
     /// True between issuing a `connect()`/scan and Core Bluetooth answering it.
     ///
@@ -167,87 +193,15 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// Current backoff delay; doubles per failure, reset on Ready and on any explicit user action.
     private var retryDelayMs: Int64 = CoreBluetoothAudioGattLink.retryBaseDelayMs
 
-    /// State restoration is opt-in via `restoreIdentifier` (pass nil to disable, e.g. for tools).
-    public init(
-        restoreIdentifier: String? = AudioCompanionGattIds.restoreIdentifier,
-        defaults: UserDefaults = .standard
-    ) {
-        self.restoreIdentifier = restoreIdentifier
-        self.defaults = defaults
+    /// Made by `WatchCentral.link(for:)`, which outlives it.
+    init(central: WatchCentral, watch: WatchID) {
+        self.central = central
+        self.watch = watch
         super.init()
-        deviceName.value = defaults.string(forKey: Self.keyPeripheralName)
+        let known = registry.watch(watch)
+        deviceName.value = known?.name
+        watchHardware.value = known?.hardware ?? WatchHardware()
     }
-
-    /// Creates the central manager without dialling anything.
-    ///
-    /// LOAD-BEARING for state restoration. iOS delivers `willRestoreState` only to a
-    /// `CBCentralManager` created with the matching restore identifier **during the launch
-    /// cycle**. This link built its manager lazily inside `connect()`, and `connect()` is reached
-    /// only from an explicit user gesture — so on a relaunch no manager existed when iOS wanted to
-    /// hand back its state, `willRestoreState` was never called, and the restoration path was dead
-    /// code. Call this from the composition root, synchronously, at launch.
-    ///
-    /// `wantConnected` stays false, so this cannot start dialling on its own and cannot prompt the
-    /// watch (plan 4.2): only `connect()`/`resync()` express intent.
-    ///
-    /// Synchronous, as belt-and-braces rather than as a bug fix. The `async` this replaces was
-    /// almost certainly fine — `delegateQueue` is a private serial queue with nothing else on it
-    /// at launch, so the block ran microseconds later, and Core Bluetooth does not push
-    /// `willRestoreState` at a single missable instant: it delivers it as the first delegate
-    /// callback to whichever manager is instantiated with the matching restore identifier, with no
-    /// documented deadline tied to `didFinishLaunchingWithOptions` returning. But this method's
-    /// whole reason to exist is an ordering guarantee, and `sync` is the version that states the
-    /// guarantee instead of relying on a queue happening to be idle. Safe here because it is
-    /// called once, from the composition root, before any delegate callback can exist.
-    public func prepareForRestoration() {
-        delegateQueue.sync { [self] in
-            guard centralManager == nil else { return }
-            _ = makeCentralManager()
-            log("prepared central for state restoration")
-        }
-    }
-
-    /// Whether a person is currently looking at the app.
-    ///
-    /// Drives ONE decision: whether a connect attempt gets the give-up watchdog. That watchdog
-    /// exists so a user staring at a spinner is not left there forever — it tears a stalled
-    /// attempt down and, after three, surfaces a failure. In the background it is actively
-    /// harmful: the thing it tears down is the outstanding pending connect, which is the ONLY
-    /// recovery mechanism that survives suspension (Core Bluetooth resolves it whenever the watch
-    /// returns, waking us through `bluetooth-central`). A relaunched-in-background app that armed
-    /// it therefore gave up on the one thing that was going to work, three stalls later, with
-    /// nobody there to see the failure it surfaced.
-    public func setForeground(_ value: Bool) {
-        onDelegateQueue { [self] in
-            guard isForeground != value else { return }
-            isForeground = value
-            log("foreground=\(value)")
-        }
-    }
-
-    /// Where the adapter narrates itself, in addition to NSLog.
-    ///
-    /// NSLog alone needs a cable and Xcode, which is no use to the person actually holding the
-    /// phone in the failure. Set this from the composition root so the same transitions land in
-    /// Settings > Diagnostics > Detailed Logs, where they can be read and shared from the device.
-    public var logSink: ReceiverLog = .silent
-
-    /// Called on the delegate queue for every inbound notification, before it is handed on.
-    ///
-    /// The seam for the background-activity assertion, which lives above this module. It has to be
-    /// taken HERE, synchronously inside the Core Bluetooth callback: everything downstream is
-    /// asynchronous, and the whole risk is being suspended in the gap between this delegate
-    /// returning and the cooperative pool getting round to persisting the frame.
-    public var onInboundNotification: @Sendable () -> Void = {}
-
-    /// Called on the delegate queue when iOS relaunched this process to restore the central's
-    /// state — `willRestoreState`, whether or not it carries a peripheral. The launch-side truth
-    /// about a Core Bluetooth wake: the `bluetoothCentrals` launch option that used to carry it
-    /// is deprecated in iOS 26, and Apple's guidance is exactly this — reinstantiate the central
-    /// from its restore identifier and let `willRestoreState` speak. Set BEFORE
-    /// `prepareForRestoration()`; the callback can arrive within a millisecond of the central
-    /// being created.
-    public var onStateRestored: @Sendable () -> Void = {}
 
     /// Every Core Bluetooth transition, with a stable, greppable tag. This is the only place the
     /// adapter logs; it stays out of the data hot path (notifications are not logged per-frame).
@@ -257,14 +211,10 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             Self.logTag, String(describing: connectionState.value), connectGeneration,
             connectAttempts, message
         )
-        logSink("link \(describe(connectionState.value)): \(message)")
+        // The first watch's lines read as they always have.
+        let which = watch == .first ? "" : "\(watch) "
+        central.logSink("link \(which)\(describe(connectionState.value)): \(message)")
     }
-
-    /// The adapter's own serial queue: Core Bluetooth delivers every delegate callback here, and
-    /// all link state mutation funnels through it. It used to be `DispatchQueue.main`, which put
-    /// every notification, connect dance and watchdog on the UI thread — free serialization, paid
-    /// for in scroll hitches whenever the watch was streaming.
-    private let delegateQueue = DispatchQueue(label: "audio-companion.gatt-link")
 
     /// Runs `block` on the delegate serial queue, serializing lifecycle calls from arbitrary
     /// threads with the manager's delegate callbacks (delivered on this queue).
@@ -275,11 +225,10 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// Joins the existing system link when possible:
     /// retrieveConnectedPeripherals(withServices:) -> connect(); otherwise a pending connect()
     /// on the stored peripheral identifier. Scanning is a foreground-only onboarding fallback.
+    /// Once a watch has accepted this phone, only that one is used; see `WatchPeerChoice`.
     public func connect() {
         onDelegateQueue { [self] in
-            // Single CBCentralManager for the process; creating it here on the delegate queue
-            // guarantees exactly one even when connect() races in from several places at launch.
-            let manager = centralManager ?? makeCentralManager()
+            let manager = central.readyManager()
             wantConnected = true
             log("connect() requested, manager.state=\(manager.state.rawValue)")
             // Idempotent: a live or in-progress link must not be bounced. connect() is called on
@@ -319,7 +268,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             //
             // The whole CBManagerState machine hangs off `centralManagerDidUpdateState`, and every
             // branch of it is gated on `wantConnected`. But the manager is created by
-            // `prepareForRestoration()` with `wantConnected == false`, and Core Bluetooth delivers
+            // `WatchCentral.prepareForRestoration()` with `wantConnected == false`, and Core Bluetooth delivers
             // its one initial state within milliseconds of that — long before anything calls
             // `connect()`. So if Bluetooth was off, or permission had been revoked, that single
             // report was discarded, and the state is never re-delivered for an unchanged value.
@@ -363,18 +312,6 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         }
     }
 
-    private func makeCentralManager() -> CBCentralManager {
-        var options: [String: Any] = [:]
-        #if os(iOS)
-        if let restoreIdentifier {
-            options[CBCentralManagerOptionRestoreIdentifierKey] = restoreIdentifier
-        }
-        #endif
-        let manager = CBCentralManager(delegate: self, queue: delegateQueue, options: options)
-        centralManager = manager
-        return manager
-    }
-
     public func disconnect() {
         onDelegateQueue { [self] in
             log("disconnect() requested")
@@ -384,7 +321,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             connectGeneration += 1 // invalidate any pending watchdog
             cancelScheduledRetry()
             guard let manager = centralManager else { return }
-            manager.stopScan()
+            central.setScanning(false, for: watch)
             if let current = peripheral {
                 intentionalDisconnect = true
                 manager.cancelPeripheralConnection(current)
@@ -427,7 +364,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             wantConnected = true
             connectAttempts = 0
             cancelScheduledRetry()
-            manager.stopScan()
+            central.setScanning(false, for: watch)
             if let current = peripheral {
                 // Not an intentional (user) disconnect: didDisconnect re-issues the connect
                 // because wantConnected stays true, so the link rebuilds itself.
@@ -565,80 +502,120 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
 
     // --- connect path --------------------------------------------------------------------------
 
+    /// Dials the watch this link belongs to; see `WatchPeerChoice` for which one that is.
     private func connectWhenPoweredOn(_ manager: CBCentralManager) {
-        // Prefer a peripheral CoreBluetooth reports as *currently connected* (system already
-        // holds the ACL, e.g. the official Pebble app is connected) over a stored identifier. A
-        // stored identifier resolves to a CBPeripheral even when the watch is unreachable, and
-        // connecting to it pends forever with no error — the most likely cause of a stuck
-        // "Connecting".
-        let connected = connectedPeripherals(
-            manager,
-            serviceUUIDs: [
-                AudioCompanionGattIds.serviceUUID.raw,
-                AudioCompanionGattIds.pebblePairingServiceUUID.raw,
-            ]
-        )
-        if let existing = connected.first(where: { $0.isLikelyPebble }) ?? connected.first {
-            log("connectWhenPoweredOn: using currently-connected peripheral \(existing.name ?? existing.identifier.uuidString)")
-            connectPeripheral(manager, existing)
-            return
+        let stored = restoredPeripheral(manager)
+        let connected = available(offering: WatchCentral.watchServiceUUIDs)
+        var otherConnected: [CBPeripheral] = []
+        let choice = WatchPeerChoice.choose(
+            bound: recognizablePeer(stored: stored),
+            stored: stored?.identifier,
+            connected: connected.map(\.peer)
+        ) {
+            otherConnected = available(offering: WatchCentral.commonServiceUUIDs)
+            return otherConnected.map(\.peer)
         }
-
-        if let stored = restoredPeripheral(manager) {
-            log("connectWhenPoweredOn: using stored peripheral \(stored.identifier.uuidString)")
-            connectPeripheral(manager, stored)
-            return
-        }
-
-        // Device Information and Battery are too generic to pick blindly: AirPods, keyboards,
-        // and other nearby devices may expose them. Use them only when iOS gives us a
-        // Pebble-looking name, otherwise fall back to the explicit foreground scan below.
-        let namedPebble = connectedPeripherals(
-            manager,
-            serviceUUIDs: [
-                AudioCompanionGattIds.deviceInformationServiceUUID.raw,
-                AudioCompanionGattIds.batteryServiceUUID.raw,
-            ]
-        ).first { $0.isLikelyPebble }
-        if let namedPebble {
-            log("connectWhenPoweredOn: using named Pebble \(namedPebble.name ?? "?")")
-            connectPeripheral(manager, namedPebble)
-        } else {
+        let known = connected + otherConnected + [stored].compactMap { $0 }
+        switch choice {
+        case .connected(let id), .stored(let id):
+            guard let target = known.first(where: { $0.identifier == id }) else { return }
+            log("connectWhenPoweredOn: using \(choice)")
+            connectPeripheral(manager, target)
+        case .scan:
             log("connectWhenPoweredOn: no known peripheral; scanning")
             hasPendingConnect = true
-            manager.scanForPeripherals(
-                withServices: [
-                    AudioCompanionGattIds.serviceUUID.raw,
-                    AudioCompanionGattIds.pebblePairingServiceUUID.raw,
-                ],
-                options: nil
-            )
+            central.setScanning(true, for: watch)
         }
     }
 
-    private func connectedPeripherals(
-        _ manager: CBCentralManager,
-        serviceUUIDs: [CBUUID]
-    ) -> [CBPeripheral] {
-        var seen = Set<UUID>()
-        var result: [CBPeripheral] = []
-        for serviceUUID in serviceUUIDs {
-            for peripheral in manager.retrieveConnectedPeripherals(withServices: [serviceUUID])
-            where seen.insert(peripheral.identifier).inserted {
-                result.append(peripheral)
-            }
-        }
-        return result
+    /// The connected ones this link may consider: never another link's watch.
+    private func available(offering services: [GattUUID]) -> [CBPeripheral] {
+        central.connectedPeripherals(offering: services).filter { !isAnotherLinks($0.peer) }
+    }
+
+    private func isAnotherLinks(_ peer: WatchPeer) -> Bool {
+        WatchPeerChoice.belongsToAnother(peer, than: watch, among: registry.watches.value)
     }
 
     private func restoredPeripheral(_ manager: CBCentralManager) -> CBPeripheral? {
-        guard let uuidString = defaults.string(forKey: Self.keyPeripheralIdentifier),
-              let uuid = UUID(uuidString: uuidString)
-        else { return nil }
-        return manager.retrievePeripherals(withIdentifiers: [uuid]).first
+        guard let id = registry.watch(watch)?.peripheralId else { return nil }
+        return manager.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    /// The watch this link belongs to: the last one dialled, once it has accepted this phone.
+    /// Until then the link is free to take another, or a first try at the wrong watch would be
+    /// the only watch it could ever reach.
+    private var boundPeer: WatchPeer? { registry.watch(watch)?.boundPeer }
+
+    /// `boundPeer` for looking a watch up. An identifier this phone no longer knows, with no name
+    /// beside it, recognizes nothing, so it must not keep the link from finding a watch.
+    private func recognizablePeer(stored: CBPeripheral?) -> WatchPeer? {
+        guard let peer = boundPeer else { return nil }
+        return stored == nil && peer.name == nil ? nil : peer
+    }
+
+    /// Whether this link knows which watch it is for.
+    var isBound: Bool { boundPeer != nil }
+
+    func isUsing(_ candidate: CBPeripheral) -> Bool { candidate.identifier == peripheral?.identifier }
+
+    /// Whether a Core Bluetooth callback is about the watch this link is using. Callbacks for any
+    /// other one, such as a cancelled attempt answering late, must not touch the link.
+    func isOurs(_ candidate: CBPeripheral) -> Bool {
+        if let peripheral { return candidate.identifier == peripheral.identifier }
+        return WatchPeerChoice.accepts(candidate.peer, bound: boundPeer)
+    }
+
+    /// See `AudioGattLink.watchAcceptedPhone`.
+    public func watchAcceptedPhone() {
+        onDelegateQueue { [self] in
+            guard registry.watch(watch)?.hasAccepted == false else { return }
+            registry.update(watch) { $0.hasAccepted = true }
+            log("this link now belongs to \(deviceName.value ?? "this watch")")
+        }
+    }
+
+    /// See `AudioGattLink.forgetWatch`. The peripheral itself is left for `disconnect()` and its
+    /// callback to settle; only what a later connect would go by is dropped here.
+    public func forgetWatch() {
+        onDelegateQueue { [self] in
+            log("forgetting the remembered watch")
+            registry.forget(watch)
+            deviceName.value = nil
+            dropReadings()
+        }
+    }
+
+    /// What was read from the last watch says nothing about the next one.
+    private func dropReadings() {
+        watchHardware.value = WatchHardware()
+        watchFirmwareRevision.value = nil
+        watchBatteryPercent.value = nil
+    }
+
+    /// The watch was removed. Ends everything this link has going, for good.
+    func retire() {
+        log("the watch was removed; letting it go")
+        wantConnected = false
+        awaitingUserRecovery = false
+        hasPendingConnect = false
+        connectGeneration += 1
+        cancelScheduledRetry()
+        central.setScanning(false, for: watch)
+        if let current = peripheral {
+            current.delegate = nil
+            centralManager?.cancelPeripheralConnection(current)
+        }
+        peripheral = nil
+        resetCharacteristics()
+        if connectionState.value != .disconnected { connectionState.value = .disconnected }
     }
 
     private func connectPeripheral(_ manager: CBCentralManager, _ target: CBPeripheral) {
+        if let previous = peripheral, previous.identifier != target.identifier {
+            previous.delegate = nil
+            manager.cancelPeripheralConnection(previous)
+        }
         peripheral = target
         target.delegate = self
         rememberPeripheral(target)
@@ -651,14 +628,33 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// leaves `name` nil on a peripheral it has only just retrieved by identifier, so the last
     /// name we saw is kept rather than overwritten with nil.
     private func rememberPeripheral(_ target: CBPeripheral) {
-        defaults.set(target.identifier.uuidString, forKey: Self.keyPeripheralIdentifier)
+        let isSameWatch = registry.watch(watch)?.peripheralId == target.identifier
+            || boundPeer.map { WatchPeerChoice.accepts(target.peer, bound: $0) } == true
+        registry.update(watch) {
+            // Nothing known about the last watch holds for a different one.
+            if !isSameWatch { $0 = KnownWatch(id: $0.id, name: $0.name) }
+            $0.peripheralId = target.identifier
+        }
+        if !isSameWatch { dropReadings() }
         publishName(target.name)
+    }
+
+    /// Takes in something the watch said about which watch it is. Published and written only when
+    /// it is news.
+    private func noteHardware(_ change: (inout WatchHardware) -> Void) {
+        var hardware = watchHardware.value
+        change(&hardware)
+        guard hardware != watchHardware.value else { return }
+        let revision = watchHardware.value.revision
+        registry.update(watch) { $0.hardware = hardware }
+        watchHardware.value = hardware
+        if let board = hardware.revision, board != revision { log("watch board \(board)") }
     }
 
     private func publishName(_ name: String?) {
         guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         guard name != deviceName.value else { return }
-        defaults.set(name, forKey: Self.keyPeripheralName)
+        registry.update(watch) { $0.name = name }
         deviceName.value = name
     }
 
@@ -833,7 +829,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         }
         connectAttempts += 1
         log("watchdog timeout after \(Self.connectWatchdogMs)ms")
-        manager.stopScan()
+        central.setScanning(false, for: watch)
         // Cancel the stalled attempt. For a pending (never-connected) connect this fires no
         // delegate callback; for a connected-but-stuck-in-discovery peripheral it triggers a
         // disconnect we intentionally swallow here, since we re-drive the connect ourselves.
@@ -867,7 +863,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         hasPendingConnect = false
         let message = failure.detail ?? "connection failed"
         failPendingOperations(message)
-        centralManager?.stopScan()
+        central.setScanning(false, for: watch)
         resetCharacteristics()
         // A stale-cache / re-pair failure won't clear by retrying the same handles, so latch off
         // the automatic reconnects (connect() on foreground, unexpected-drop reconnect) until
@@ -980,6 +976,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         controlCharacteristic = nil
         dataCharacteristic = nil
         batteryLevelCharacteristic = nil
+        connectedFirmware.value = nil
         pendingNotifyCharacteristics.removeAll()
         failPendingOperations(reason)
         // The channels outlive the connection; their CONTENTS must not. A new GATT session takes a
@@ -1011,9 +1008,6 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         case operationInFlight
         case failed(String)
     }
-
-    private static let keyPeripheralIdentifier = "ios_audio_companion_peripheral_identifier"
-    private static let keyPeripheralName = "ios_audio_companion_peripheral_name"
 
     /// Stable, greppable prefix for the live device log.
     private static let logTag = "[AudioGattLink]"
@@ -1055,17 +1049,11 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     private static let connectingStaleMs: Int64 = 5_000
 }
 
-extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
-    public func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        // Defense in depth: bind to the first manager we see and ignore any stray callback from
-        // a different instance, so a transient/orphaned manager cannot tear down a healthy link.
-        if centralManager == nil { centralManager = central }
-        guard central === centralManager else {
-            log("ignoring state \(central.state.rawValue) from non-current central")
-            return
-        }
-        log("centralManagerDidUpdateState -> \(central.state.rawValue), wantConnected=\(wantConnected)")
-        switch central.state {
+/// What the central passes on about this link's watch.
+extension CoreBluetoothAudioGattLink {
+    func radioStateChanged(_ manager: CBCentralManager) {
+        log("centralManagerDidUpdateState -> \(manager.state.rawValue), wantConnected=\(wantConnected)")
+        switch manager.state {
         case .poweredOn:
             // `hasPendingConnect` is the guard that protects state restoration. On a relaunch
             // `willRestoreState` runs FIRST and issues the restored connect; this callback then
@@ -1080,7 +1068,7 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
                 awaitingUserRecovery = false
                 connectAttempts = 0
                 enterConnecting("Bluetooth powered on")
-                connectWhenPoweredOn(central)
+                connectWhenPoweredOn(manager)
             } else if hasPendingConnect {
                 log("Bluetooth powered on; leaving the outstanding connect alone")
             }
@@ -1090,22 +1078,22 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         // reason it must: the manager is created before `wantConnected` is ever true, so the one
         // initial report a powered-off radio produces used to be dropped on the floor here.
         default:
-            if wantConnected { applyPowerState(central.state) }
+            if wantConnected { applyPowerState(manager.state) }
         }
     }
 
-    #if os(iOS)
-    public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-        if centralManager == nil { centralManager = central }
-        guard central === centralManager else { return }
-        onStateRestored()
-        let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]
-        guard let restored = peripherals?.first else { return }
-        log("willRestoreState restored peripheral \(restored.identifier.uuidString) (\(peripherals?.count ?? 0) total)")
+    /// iOS relaunched the app and handed back what the last process had connected: this watch, or
+    /// nil when it was not among them.
+    func restore(_ restored: CBPeripheral?, of count: Int, _ manager: CBCentralManager) {
         wantConnected = true
-        peripheral = restored
-        restored.delegate = self
-        rememberPeripheral(restored)
+        if let restored {
+            log("willRestoreState restored peripheral \(restored.identifier.uuidString) (\(count) total)")
+            peripheral = restored
+            restored.delegate = self
+            rememberPeripheral(restored)
+        } else {
+            log("willRestoreState: none of \(count) is this link's watch")
+        }
         // A restoration relaunch is a background wake with nobody watching, so the connect is left
         // pending rather than watchdogged into a dead end.
         enterConnecting("restore", automatic: true)
@@ -1126,34 +1114,43 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         // So dial only when the radio is actually up, and go through `connectWhenPoweredOn` so the
         // preference order applies: a peripheral the system already holds a connection to beats a
         // restored handle, which is exactly the difference between instant and never.
-        if central.state == .poweredOn {
-            connectWhenPoweredOn(central)
+        if manager.state == .poweredOn {
+            connectWhenPoweredOn(manager)
         } else {
-            log("restore: radio not up yet (state=\(central.state.rawValue)); waiting for poweredOn")
+            log("restore: radio not up yet (state=\(manager.state.rawValue)); waiting for poweredOn")
         }
     }
-    #endif
 
-    public func centralManager(
-        _ central: CBCentralManager,
-        didDiscover peripheral: CBPeripheral,
-        advertisementData: [String: Any],
-        rssi RSSI: NSNumber
-    ) {
-        log("didDiscoverPeripheral \(peripheral.name ?? "?") rssi=\(RSSI); connecting")
-        central.stopScan()
+    /// The scan found a watch. Returns whether this link took it.
+    func discovered(
+        _ peripheral: CBPeripheral, _ found: WatchPeer, advertisedName: String?,
+        _ advertised: WatchHardware?, rssi: NSNumber, _ manager: CBCentralManager
+    ) -> Bool {
+        // Keep looking when it is not the watch this link belongs to.
+        guard WatchPeerChoice.accepts(
+            found, bound: recognizablePeer(stored: restoredPeripheral(manager))
+        ), !isAnotherLinks(found) else {
+            log("didDiscoverPeripheral \(found.name ?? "?"); not this link's watch, still scanning")
+            return false
+        }
+        log("didDiscoverPeripheral \(peripheral.name ?? "?") rssi=\(rssi); connecting")
+        central.setScanning(false, for: watch)
         self.peripheral = peripheral
         peripheral.delegate = self
         rememberPeripheral(peripheral)
-        // The advertisement carries a name even when the peripheral object has not resolved one
-        // yet, which is the usual case on the very first pairing — exactly when Settings most
-        // needs to name the watch it just found.
-        publishName(advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        publishName(advertisedName)
+        if let advertised {
+            noteHardware {
+                $0.platform = advertised.platform
+                $0.serialHash = advertised.serialHash ?? $0.serialHash
+            }
+        }
         hasPendingConnect = true
-        central.connect(peripheral, options: nil)
+        manager.connect(peripheral, options: nil)
+        return true
     }
 
-    public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    func connected(_ peripheral: CBPeripheral) {
         hasPendingConnect = false
         log("didConnectPeripheral \(peripheral.name ?? "?"); discovering services")
         // A successful connect clears any lingering watchdog-cancel flag (a cancelled *pending*
@@ -1176,21 +1173,13 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         AudioCompanionGattIds.deviceInformationServiceUUID,
     ]
 
-    public func centralManager(
-        _ central: CBCentralManager,
-        didFailToConnect peripheral: CBPeripheral,
-        error: Error?
-    ) {
+    func failedToConnect(_ peripheral: CBPeripheral, error: Error?) {
         hasPendingConnect = false
         log("didFailToConnectPeripheral error=\(describeError(error))")
         failAndReset(classifyFailure(error, fallback: .watchUnreachable))
     }
 
-    public func centralManager(
-        _ central: CBCentralManager,
-        didDisconnectPeripheral peripheral: CBPeripheral,
-        error: Error?
-    ) {
+    func disconnected(_ peripheral: CBPeripheral, error: Error?) {
         hasPendingConnect = false
         log("didDisconnectPeripheral intentional=\(intentionalDisconnect) wantConnected=\(wantConnected) error=\(describeError(error))")
         resetCharacteristics()
@@ -1227,7 +1216,7 @@ extension CoreBluetoothAudioGattLink: CBCentralManagerDelegate {
         // at 14:12 was still a drop at 17:58. The pending connect costs nothing while it waits.
         enterConnecting("unexpected drop, reconnecting", automatic: true)
         hasPendingConnect = true
-        central.connect(peripheral, options: nil)
+        centralManager?.connect(peripheral, options: nil)
     }
 }
 
@@ -1235,6 +1224,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
     /// A watch renamed on the watch (or a name that only resolves after connecting) updates the
     /// name Settings shows without waiting for a relaunch.
     public func peripheralDidUpdateName(_ peripheral: CBPeripheral) {
+        guard isOurs(peripheral) else { return }
         publishName(peripheral.name)
     }
 
@@ -1256,6 +1246,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         _ peripheral: CBPeripheral,
         didModifyServices invalidatedServices: [CBService]
     ) {
+        guard isOurs(peripheral) else { return }
         let ours = invalidatedServices.contains { $0.uuid == AudioCompanionGattIds.serviceUUID }
         log("didModifyServices invalidated=\(invalidatedServices.map { $0.uuid.uuidString }) ours=\(ours)")
         guard ours || invalidatedServices.isEmpty else { return }
@@ -1270,6 +1261,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard isOurs(peripheral) else { return }
         if let error {
             log("didDiscoverServices error=\(describeError(error))")
             failAndReset(classifyFailure(error, fallback: .unknown))
@@ -1309,39 +1301,66 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
             $0.uuid == AudioCompanionGattIds.deviceInformationServiceUUID
         }) {
             peripheral.discoverCharacteristics(
-                [AudioCompanionGattIds.firmwareRevisionCharacteristicUUID.raw], for: information
+                Self.deviceInformationUUIDs.map(\.raw), for: information
             )
         }
     }
 
-    /// The Device Information half of characteristic discovery: one read of the firmware
-    /// revision. Like the battery, nothing about the link waits on it.
+    private static let deviceInformationUUIDs: [GattUUID] = [
+        AudioCompanionGattIds.firmwareRevisionCharacteristicUUID,
+        AudioCompanionGattIds.hardwareRevisionCharacteristicUUID,
+        AudioCompanionGattIds.modelNumberCharacteristicUUID,
+        AudioCompanionGattIds.serialNumberCharacteristicUUID,
+    ]
+
+    /// The Device Information half of characteristic discovery: one read each of the firmware
+    /// revision and of what says which watch this is. Like the battery, nothing about the link
+    /// waits on it.
     private func handleDeviceInformationCharacteristics(_ peripheral: CBPeripheral,
                                                         _ service: CBService, error: Error?) {
         if let error {
             log("device information: characteristic discovery failed: \(describeError(error))")
             return
         }
-        guard let revision = service.characteristics?.first(where: {
-            $0.uuid == AudioCompanionGattIds.firmwareRevisionCharacteristicUUID
-        }) else {
-            log("device information: no firmware revision characteristic")
-            return
+        let offered = service.characteristics ?? []
+        for characteristic in offered
+        where Self.deviceInformationUUIDs.contains(where: { $0 == characteristic.uuid }) {
+            peripheral.readValue(for: characteristic)
         }
-        peripheral.readValue(for: revision)
+        if !offered.contains(where: {
+            $0.uuid == AudioCompanionGattIds.firmwareRevisionCharacteristicUUID
+        }) {
+            log("device information: no firmware revision characteristic")
+        }
+        if !offered.contains(where: {
+            $0.uuid == AudioCompanionGattIds.hardwareRevisionCharacteristicUUID
+        }) {
+            noteHardware { $0.note(revision: nil) }
+        }
     }
 
-    /// A Firmware Revision String: UTF-8, padded with NULs to the firmware's fixed field width.
-    private func handleFirmwareRevision(_ value: [UInt8], error: Error?) {
+    private func handleDeviceInformation(_ uuid: CBUUID, _ value: [UInt8], error: Error?) {
         if let error {
-            log("firmware revision read failed: \(describeError(error))")
+            log("device information \(uuid.uuidString) read failed: \(describeError(error))")
             return
         }
-        let text = String(decoding: value.prefix { $0 != 0 }, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, watchFirmwareRevision.value != text else { return }
-        watchFirmwareRevision.value = text
-        log("watch firmware \(text)")
+        let text = WatchHardware.text(value)
+        switch uuid {
+        case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
+            guard !text.isEmpty else { return }
+            connectedFirmware.value = text
+            guard watchFirmwareRevision.value != text else { return }
+            watchFirmwareRevision.value = text
+            log("watch firmware \(text)")
+        case AudioCompanionGattIds.hardwareRevisionCharacteristicUUID:
+            noteHardware { $0.note(revision: text) }
+        case AudioCompanionGattIds.modelNumberCharacteristicUUID:
+            if !text.isEmpty { noteHardware { $0.modelNumber = text } }
+        case AudioCompanionGattIds.serialNumberCharacteristicUUID:
+            if let hash = WatchHardware.hash(serial: text) { noteHardware { $0.serialHash = hash } }
+        default:
+            break
+        }
     }
 
     /// The Battery Service half of characteristic discovery: read the level once now, and
@@ -1386,6 +1405,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didDiscoverCharacteristicsFor service: CBService,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         // The Battery Service answers on this same delegate. It must never be mistaken for the
         // companion service failing discovery, which is what the fall-through below would call it.
         if service.uuid == AudioCompanionGattIds.batteryServiceUUID {
@@ -1431,6 +1451,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         // The battery subscription is not part of the handshake: it neither advances the pending
         // list nor may it re-run `reachReady`, and a refusal of it is not a link fault.
         if characteristic.uuid == AudioCompanionGattIds.batteryLevelCharacteristicUUID {
@@ -1459,6 +1480,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard isOurs(peripheral) else { return }
         let value: [UInt8] = characteristic.value.map { Array($0) } ?? []
         switch characteristic.uuid {
         case AudioCompanionGattIds.infoCharacteristicUUID:
@@ -1474,7 +1496,7 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
             }
         case AudioCompanionGattIds.controlCharacteristicUUID:
             if error == nil {
-                onInboundNotification()
+                central.onInboundNotification()
                 controlChannel.send(value)
             } else {
                 // Previously dropped in silence. A run of these is the signature of a link the
@@ -1484,17 +1506,16 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
             }
         case AudioCompanionGattIds.dataCharacteristicUUID:
             if error == nil {
-                onInboundNotification()
+                central.onInboundNotification()
                 dataChannel.send(value)
             } else {
                 log("data notification error: \(describeError(error))")
             }
         case AudioCompanionGattIds.batteryLevelCharacteristicUUID:
             handleBatteryLevel(value, error: error)
-        case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
-            handleFirmwareRevision(value, error: error)
         default:
-            break
+            guard Self.deviceInformationUUIDs.contains(where: { $0 == characteristic.uuid }) else { return }
+            handleDeviceInformation(characteristic.uuid, value, error: error)
         }
     }
 
@@ -1503,7 +1524,9 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         didWriteValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard characteristic.uuid == AudioCompanionGattIds.controlCharacteristicUUID else { return }
+        guard isOurs(peripheral),
+              characteristic.uuid == AudioCompanionGattIds.controlCharacteristicUUID
+        else { return }
         guard let pending = pendingControlWrite else { return }
         pendingControlWrite = nil
         pending.ticket.settled = true
@@ -1514,12 +1537,6 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         } else {
             pending.continuation.resume(returning: ())
         }
-    }
-}
-
-private extension CBPeripheral {
-    var isLikelyPebble: Bool {
-        name?.range(of: "Pebble", options: .caseInsensitive) != nil
     }
 }
 

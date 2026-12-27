@@ -328,7 +328,7 @@ private struct OnboardingConfirmView: View {
 }
 
 /// The watch-face consent mock (fixed colors — it depicts hardware, identical in dark mode).
-private struct WatchFaceMock: View {
+struct WatchFaceMock: View {
     private let strapColor = Tokens.watchStrap
     private let bezelColor = Tokens.watchBezel
 

@@ -71,6 +71,10 @@ public struct ConversationCutInputs: Equatable, Sendable {
     /// not the cut that was there, not a long silence, and not the segmenter deciding that the
     /// now longer conversation would be better divided a few minutes further on.
     public var joinSpans: [JoinSpan]
+    /// Every place inside a segment that was joined to what came before it, span or not. Read
+    /// only for a recording that starts partway in because another watch covers its opening: that
+    /// place is where the recording joins the one before, as offset 0 is for any other.
+    public var joinPoints: [String: Set<Int64>]
 
     public struct JoinSpan: Equatable, Sendable {
         public var from: ConversationCut
@@ -86,23 +90,39 @@ public struct ConversationCutInputs: Equatable, Sendable {
     public init(
         committed: [String: [Int64: ConversationStartReason]] = [:],
         splits: [String: Set<Int64>] = [:], joins: [String: Set<Int64>] = [:],
-        joinSpans: [JoinSpan] = []
+        joinSpans: [JoinSpan] = [], joinPoints: [String: Set<Int64>] = [:]
     ) {
         self.committed = committed
         self.splits = splits
         self.joins = joins
         self.joinSpans = joinSpans
+        self.joinPoints = joinPoints
     }
 
     public static let none = ConversationCutInputs()
     var isEmpty: Bool {
         committed.isEmpty && splits.isEmpty && joins.isEmpty && joinSpans.isEmpty
+            && joinPoints.isEmpty
     }
 }
 
 struct RunPlan {
     var cuts: [PlannedCut]
     var turns: [RunTurn]
+}
+
+/// One recording's place in a run: the whole of it, or the slice of it that is on the timeline.
+/// A recording another watch covers the middle of is in the run twice.
+struct RunMember {
+    var meta: SegmentMeta
+    var slice: SourceSlice?
+    /// The person joined it to what came before.
+    var isJoined = false
+
+    var startWallMs: Int64 { slice?.startWallMs ?? ConversationGrouper.segmentStartMs(meta) }
+    var endWallMs: Int64 { slice?.endWallMs ?? ConversationGrouper.segmentEndMs(meta) }
+    /// Whether it holds the recording's own end, and with it how the recording ended.
+    var reachesEnd: Bool { slice?.piece.endMediaMs == nil }
 }
 
 enum ConversationRunPlanner {
@@ -122,20 +142,41 @@ enum ConversationRunPlanner {
 
     // --- the run on both clocks --------------------------------------------------------------
 
+    /// A recording, or the slice of one that is on the timeline (`SourceOverlap`). Offsets into it
+    /// are always the recording's own; what a slice changes is where it starts and ends.
     struct Member {
         var meta: SegmentMeta
+        /// Where the member starts and ends on the wall clock: the recording's own edges, or the
+        /// slice's.
         var startWallMs: Int64
         var endWallMs: Int64
         var mediaSpanMs: Int64
         var isSettled: Bool
         var clock: SegmentMediaClock
+        /// Nil for a whole recording, which is every one in a library one watch made.
+        var slice: SourceSlice?
+        /// The person joined this member to what came before it.
+        var isJoined = false
+        /// The recording's own edges: the clock's zero, whatever the slice.
+        var recordingStartMs: Int64
+        var recordingEndMs: Int64
+
+        /// First offset the member holds.
+        var lowMediaMs: Int64 { slice?.piece.startMediaMs ?? 0 }
+        /// The offset it ends at, or nil when it runs to the recording's end.
+        var highMediaMs: Int64? { slice?.piece.endMediaMs }
+        var mediaEndMs: Int64 { highMediaMs ?? mediaSpanMs }
+
+        /// Anything at or before the first offset is the member's start, which is written 0.
+        func canonical(_ mediaMs: Int64) -> Int64 { mediaMs <= lowMediaMs ? 0 : mediaMs }
 
         /// Wall clock of a media offset, the same way `spokenRuns` places a turn: through the
         /// gap records where they add up, and as a plain offset where they do not.
         func wall(ofMedia mediaMs: Int64) -> Int64 {
-            let span = max(endWallMs - startWallMs, 0)
+            if lowMediaMs > 0, mediaMs <= lowMediaMs { return startWallMs }
+            let span = max(recordingEndMs - recordingStartMs, 0)
             let offset = clock.isExact ? clock.wall(fromMedia: mediaMs) : mediaMs
-            return startWallMs + min(max(offset, 0), span)
+            return recordingStartMs + min(max(offset, 0), span)
         }
 
         /// Where a piece starting at `mediaMs` starts on the wall clock, and where one ending
@@ -144,10 +185,11 @@ enum ConversationRunPlanner {
         /// piece that ends there ends BEFORE the gap while the one that starts there starts
         /// after it. Asking one frame inside the piece settles which.
         func wallStart(ofPieceAt mediaMs: Int64) -> Int64 {
-            mediaMs <= 0 ? startWallMs : wall(ofMedia: mediaMs + 1) - 1
+            mediaMs <= lowMediaMs ? startWallMs : wall(ofMedia: mediaMs + 1) - 1
         }
         func wallEnd(ofPieceTo mediaMs: Int64) -> Int64 {
-            mediaMs <= 0 ? startWallMs : wall(ofMedia: mediaMs - 1) + 1
+            if let highMediaMs, mediaMs >= highMediaMs { return endWallMs }
+            return mediaMs <= lowMediaMs ? startWallMs : wall(ofMedia: mediaMs - 1) + 1
         }
 
         /// Where this member's audio ends, for a member nothing else is known about. Where the
@@ -155,20 +197,42 @@ enum ConversationRunPlanner {
         /// dropped link — one such recording claims fifteen hours around fifteen minutes of
         /// audio) the span is a phantom, and the honest end is the audio it holds.
         var heardEndWallMs: Int64 {
-            clock.isExact ? endWallMs : min(endWallMs, startWallMs + mediaSpanMs)
+            clock.isExact ? endWallMs : min(endWallMs, recordingStartMs + mediaSpanMs)
+        }
+
+        /// Missing audio the member answers for. A hole another watch filled is outside every
+        /// slice, and is nobody's loss.
+        var lossSpansMs: [(Int64, Int64)] {
+            let spans = ConversationBoundaryDetector.lossSpansMs(meta)
+            guard slice != nil else { return spans }
+            return spans.compactMap { span in
+                let from = max(span.0, startWallMs)
+                let to = min(span.1, endWallMs)
+                return to > from ? (from, to) : nil
+            }
         }
     }
 
     static func members(
         _ metas: [SegmentMeta], evidence: [String: SegmentSpeechEvidence]
     ) -> [Member] {
-        metas.map { meta in
+        members(metas.map { RunMember(meta: $0) }, evidence: evidence)
+    }
+
+    static func members(
+        _ run: [RunMember], evidence: [String: SegmentSpeechEvidence]
+    ) -> [Member] {
+        run.map { item in
+            let meta = item.meta
             let clock = SegmentMediaClock(meta)
+            let start = ConversationGrouper.segmentStartMs(meta)
+            let end = ConversationGrouper.segmentEndMs(meta)
             return Member(
-                meta: meta, startWallMs: ConversationGrouper.segmentStartMs(meta),
-                endWallMs: ConversationGrouper.segmentEndMs(meta),
-                mediaSpanMs: clock.mediaSpanMs,
-                isSettled: evidence[meta.segmentId]?.isSettled == true, clock: clock)
+                meta: meta, startWallMs: item.slice?.startWallMs ?? start,
+                endWallMs: item.slice?.endWallMs ?? end, mediaSpanMs: clock.mediaSpanMs,
+                isSettled: evidence[meta.segmentId]?.isSettled == true, clock: clock,
+                slice: item.slice, isJoined: item.isJoined, recordingStartMs: start,
+                recordingEndMs: end)
         }
     }
 
@@ -184,6 +248,8 @@ enum ConversationRunPlanner {
                 $0.startMs == $1.startMs ? $0.endMs < $1.endMs : $0.startMs < $1.startMs
             }
             for span in ordered {
+                // A turn is on the timeline where its first instant is.
+                if member.slice?.piece.contains(mediaMs: max(span.startMs, 0)) == false { continue }
                 let start = member.wall(ofMedia: span.startMs)
                 let end = max(member.wall(ofMedia: span.endMs), start)
                 out.append(
@@ -212,14 +278,13 @@ enum ConversationRunPlanner {
     // --- the plan ------------------------------------------------------------------------------
 
     static func plan(
-        metas: [SegmentMeta],
+        run: [RunMember],
         evidence: [String: SegmentSpeechEvidence],
         policy: BoundaryPolicy,
         inputs: ConversationCutInputs,
-        joinedSegments: Set<String>,
         isOpenEnded: Bool
     ) -> RunPlan {
-        let members = members(metas, evidence: evidence)
+        let members = members(run, evidence: evidence)
         let turns = turns(members, evidence: evidence)
         guard !members.isEmpty else { return RunPlan(cuts: [], turns: turns) }
         let runStart = RunPosition(seg: 0, mediaMs: 0)
@@ -229,21 +294,25 @@ enum ConversationRunPlanner {
         // the talk just before a join is usually in the segment before it), and anywhere inside
         // the span a join joined.
         var joinWalls: [Int64] = []
-        var indexOf: [String: Int] = [:]
+        // The members a segment is in the run as: one, or a few slices of it in media order.
+        var indexesOf: [String: [Int]] = [:]
         for (index, member) in members.enumerated() {
             let id = member.meta.segmentId
-            indexOf[id] = index
+            indexesOf[id, default: []].append(index)
             for offset in inputs.joins[id] ?? [] { joinWalls.append(member.wall(ofMedia: offset)) }
-            if joinedSegments.contains(id) { joinWalls.append(member.startWallMs) }
+            if member.isJoined { joinWalls.append(member.startWallMs) }
+        }
+        func position(of cut: ConversationCut) -> RunPosition? {
+            guard let indexes = indexesOf[cut.segmentId], let last = indexes.last else {
+                return nil
+            }
+            let index = indexes.first { cut.mediaMs < members[$0].highMediaMs ?? .max } ?? last
+            return RunPosition(seg: index, mediaMs: members[index].canonical(cut.mediaMs))
         }
         var spans: [(from: RunPosition, to: RunPosition)] = []
         for span in inputs.joinSpans {
-            let from = indexOf[span.from.segmentId].map {
-                RunPosition(seg: $0, mediaMs: span.from.mediaMs)
-            }
-            let to = span.to.flatMap { cut in
-                indexOf[cut.segmentId].map { RunPosition(seg: $0, mediaMs: cut.mediaMs) }
-            }
+            let from = position(of: span.from)
+            let to = span.to.flatMap(position(of:))
             // A span with neither end in this run is about another run. One whose start has
             // been deleted protects from the run's start; one with no end, to the run's end.
             guard from != nil || to != nil else { continue }
@@ -258,6 +327,10 @@ enum ConversationRunPlanner {
 
         var cuts: [RunPosition: PlannedCut] = [:]
         func add(_ cut: PlannedCut) {
+            var cut = cut
+            if cut.position.seg < members.count {
+                cut.position.mediaMs = members[cut.position.seg].canonical(cut.position.mediaMs)
+            }
             guard cut.position > runStart, cut.position < runEnd else { return }
             // A hard cut and a fixed one at the same place: the fixed one wins, it is the one
             // whose id other things may already hang on.
@@ -268,8 +341,7 @@ enum ConversationRunPlanner {
         // 1. Hard cuts.
         if policy.quietSplitMs != .max {
             for cut in quietCuts(
-                members: members, turns: turns, evidence: evidence, policy: policy,
-                joinedSegments: joinedSegments)
+                members: members, turns: turns, evidence: evidence, policy: policy)
             where !isBlocked(cut.position) {
                 add(cut)
             }
@@ -284,15 +356,18 @@ enum ConversationRunPlanner {
         // (The person's first: where both name the same place, it is the person's cut.)
         for (index, member) in members.enumerated() {
             let id = member.meta.segmentId
-            for media in inputs.splits[id] ?? [] where media > 0 && media < member.mediaSpanMs {
+            // A slice holds the decisions about its own part; those about its first offset are
+            // about the join with the member before it.
+            for media in inputs.splits[id] ?? []
+            where media > 0 && media >= member.lowMediaMs && media < member.mediaEndMs {
                 add(
                     PlannedCut(
                         position: RunPosition(seg: index, mediaMs: media), reason: .manual,
                         kind: .fixed))
             }
-            for (media, reason) in inputs.committed[id] ?? [:] where media >= 0 {
-                let position = RunPosition(seg: index, mediaMs: media)
-                guard media == 0 || media < member.mediaSpanMs, !isBlocked(position) else {
+            for (media, reason) in inputs.committed[id] ?? [:] where media >= member.lowMediaMs {
+                let position = RunPosition(seg: index, mediaMs: member.canonical(media))
+                guard media == 0 || media < member.mediaEndMs, !isBlocked(position) else {
                     continue
                 }
                 add(PlannedCut(position: position, reason: reason, kind: .fixed))
@@ -332,7 +407,7 @@ enum ConversationRunPlanner {
     /// on a quarter of an hour of nothing — and, more to the point, so a conversation that has
     /// ended does not change when the recording goes on.
     ///
-    /// `joinedSegments` are segments whose own start the person joined to what came before.
+    /// A member may have been joined by the person to what came before it (`Member.isJoined`).
     /// When conversations were whole segments a quiet split landed on the segment join nearest
     /// the middle of the silence, so "these are one conversation" was recorded against that
     /// segment. The same silence is now cut at the first word after it, somewhere else — and
@@ -340,7 +415,7 @@ enum ConversationRunPlanner {
     /// segment's start is not cut at all.
     static func quietCuts(
         members: [Member], turns: [RunTurn], evidence: [String: SegmentSpeechEvidence],
-        policy: BoundaryPolicy, joinedSegments: Set<String> = []
+        policy: BoundaryPolicy
     ) -> [PlannedCut] {
         guard !turns.isEmpty, let first = members.first else { return [] }
         let runStartMs = first.startWallMs
@@ -396,17 +471,14 @@ enum ConversationRunPlanner {
             let duration = to - from
             guard duration >= policy.quietSplitMs else { return nil }
             let overlapping = members.filter { $0.endWallMs > from && $0.startWallMs < to }
-            if !joinedSegments.isEmpty,
-                overlapping.contains(where: {
-                    joinedSegments.contains($0.meta.segmentId)
-                        && $0.startWallMs >= from && $0.startWallMs <= to
-                })
-            {
+            if overlapping.contains(where: {
+                $0.isJoined && $0.startWallMs >= from && $0.startWallMs <= to
+            }) {
                 return nil
             }
             let lostMs = overlapping.reduce(Int64(0)) { total, member in
                 total
-                    + ConversationBoundaryDetector.lossSpansMs(member.meta).reduce(Int64(0)) {
+                    + member.lossSpansMs.reduce(Int64(0)) {
                         $0 + max(0, min($1.1, to) - max($1.0, from))
                     }
             }
@@ -447,7 +519,7 @@ enum ConversationRunPlanner {
                 let turn = turns[last]
                 let after = turn.mediaEndMs + postRollMs
                 let position =
-                    after < members[turn.seg].mediaSpanMs
+                    after < members[turn.seg].mediaEndMs
                     ? RunPosition(seg: turn.seg, mediaMs: after)
                     : RunPosition(seg: turn.seg + 1, mediaMs: 0)
                 out.append(PlannedCut(position: position, reason: reason, kind: .hard))
@@ -476,10 +548,9 @@ enum ConversationRunPlanner {
         let threshold = Int64(Double(policy.quietSplitMs) * policy.lossThresholdMultiplier)
         var out: [PlannedCut] = []
         for (index, member) in members.enumerated() where !member.isSettled && member.clock.isExact {
-            for span in ConversationBoundaryDetector.lossSpansMs(member.meta)
-            where span.1 - span.0 >= threshold {
-                let media = member.clock.media(fromWall: span.0 - member.startWallMs)
-                guard media > 0, media < member.mediaSpanMs else { continue }
+            for span in member.lossSpansMs where span.1 - span.0 >= threshold {
+                let media = member.clock.media(fromWall: span.0 - member.recordingStartMs)
+                guard media > member.lowMediaMs, media < member.mediaEndMs else { continue }
                 out.append(
                     PlannedCut(
                         position: RunPosition(seg: index, mediaMs: media), reason: .interrupted,
@@ -527,7 +598,7 @@ enum ConversationRunPlanner {
             var lost: Int64 = 0
             for member in members
             where member.endWallMs > previousEnd && member.startWallMs < startMs {
-                for span in ConversationBoundaryDetector.lossSpansMs(member.meta) {
+                for span in member.lossSpansMs {
                     lost += max(0, min(span.1, startMs) - max(span.0, previousEnd))
                 }
             }
@@ -536,8 +607,8 @@ enum ConversationRunPlanner {
 
         for seg in lower.seg..<min(upper.seg + 1, members.count) {
             let member = members[seg]
-            let low = seg == lower.seg ? lower.mediaMs : 0
-            let high = seg == upper.seg ? upper.mediaMs : Int64.max
+            let low = max(seg == lower.seg ? lower.mediaMs : 0, member.lowMediaMs)
+            let high = min(seg == upper.seg ? upper.mediaMs : .max, member.highMediaMs ?? .max)
             guard high > low else { continue }
             if !member.isSettled {
                 let start = member.wallStart(ofPieceAt: low)
@@ -553,7 +624,7 @@ enum ConversationRunPlanner {
                             wallStartMs: start, wallEndMs: wallEnd, gapBeforeMs: 0, lines: 0,
                             words: 0, terms: [], isDialogue: false, isForeign: false,
                             isDictation: false, opensWithGreeting: false, isOpaque: true),
-                        position: RunPosition(seg: seg, mediaMs: low)))
+                        position: RunPosition(seg: seg, mediaMs: member.canonical(low))))
                 previousEnd = max(previousEnd ?? wallEnd, wallEnd)
                 blockSegment = -1
                 continue
@@ -605,6 +676,7 @@ enum ConversationRunPlanner {
                     lineEnd = turn.wallEndMs
                     blockSegment = seg
                     var cut = position(beforeTurn: turnCursor, in: turns)
+                    cut.mediaMs = member.canonical(cut.mediaMs)
                     if cut < lower { cut = lower }
                     out.append(
                         PlacedBlock(
@@ -739,8 +811,9 @@ enum ConversationRunPlanner {
             return true
         }
         for seg in lower.seg..<min(upper.seg + 1, members.count) where !members[seg].isSettled {
-            let low = seg == lower.seg ? lower.mediaMs : 0
-            let high = seg == upper.seg ? upper.mediaMs : Int64.max
+            let low = max(seg == lower.seg ? lower.mediaMs : 0, members[seg].lowMediaMs)
+            let high = min(
+                seg == upper.seg ? upper.mediaMs : .max, members[seg].highMediaMs ?? .max)
             if high > low { return true }
         }
         return false

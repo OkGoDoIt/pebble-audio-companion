@@ -191,6 +191,9 @@ struct CaptureToggle: View {
 
     let controller: CaptureController
     var layout: Layout = .compact
+    var title = Copy.Capture.title
+    /// Off when the row above already says it (two watches: the one in use does).
+    var showsLine = true
     /// Reported when a chosen reminder cannot be delivered; the surface decides how to say it.
     var onReminderUnavailable: () -> Void = {}
 
@@ -234,34 +237,36 @@ struct CaptureToggle: View {
             // with the sentence, and on a microphone switch the on/off word is the part that
             // must always be spoken. The card's headline carries the state visually; the hint
             // adds what the headline cannot say (when a pause ends).
-            Toggle(Copy.Capture.title, isOn: binding)
+            Toggle(title, isOn: binding)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(Tokens.good)
-                .accessibilityLabel(Copy.Capture.title)
+                .accessibilityLabel(title)
                 .accessibilityHint(status.line)
         case .row:
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Copy.Capture.title)
+                    Text(title)
                         .font(AppFont.callout)
                         .foregroundStyle(Tokens.label)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(status.line)
-                        .font(AppFont.footnote)
-                        .foregroundStyle(status.isPaused ? Tokens.attention : Tokens.meta)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if showsLine {
+                        Text(status.line)
+                            .font(AppFont.footnote)
+                            .foregroundStyle(status.isPaused ? Tokens.attention : Tokens.meta)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 // The switch keeps its intrinsic width, so at accessibility sizes the label
                 // wraps rather than being hyphenated into the leftover column.
                 Spacer(minLength: 10)
                 // No hint here: the state line beside it is a real element VoiceOver already
                 // reads, and repeating it as a hint would say the same sentence twice.
-                Toggle(Copy.Capture.title, isOn: binding)
+                Toggle(title, isOn: binding)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(Tokens.good)
-                    .accessibilityLabel(Copy.Capture.title)
+                    .accessibilityLabel(title)
             }
         }
     }

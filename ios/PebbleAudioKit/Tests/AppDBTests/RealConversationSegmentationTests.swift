@@ -207,20 +207,20 @@ struct RealConversationSegmentationTests {
     @Test func topicSizedConversationsAgainstTheLabels() throws {
         let library = try loadLibrary()
         let before = ConversationGrouper.group(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: library.evidence, policy: .quietOnly)
         let clock = ContinuousClock()
         var after: [GroupedConversation] = []
         let elapsed = clock.measure {
             after = ConversationGrouper.group(
-                segments: library.metas, pauses: [], openSegmentId: nil,
+                segments: library.metas, pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: "UTC", evidence: library.evidence)
         }
         print("grouping \(library.metas.count) segments took \(elapsed)")
         // The same library again, with the cuts the first pass would have written down and a
         // memo: what a relaunch costs, and what every later pass costs.
         let first = ConversationGrouper.groupDetailed(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: library.evidence)
         var committed: [String: [Int64: ConversationStartReason]] = [:]
         for (cut, reason) in first.cutsToCommit {
@@ -231,13 +231,13 @@ struct RealConversationSegmentationTests {
         var relaunch: [GroupedConversation] = []
         let cold = clock.measure {
             relaunch = ConversationGrouper.group(
-                segments: library.metas, pauses: [], openSegmentId: nil,
+                segments: library.metas, pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: "UTC", evidence: library.evidence, cutInputs: inputs,
                 memo: memo)
         }
         let warm = clock.measure {
             _ = ConversationGrouper.group(
-                segments: library.metas, pauses: [], openSegmentId: nil,
+                segments: library.metas, pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: "UTC", evidence: library.evidence, cutInputs: inputs,
                 memo: memo)
         }
@@ -279,7 +279,7 @@ struct RealConversationSegmentationTests {
         let library = try loadLibrary()
         func longest(_ evidence: [String: SegmentSpeechEvidence]) -> Int64 {
             ConversationGrouper.group(
-                segments: library.metas, pauses: [], openSegmentId: nil,
+                segments: library.metas, pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: "UTC", evidence: evidence
             ).map { $0.endMs - $0.startMs }.max() ?? 0
         }
@@ -323,10 +323,10 @@ struct RealConversationSegmentationTests {
 
         let memo = GroupingMemo()
         let first = try await ConversationGrouper.rebuildDetailed(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: library.evidence, memo: memo, db: database)
         let second = try await ConversationGrouper.rebuildDetailed(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: library.evidence, memo: memo, db: database)
         let settled = try await ConversationCutStore(db: database).committed()
         let longest = first.conversations.map { $0.endMs - $0.startMs }.max() ?? 0

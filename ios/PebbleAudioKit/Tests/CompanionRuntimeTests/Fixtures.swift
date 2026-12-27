@@ -29,6 +29,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
     private let lock = NSLock()
     private var _resyncCount = 0
     private var _disconnectCount = 0
+    private var _forgetCount = 0
     private var _controlWrites: [[UInt8]] = []
 
     private let controlChannel = ByteChannel()
@@ -36,6 +37,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
 
     var resyncCount: Int { lock.withLock { _resyncCount } }
     var disconnectCount: Int { lock.withLock { _disconnectCount } }
+    var forgetCount: Int { lock.withLock { _forgetCount } }
 
     /// Raw control writes seen by the "watch".
     var controlWrites: [[UInt8]] { lock.withLock { _controlWrites } }
@@ -67,6 +69,7 @@ final class IdleGattLink: AudioGattLink, @unchecked Sendable {
     var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
     func disconnect() { lock.withLock { _disconnectCount += 1 } }
     func resync() { lock.withLock { _resyncCount += 1 } }
+    func forgetWatch() { lock.withLock { _forgetCount += 1 } }
 
     func pushControl(_ message: AudioCompanionMessage) { controlChannel.send(message.encode()) }
     func pushData(_ message: AudioCompanionMessage) { dataChannel.send(message.encode()) }
@@ -521,17 +524,18 @@ final class RuntimeFixture: @unchecked Sendable {
             router: router,
             pcmSource: { _ in AsyncThrowingStream { $0.finish() } },
             transcriptStore: transcriptStore,
-            isSegmentOpen: { id in await store.openSegmentId == id }
+            isSegmentOpen: { id in await store.openSegmentIds.contains(id) }
         )
         let evaluator = LossEventEvaluator(
             notifier: lossNotifier,
             captureIsActive: { settingsBox.captureIntent == .active }
         )
         receiver = ReceiverService(
-            link: link,
+            registry: WatchRegistry(defaults: UserDefaults(suiteName: root.lastPathComponent)!),
+            links: OneWatchLink(link),
             store: store,
             retention: retention,
-            resumeStore: FileReceiverResumeStore(root: root),
+            resumeStore: { [root] in FileReceiverResumeStore(root: root, watch: $0) },
             config: Fixture.receiverConfig(),
             clock: clock,
             initialIntent: settings.captureIntent,

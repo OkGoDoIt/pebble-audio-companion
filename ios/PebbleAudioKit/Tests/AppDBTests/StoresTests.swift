@@ -463,7 +463,7 @@ import Testing
             id: "s3", stream: 9, startTimeMs: s3start,
             durationSamples: minutesSamples(20), tz: zone)
         try await ConversationGrouper.rebuild(
-            segments: [s1, s2, s3], pauses: [], openSegmentId: nil,
+            segments: [s1, s2, s3], pauses: [], openSegmentIds: [],
             fallbackTimeZoneID: zone, db: db)
 
         try await db.writer.write { d in
@@ -544,7 +544,7 @@ import Testing
             durationSamples: minutesSamples(10), tz: "UTC")
         meta.transcriptionState = .complete
         try await ConversationGrouper.rebuild(
-            segments: [meta], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC", db: db)
+            segments: [meta], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC", db: db)
 
         // No row in transcription_tasks at all — the queue never saw this segment.
         let row = try #require(try await ConversationQueries(db: db).library()
@@ -622,7 +622,7 @@ import Testing
                 close: nil, tz: zone),
         ]
         try await ConversationGrouper.rebuild(
-            segments: segments, pauses: [], openSegmentId: "s5", fallbackTimeZoneID: zone, db: db)
+            segments: segments, pauses: [], openSegmentIds: ["s5"], fallbackTimeZoneID: zone, db: db)
 
         try await db.writer.write { d in
             for (segment, state) in [

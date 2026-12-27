@@ -274,7 +274,7 @@ public struct LegacyImporter: @unchecked Sendable {
 
             let metas = await store.listSegments()
             let grouped = try await ConversationGrouper.rebuild(
-                segments: metas, pauses: [], openSegmentId: nil,
+                segments: metas, pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: timeZoneID, db: database)
             stats.conversationsFormed = grouped.count
 
@@ -312,7 +312,7 @@ public struct LegacyImporter: @unchecked Sendable {
                 // maps old segment ids onto them.
                 let metas = await store.listSegments()
                 stats.conversationsFormed = try await ConversationGrouper.rebuild(
-                    segments: metas, pauses: [], openSegmentId: nil,
+                    segments: metas, pauses: [], openSegmentIds: [],
                     fallbackTimeZoneID: timeZoneID, db: database
                 ).count
             }

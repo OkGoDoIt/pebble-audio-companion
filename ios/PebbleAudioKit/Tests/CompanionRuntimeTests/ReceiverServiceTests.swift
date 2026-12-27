@@ -103,7 +103,7 @@ import WireProtocol
         let fixture = try RuntimeFixture()
         // The watch refused because Background Audio is off there: without a resync the new
         // enable request is never even seen.
-        fixture.receiver.state.value = .denied(statusRaw: Int(AuthStatus.deniedDisabled.rawValue))
+        fixture.receiver.watches.session.state.value = .denied(statusRaw: Int(AuthStatus.deniedDisabled.rawValue))
 
         await fixture.receiver.armWatchEnableRequest()
 
@@ -308,5 +308,6 @@ import WireProtocol
         #expect(await resumeStore.load() == nil)
         #expect(!fixture.receiver.isRunning)
         #expect(fixture.link.disconnectCount == 1)
+        #expect(fixture.link.forgetCount == 1, "or the next setup could only ever be this watch")
     }
 }

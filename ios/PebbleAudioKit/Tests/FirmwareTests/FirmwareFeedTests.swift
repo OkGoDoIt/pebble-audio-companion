@@ -32,7 +32,11 @@ struct FirmwareFeedTests {
         let feed = try FirmwareFeed.decode(firmwareFixture("feed_valid.json"))
         #expect(feed.schemaVersion == 1)
         #expect(feed.releases.count == 5)
-        #expect(feed.rejectedCount == 0)
+        #expect(feed.rejected.isEmpty)
+        // Entries from before the Round 2 name no hardware, and ours were all for the one Time 2.
+        #expect(latestHardware(feed, board: "obelix") == [.obelixPVT])
+        // Another board that does not say which revision it is for is offered to nobody.
+        #expect(latestHardware(feed, board: "asterix") == [nil])
 
         let latest = try #require(feed.releases.first { $0.version.raw == "v4.36.1" && $0.board == .pebbleTime2 })
         #expect(latest.board.displayName == "Pebble Time 2")
@@ -48,13 +52,50 @@ struct FirmwareFeedTests {
         let feed = try FirmwareFeed.decode(firmwareFixture("feed_hostile.json"))
         // Exactly one entry in that document is sound.
         #expect(feed.releases.count == 1)
-        #expect(feed.rejectedCount == 5)
+        #expect(feed.rejectedCount(for: .obelixPVT) == 5)
+        #expect(feed.rejectedCount(for: .getafixDVT2) == 0)
         #expect(feed.releases[0].version.raw == "v4.35.0")
 
         // Specifically: nothing plaintext, nothing digest-less, nothing unorderable survived.
         #expect(!feed.releases.contains { $0.assetURL.scheme != "https" })
         #expect(feed.releases.allSatisfy { FirmwareRelease.isSHA256Hex($0.sha256) })
         #expect(!feed.releases.contains { $0.version.raw == "latest" })
+    }
+
+    private func latestHardware(_ feed: FirmwareFeed, board: String) -> Set<FirmwareHardware?> {
+        Set(feed.releases.filter { $0.board.id == board }.map(\.hardware))
+    }
+
+    @Test("Each watch's builds are told apart, and a bad entry is only its own watch's news")
+    func twoBoards() throws {
+        let feed = try FirmwareFeed.decode(firmwareFixture("feed_two_boards.json"))
+        #expect(feed.releases.map(\.hardware) == [.obelixPVT, .getafixDVT2])
+        let time2 = feed.releases[0]
+        let round2 = feed.releases[1]
+        #expect(round2.board.displayName == "Pebble Round 2")
+        // The Time 2 keeps the names an earlier version of the app filed its builds under.
+        #expect(time2.id == "obelix/v4.48.0-1700-g1a2b3c4d5")
+        #expect(time2.suggestedFileName == "pebble-v4.48.0-1700-g1a2b3c4d5-obelix.pbz")
+        #expect(round2.id == "getafix_dvt2/v4.48.0-1690-g5d4c3b2a1")
+        #expect(round2.suggestedFileName == "pebble-v4.48.0-1690-g5d4c3b2a1-getafix_dvt2.pbz")
+        // One entry without a digest, named as the Round 2's; one that names no hardware at all
+        // and so could be anybody's.
+        #expect(feed.rejectedCount(for: .getafixDVT2) == 2)
+        #expect(feed.rejectedCount(for: .obelixPVT) == 1)
+    }
+
+    @Test("A watch is what it says, then what it said, then what it advertised")
+    func watchIdentity() {
+        var watch = ConnectedWatchIdentity(hardwareRevision: "", platformByte: 21)
+        #expect(watch.hardware == .getafixDVT2)
+        watch.platformByte = 20
+        #expect(watch.hardware == .getafixDVT)
+        watch.rememberedHardware = "obelix_pvt"
+        #expect(watch.hardware == .obelixPVT)
+        watch.hardwareRevision = "getafix_dvt2"
+        #expect(watch.hardware == .getafixDVT2)
+        // Neither a blank revision nor a watch this app has never heard of is a guess.
+        #expect(ConnectedWatchIdentity(hardwareRevision: " ", platformByte: 9).hardware == nil)
     }
 
     @Test("A newer schema is refused whole rather than guessed at")
@@ -110,9 +151,10 @@ struct FirmwareFeedTests {
     @Test("A release round-trips through encode and decode")
     func roundTrip() throws {
         let feed = try FirmwareFeed.decode(firmwareFixture("feed_valid.json"))
-        let original = feed.releases[0]
-        let data = try JSONEncoder().encode(original)
-        let decoded = try JSONDecoder().decode(FirmwareRelease.self, from: data)
-        #expect(decoded == original)
+        let boards = try FirmwareFeed.decode(firmwareFixture("feed_two_boards.json"))
+        for original in feed.releases + boards.releases {
+            let data = try JSONEncoder().encode(original)
+            #expect(try JSONDecoder().decode(FirmwareRelease.self, from: data) == original)
+        }
     }
 }

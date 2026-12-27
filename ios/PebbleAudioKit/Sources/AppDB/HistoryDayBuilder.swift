@@ -222,6 +222,7 @@ public enum HistoryDayBuilder {
     /// watch. Never a guess.
     public static func lossCause(of gap: GapMeta) -> HistoryLossCause? {
         if gap.origin == GapMeta.originSequenceSkip { return .phoneMissedAudio }
+        if gap.origin == GapMeta.originOtherWatch { return nil }
         switch gapReason(of: gap) {
         case .spoolOverflow?: return .watchBufferFull
         case .micConflict?: return .watchDictation
@@ -277,6 +278,41 @@ public enum HistoryDayBuilder {
         }
     }
 
+    /// What is known about the words of each moment. Two recordings of ONE watch over the same
+    /// moment: the worse state wins, since something there is still unread.
+    ///
+    /// Two WATCHES over the same moment are two copies of it, and only one is ever read: the
+    /// other waits, untranscribed, for as long as this one covers it (`SourceOverlap`). So
+    /// across watches the best state wins, and a recording speaks only for the moments it holds
+    /// audio of — a hole in one watch's recording is the other's to describe.
+    private static func stateLine(
+        _ states: [(state: HistorySegmentState, label: StateLabel)], segments: [SegmentCoverageInput]
+    ) -> IntervalLine<StateLabel> {
+        let secondWatch = segments.filter { $0.meta.watchId != nil }
+        guard !secondWatch.isEmpty else {
+            return IntervalLine(flattening: states.map { ($0.state.startMs..<$0.state.endMs, $0.label) }) {
+                $0.rank < $1.rank
+            }
+        }
+        let metas = Dictionary(segments.map { ($0.meta.segmentId, $0.meta) }, uniquingKeysWith: { a, _ in a })
+        let lines = Dictionary(grouping: states) { metas[$0.state.segmentId]?.watch ?? SegmentMeta.firstWatchId }
+            .values.map { own in
+                IntervalLine(
+                    flattening: own.flatMap { entry -> [(Range<Int64>, StateLabel)] in
+                        let extent = entry.state.startMs..<entry.state.endMs
+                        guard let meta = metas[entry.state.segmentId] else { return [(extent, entry.label)] }
+                        return CoverageComputer.storedAudioWindows(meta).compactMap { window in
+                            clip(window, to: extent).map { ($0, entry.label) }
+                        }
+                    }) { $0.rank < $1.rank }
+            }
+        let bounds = Set(lines.flatMap(\.bounds)).sorted()
+        return IntervalLine(
+            flattening: zip(bounds, bounds.dropFirst()).compactMap { a, b in
+                lines.compactMap { $0.label(at: a) }.max { $0.rank < $1.rank }.map { (a..<b, $0) }
+            }) { _, _ in false }
+    }
+
     static func atoms(in range: Range<Int64>, coverage: AttributedDayCoverage, input: Input) -> [AtomSpan] {
         let spans = coverage.spansWithWatchQuiet.compactMap { span -> (Range<Int64>, CoverageKind)? in
             clip(span.startMs..<span.endMs, to: range).map { ($0, span.kind) }
@@ -293,17 +329,14 @@ public enum HistoryDayBuilder {
         ) { actorRank($0) < actorRank($1) }
         let watchPauseLine = IntervalLine(
             flattening: coverage.watchPauseRecords.map { ($0.range, true) }) { _, _ in false }
-        let stateLine = IntervalLine(
-            flattening: input.segmentStates.filter { near($0.startMs, $0.endMs) }.map { state -> (Range<Int64>, StateLabel) in
-                let label: StateLabel
-                switch state.state {
-                case .failed: label = .failed(state.failureReason)
-                case .pending, .running, .uploading, .disabled: label = .pending
-                case .complete, .noSpeech: label = .transcribed
-                }
-                return (state.startMs..<state.endMs, label)
+        let states = input.segmentStates.filter { near($0.startMs, $0.endMs) }.map { state -> (HistorySegmentState, StateLabel) in
+            switch state.state {
+            case .failed: return (state, .failed(state.failureReason))
+            case .pending, .running, .uploading, .disabled: return (state, .pending)
+            case .complete, .noSpeech: return (state, .transcribed)
             }
-        ) { $0.rank < $1.rank }
+        }
+        let stateLine = Self.stateLine(states, segments: input.segments)
         let contentLine = IntervalLine(
             flattening: input.contentSpans.filter { $0.kind == .noConversation && near($0.startMs, $0.endMs) }
                 .map { ($0.startMs..<$0.endMs, $0.descriptor) }

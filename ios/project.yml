@@ -201,6 +201,14 @@ targets:
           - "CoverageSnapshot.swift"
           - "WidgetStatusRules.swift"
       - path: AppTests
+      # The fake phone of the receiver's own tests, so what the screens do is tested on real
+      # receivers, a real registry and a real store.
+      - path: PebbleAudioKit/Tests/ReceiverTests
+        includes:
+          - "TwoWatchPhone.swift"
+          - "Fakes.swift"
+          - "SessionHarness.swift"
+          - "TestClock.swift"
     dependencies:
       - package: PebbleAudioKit
         product: PebbleAudioKit

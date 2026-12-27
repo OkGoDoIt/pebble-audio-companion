@@ -49,7 +49,7 @@ private let hour = minutesMs(60)
         open: String? = nil
     ) -> [GroupedConversation] {
         let conversations = ConversationGrouper.group(
-            segments: segments, pauses: [], openSegmentId: open, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
             evidence: evidence, overrides: overrides, policy: policy, cutInputs: cutInputs)
         expectPiecesTile(conversations, segments: segments)
         return conversations
@@ -559,7 +559,7 @@ private let hour = minutesMs(60)
         let db = try AppDatabase.inMemory()
         let segments = rotations(4)
         let first = try await ConversationGrouper.rebuild(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: talkQuietTalk, policy: .quietOnly, db: db)
         #expect(first.map(\.startReason) == [nil, .quiet, .quiet])
 
@@ -570,7 +570,7 @@ private let hour = minutesMs(60)
 
         // Same input twice ⇒ same ids, same reasons, same rows.
         let second = try await ConversationGrouper.rebuild(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: talkQuietTalk, policy: .quietOnly, db: db)
         #expect(second == first)
     }
@@ -591,13 +591,13 @@ private let hour = minutesMs(60)
         unsettled["s2"] = unsettledEvidence("s2")
         let at = cut(beforeMinute: 18)
         let before = try await ConversationGrouper.rebuild(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: unsettled, policy: .quietOnly, db: db)
         #expect(before.map(\.id) == ["conv-s0", "conv-s3-m\(at)"])
         #expect(before[0].brief == ["s0", "s1", "s2", "s3[..\(at))"])
 
         let after = try await ConversationGrouper.rebuild(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: talkQuietTalk, policy: .quietOnly, db: db)
         #expect(
             after.map(\.id) == ["conv-s0", "conv-s0-m\(cut(afterMinute: 18))", "conv-s3-m\(at)"])
@@ -614,7 +614,7 @@ private let hour = minutesMs(60)
             durationSamples: minutesSamples(4))
         func rebuild() async throws -> [GroupedConversation] {
             try await ConversationGrouper.rebuild(
-                segments: [a, b], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: [a, b], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 policy: .quietOnly, db: db)
         }
 
@@ -650,7 +650,7 @@ private let hour = minutesMs(60)
                 reason: "different people", createdAtMs: t0)
         ])
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly, db: db)
         #expect(rebuilt.candidates.isEmpty)
         #expect(rebuilt.conversations.map(\.brief) == [["s0", "s1", "s2"]])

@@ -16,6 +16,8 @@ import UIKit
 /// the work (`.task`, the scene check) hangs on the card alone, never on the pair.
 struct WatchPluginSection: View {
     let model: PluginInstallModel
+    /// Off on a page that already has the name as its title.
+    var showsHeader = true
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var showOpenInMenu = false
@@ -23,7 +25,7 @@ struct WatchPluginSection: View {
     @State private var copied = false
 
     var body: some View {
-        SettingsSectionHeader(title: Copy.PluginInstall.header)
+        if showsHeader { SettingsSectionHeader(title: Copy.PluginInstall.header) }
         card
             .task { await model.run() }
             // Back from the Pebble app, where the code was just entered: ask at once.

@@ -249,7 +249,7 @@ func turn(message: String, sessionID: String?, register: Bool, voicePath: String
     let session = try MuseLinkSession(
         noiseHost: credentials.noiseHost, vmID: vm.linkVMID, vmAuthToken: vm.vmAuthToken,
         device: register ? device : nil,
-        commandHandler: { command, params, _ in
+        commandHandler: { command, params, _, _ in
             say("Muse called \(command) \(params.compactString())")
             return ["ok": true, "payload": ["shown": true]]
         },

@@ -54,7 +54,9 @@ import Foundation
 ///
 /// The one real safety net is theirs: `FirmwareUpdater.performSafetyChecks` throws
 /// `SafetyCheckFailed` when `watchPlatform != firmware.hwRev`, so a `.pbz` built for the wrong
-/// board is refused before anything is written.
+/// board is refused before anything is written. It says nothing when it refuses, so this app offers
+/// a watch only the build for its own hardware (`FirmwareUpdateCheck`). With two watches connected
+/// to the Pebble app, the file goes to both, and the one it is not for refuses it there.
 ///
 /// (Sources: `mobileapp/iosApp/iosApp/Info.plist`, `iOSApp.swift`,
 /// `composeApp/src/iosMain/.../IOSDelegate.kt`,

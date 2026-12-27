@@ -11,7 +11,8 @@ import Transcription
 /// database for content and this struct for status; nothing in the UI ever re-reads disk.
 public struct RuntimeDiagnostics: Equatable, Sendable {
     public var segmentCount: Int
-    public var openSegmentId: String?
+    /// The recordings being made right now, one for each watch that is streaming.
+    public var openSegmentIds: Set<String>
     public var queuedTranscriptionTasks: Int
     public var failedTranscriptionTasks: Int
     /// Conversations that are fully transcribed but still have no AI title/summary/tags. The
@@ -37,7 +38,7 @@ public struct RuntimeDiagnostics: Equatable, Sendable {
 
     public init(
         segmentCount: Int = 0,
-        openSegmentId: String? = nil,
+        openSegmentIds: Set<String> = [],
         queuedTranscriptionTasks: Int = 0,
         failedTranscriptionTasks: Int = 0,
         conversationsAwaitingEnrichment: Int = 0,
@@ -51,7 +52,7 @@ public struct RuntimeDiagnostics: Equatable, Sendable {
         lastRefreshedAtMs: Int64 = 0
     ) {
         self.segmentCount = segmentCount
-        self.openSegmentId = openSegmentId
+        self.openSegmentIds = openSegmentIds
         self.queuedTranscriptionTasks = queuedTranscriptionTasks
         self.failedTranscriptionTasks = failedTranscriptionTasks
         self.conversationsAwaitingEnrichment = conversationsAwaitingEnrichment
@@ -141,14 +142,14 @@ public final class DiagnosticsService: Sendable {
     @discardableResult
     public func refresh() async -> RuntimeDiagnostics {
         let segments = await store.listSegments()
-        let openId = await store.openSegmentId
+        let openIds = await store.openSegmentIds
         let writeFailure = await store.lastWriteFailure
         let counts = await taskCounts()
         let ai = await enrichment()
         let cold = await coldStorage()
         let value = RuntimeDiagnostics(
             segmentCount: segments.count,
-            openSegmentId: openId,
+            openSegmentIds: openIds,
             queuedTranscriptionTasks: [.pending, .running, .uploading]
                 .reduce(0) { $0 + (counts[$1] ?? 0) },
             failedTranscriptionTasks: counts[.failed] ?? 0,

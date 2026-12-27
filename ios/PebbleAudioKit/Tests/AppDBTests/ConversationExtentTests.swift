@@ -29,7 +29,7 @@ import WireProtocol
         cutInputs: ConversationCutInputs = .none
     ) -> [GroupedConversation] {
         let conversations = ConversationGrouper.group(
-            segments: segments, pauses: [], openSegmentId: open, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: policy, cutInputs: cutInputs)
         expectPiecesTile(conversations, segments: segments)
         return conversations

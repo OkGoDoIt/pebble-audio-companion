@@ -51,6 +51,19 @@ class WireTest {
     }
 
     @Test
+    fun presenceSaysWhatIsNotKnown() {
+        val new = WatchPresence(reasonRaw = 0, flags = WatchPresence.FLAG_IN_MOTION, hwPlatform = 21, batteryPercent = 80)
+        assertEquals(null, new.inMotion)
+        assertEquals(null, new.secondsSinceMotion)
+        assertEquals(null, new.secondsSinceButton)
+        assertEquals(null, new.secondsSincePowerChange)
+        val bytes = new.encode() + byteArrayOf(1, 2)
+        assertEquals(new, assertIs<DecodeResult.Decoded>(AudioCompanionProtocol.decodeControlOut(bytes)).message)
+        // Another version may mean anything, so nothing is read from it.
+        assertIs<DecodeResult.UnknownMessage>(AudioCompanionProtocol.decodeControlOut(new.encode().also { it[1] = 2 }))
+    }
+
+    @Test
     fun u64LittleEndianByteOrder() {
         val bytes = WireWriter().u64(0x0123456789ABCDEFuL).toByteArray()
         assertContentEquals(

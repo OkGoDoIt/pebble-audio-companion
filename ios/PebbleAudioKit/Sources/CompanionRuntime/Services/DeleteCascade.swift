@@ -90,7 +90,7 @@ public actor DeleteCascade {
     /// BEFORE anything is deleted, so the deletes below reach the server as an expiry.
     @discardableResult
     public func deleteSegment(_ segmentId: String, reason: DeleteReason = .user) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         if reason == .expired {
             do { try await ArchiveOutbox(db: annotations.db).markExpiring(segmentId: segmentId) } catch {
                 log.failure("archive expiry", error)
@@ -102,7 +102,11 @@ public actor DeleteCascade {
                 segmentId: segmentId, startMediaMs: 0, endMediaMs: Int64.max)) ?? []
             conversationIds = Array(Set(conversationIds + affected))
         }
+        // Aging out is not a delete: the other watch's copy of those minutes is then the one left.
+        let minutes = reason == .expired
+            ? [] : await noteDeleted(await enrichment.shownPieces(ofSegment: segmentId))
         guard await destroySegment(segmentId, reason: reason) else { return false }
+        _ = await destroyCopies(of: minutes)
 
         // Regroup, then drop annotations + index rows for conversations that no longer exist.
         let survivors = Set(await regrouped().map(\.id))
@@ -135,6 +139,10 @@ public actor DeleteCascade {
     /// can be deleted again; the other order leaves a title, a summary and notes about audio
     /// that no longer exists, under an id nothing on screen leads to.
     ///
+    /// Where two watches recorded the same minutes, the other's copy goes as well, though it is a
+    /// piece of nothing (`destroyCopies`). The minutes are written down before anything is
+    /// destroyed: a copy may still be on the other watch, and arrives to find them deleted.
+    ///
     /// The regroup comes at the end, once. The pieces are read before anything is destroyed
     /// and acted on as read: regrouping between them would re-plan the run around a
     /// conversation that is half gone.
@@ -149,7 +157,7 @@ public actor DeleteCascade {
             log.failure("archive delete", error)
         }
         let pieces = await enrichment.pieces(ofConversation: conversationId)
-        let openSegmentId = await store.openSegmentId
+        let openSegmentIds = await store.openSegmentIds
         // Conversations that share a segment with this one: what search holds for them was
         // built from that segment's transcript and may quote what is about to go.
         var neighbours: [String] = []
@@ -158,7 +166,7 @@ public actor DeleteCascade {
         // The conversation that starts where one of this one's pieces ends, in the same
         // segment: the one whose identity the regroup below has to keep.
         var follower: (conversationId: String, after: ConversationMember)?
-        for piece in pieces where piece.segmentId != openSegmentId {
+        for piece in pieces where !openSegmentIds.contains(piece.segmentId) {
             let affected = (try? await SpeakerCorrectionStore(db: annotations.db).affectedConversationIds(
                 segmentId: piece.segmentId, startMediaMs: piece.startMediaMs ?? 0,
                 endMediaMs: piece.endMediaMs ?? Int64.max)) ?? []
@@ -184,6 +192,7 @@ public actor DeleteCascade {
         // delete is about to change those pieces without changing their words — the silenced
         // range joins one of them — and such a title is still true: it is re-keyed below, not
         // taken back and written again.
+        let minutes = await noteDeleted(pieces.filter { !openSegmentIds.contains($0.segmentId) })
         var titledFromTheirPieces = Set<String>()
         for id in neighbours {
             guard let annotation = try? await annotations.load(id) else { continue }
@@ -210,6 +219,12 @@ public actor DeleteCascade {
             {
                 destroyed.append(piece)
             }
+        }
+
+        let copies = await destroyCopies(of: minutes)
+        deleted += copies.whole
+        for segmentId in copies.partial {
+            await enrichment.invalidateSpeechEvidence(segmentId: segmentId)
         }
 
         // Nothing was destroyed (the conversation is all in the open segment, or is not one):
@@ -286,12 +301,53 @@ public actor DeleteCascade {
         return deleted
     }
 
+    // MARK: - The other watch's copy
+
+    /// Writes down when the pieces about to be destroyed were recorded.
+    private func noteDeleted(_ pieces: [ConversationMember]) async -> [DeletedMinutes] {
+        let minutes = await enrichment.deletedMinutes(of: pieces)
+        do { try await DeletedMinutesStore(db: annotations.db).add(minutes) } catch {
+            log.failure("deleted minutes", error)
+        }
+        return minutes
+    }
+
+    /// Those minutes in every other watch's recordings on this phone, and all that was made from
+    /// them. Nothing here is on screen, so nothing changes there; one that is still being recorded
+    /// or has yet to arrive is dealt with when it closes (`TranscriptionService`).
+    private func destroyCopies(
+        of minutes: [DeletedMinutes]
+    ) async -> (whole: [String], partial: [String]) {
+        var whole: [String] = []
+        var partial: [String] = []
+        do {
+            for removal in try await transcription.removals(for: minutes) {
+                if removal.isWhole {
+                    if await destroySegment(removal.segmentId, reason: .user) {
+                        whole.append(removal.segmentId)
+                    }
+                    continue
+                }
+                for range in removal.ranges
+                where await deleteRange(
+                    segmentId: removal.segmentId, mediaRangeMs: range, conversationId: nil,
+                    isCopy: true)
+                {
+                    partial.append(removal.segmentId)
+                }
+            }
+        } catch {
+            log.failure("other watch's copy", error)
+        }
+        return (whole, partial)
+    }
+
     // MARK: - One segment
 
     /// Everything that hangs off one segment, without the regroup. False when the audio could
     /// not be deleted, in which case nothing else was touched.
     private func destroySegment(_ segmentId: String, reason: DeleteReason) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         // Read before the delete: the classification cascade needs the segment's wall span.
         let meta = await store.readMeta(segmentId)
 
@@ -382,9 +438,10 @@ public actor DeleteCascade {
     /// open segment, a codec there is no silence for, a failed write — in which case nothing
     /// else was touched.
     private func deleteRange(
-        segmentId: String, mediaRangeMs: Range<Int64>, conversationId: String?
+        segmentId: String, mediaRangeMs: Range<Int64>, conversationId: String?,
+        isCopy: Bool = false
     ) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         guard let meta = await store.readMeta(segmentId), !meta.isOpen else { return false }
         // Clamped to the audio the segment holds NOW, never "to the end": an interrupted
         // segment can be reattached and grow, and what is recorded after the delete is not
@@ -425,7 +482,13 @@ public actor DeleteCascade {
             try await SpeakerCorrectionStore(db: annotations.db).removeRange(
                 segmentId: segmentId, startMediaMs: range.lowerBound, endMediaMs: range.upperBound)
         } catch { log.failure("speaker correction redaction", error) }
-        do { try await transcription.redactTranscript(segmentId, mediaRangeMs: range) } catch {
+        do {
+            if isCopy {
+                try await transcription.redactCopy(segmentId, mediaRangeMs: range)
+            } else {
+                try await transcription.redactTranscript(segmentId, mediaRangeMs: range)
+            }
+        } catch {
             log.failure("transcript redaction", error)
         }
         await transcription.discardStagedUpload(segmentId, forgetJob: false)

@@ -61,6 +61,8 @@ public enum SegmentCloseReason: Sendable, Equatable {
     case interrupted
     /// A new STREAM_START arrived while a segment was still open.
     case superseded
+    /// Another watch took over, and this one was told to stop. The person stopped nothing.
+    case handedOver
 }
 
 /// Diagnostics-only provenance attached to a segment.
@@ -126,7 +128,9 @@ public struct StreamContinuation: Sendable, Equatable {
     }
 }
 
-/// Durable storage seam consumed by `ReceiverSession`; implemented by SegmentStore.
+/// Durable storage seam consumed by `ReceiverSession`; implemented by `WatchSegmentSink`, one
+/// watch's way into the SegmentStore. A session has one watch, so "the open segment" here is
+/// always that watch's.
 /// All functions are async and must only return once the data is durable — the session
 /// computes checkpoint sequences from what these calls have accepted.
 public protocol SegmentSink: Sendable {
@@ -154,6 +158,11 @@ public protocol SegmentSink: Sendable {
     /// audio the watch held is placed when it was recorded. A requirement with no default on
     /// purpose: a decorator that did not forward it would quietly go back to placing by arrival.
     func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws
+
+    /// Which watch and firmware the audio of this connection comes from, as far as the watch has
+    /// said. Told before a segment is opened, and again when more is known; a recording keeps the
+    /// first it is given. No default, for the same reason as `noteStreamTime`.
+    func noteCapturedBy(_ source: CapturedByMeta) async
 
     /// Closes the open segment. No-op when no segment is open.
     func closeSegment(reason: SegmentCloseReason) async throws

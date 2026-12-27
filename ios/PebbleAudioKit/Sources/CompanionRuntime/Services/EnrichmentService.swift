@@ -648,7 +648,7 @@ public actor EnrichmentService {
             }
         }
         let segments = await store.listSegments()
-        let openId = await store.openSegmentId
+        let openIds = await store.openSegmentIds
         let pauses: [PauseInterval]
         if let pauseJournal {
             pauses = (try? await pauseJournal.all()) ?? []
@@ -659,16 +659,18 @@ public actor EnrichmentService {
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
             segments: segments,
             pauses: pauses,
-            openSegmentId: openId,
+            openSegmentIds: openIds,
             evidence: evidence,
             memo: groupingMemo,
+            overlapMemo: overlapMemo,
             nowMs: clock.nowMs,
             db: database
         )
         cachedGrouping = rebuilt.conversations
+        cachedContributions = rebuilt.contributions
         cachedBoundaryCandidates = rebuilt.candidates
         guard settling else { return rebuilt }
-        await reconcile(after: rebuilt)
+        await reconcile(after: rebuilt, segments: segments)
         if rebuilt.structureChanged { await withdrawStaleTitles(rebuilt.conversations) }
         await donateReplaced(rebuilt.conversations)
         return rebuilt
@@ -724,9 +726,19 @@ public actor EnrichmentService {
     ///
     /// Never fails the regroup: the grouping is already written, and everything this does is
     /// done again, from the database alone, by the next launch's sweep.
-    private func reconcile(after rebuilt: ConversationGrouper.RebuiltGrouping) async {
+    private func reconcile(
+        after rebuilt: ConversationGrouper.RebuiltGrouping, segments: [SegmentMeta]
+    ) async {
         var superseded = Set<String>()
+        let moves = rebuilt.structureChanged || !sweptThisLaunch
         do {
+            if moves {
+                let outcome = try await reconciler.supersedeCovered(
+                    previous: rebuilt.previous, contributions: rebuilt.contributions,
+                    segments: segments)
+                superseded.formUnion(outcome.superseded.keys)
+                logReconciled(outcome, what: "covered by the other watch")
+            }
             if rebuilt.structureChanged, !rebuilt.previous.isEmpty {
                 let outcome = try await reconciler.reconcile(
                     previous: rebuilt.previous, current: rebuilt.conversations)
@@ -738,6 +750,11 @@ public actor EnrichmentService {
                 sweptThisLaunch = true
                 superseded.formUnion(outcome.superseded.keys)
                 logReconciled(outcome, what: "launch sweep")
+            }
+            if moves {
+                let outcome = try await reconciler.repointCovered(
+                    contributions: rebuilt.contributions, segments: segments)
+                logReconciled(outcome, what: "covered by the other watch")
             }
         } catch {
             log.failure("conversation reconcile", error)
@@ -781,6 +798,10 @@ public actor EnrichmentService {
     /// Each run's conversations, remembered between passes: regroup runs over the whole
     /// library every pass, and a run whose evidence has not moved must not be searched again.
     private let groupingMemo = GroupingMemo()
+    /// The same for which watch's copy counts, over the stretches two watches both recorded.
+    private let overlapMemo = SourceOverlapMemo()
+    /// Which part of each recording the last regroup made conversations from.
+    private var cachedContributions = SourceContributions.whole
     /// Boundary candidates from the last regroup — the semantic layer's work list.
     private var cachedBoundaryCandidates: [BoundaryCandidate] = []
 
@@ -931,8 +952,26 @@ public actor EnrichmentService {
     public func owners(ofSegment segmentId: String) async
         -> [(conversationId: String, piece: ConversationMember)]
     {
-        (await grouping()).compactMap { conversation in
-            conversation.member(segmentId).map { (conversation.id, $0) }
+        (await grouping()).flatMap { conversation in
+            // More than one where another watch filled a hole in the middle of the segment.
+            conversation.members.filter { $0.segmentId == segmentId }
+                .map { (conversation.id, $0) }
         }
+    }
+
+    /// The minutes a delete of these pieces deletes, for the copies another watch has of them.
+    public func deletedMinutes(of pieces: [ConversationMember]) async -> [DeletedMinutes] {
+        let conversations = await grouping()
+        let segments = Dictionary(
+            (await store.listSegments()).map { ($0.segmentId, $0) },
+            uniquingKeysWith: { _, latest in latest })
+        return DeletedMinutes.of(
+            pieces, conversations: conversations, segments: segments,
+            contributions: cachedContributions)
+    }
+
+    /// The pieces of a segment that are in any conversation: none of one another watch covers.
+    public func shownPieces(ofSegment segmentId: String) async -> [ConversationMember] {
+        await owners(ofSegment: segmentId).map(\.piece)
     }
 }

@@ -97,6 +97,11 @@ public enum AudioCompanionProtocol {
                 return .malformed(reason: "Invalid PHONE_FOCUS_STATE")
             }
             return .decoded(PhoneFocusState(requestToken: Int(bytes[1]), enabled: bytes[2] == 1))
+        case MessageId.presenceRequest:
+            return sized(bytes, ProtocolConstants.presenceRequestBytes) { r in
+                _ = r.u8()
+                return PresenceRequest(requestToken: r.u8(), modeRaw: UInt8(r.u8()))
+            }
         case MessageId.receiverOptions:
             return sized(bytes, ProtocolConstants.receiverOptionsBytes) { r in
                 _ = r.u8()
@@ -255,6 +260,8 @@ public enum AudioCompanionProtocol {
             }
         case MessageId.watchStats:
             return decodeWatchStats(bytes)
+        case MessageId.watchPresence:
+            return decodeWatchPresence(bytes)
         case MessageId.dualMicState:
             return sized(bytes, ProtocolConstants.dualMicStateBytes) { r in
                 _ = r.u8()
@@ -387,6 +394,24 @@ public enum AudioCompanionProtocol {
     }
 
     /// Version 1 needs its 104 bytes (any beyond are ignored); any other version is kept raw.
+    private static func decodeWatchPresence(_ bytes: [UInt8]) -> DecodeResult {
+        guard bytes.count >= 2 else {
+            return .malformed(reason: "WATCH_PRESENCE too short: \(bytes.count)")
+        }
+        // A version with another layout says nothing this decoder can read.
+        guard bytes[1] == 1 else {
+            return .unknownMessage(msgId: MessageId.watchPresence, bytes: bytes)
+        }
+        return sized(bytes, ProtocolConstants.watchPresenceV1Bytes) { r in
+            _ = r.u8()
+            _ = r.u8()
+            return WatchPresence(
+                reasonRaw: UInt8(r.u8()), flags: UInt8(r.u8()), hwPlatform: UInt8(r.u8()),
+                batteryPercent: r.u8(),
+                motionAge: r.u32(), buttonAge: r.u32(), powerChangeAge: r.u32())
+        }
+    }
+
     private static func decodeWatchStats(_ bytes: [UInt8]) -> DecodeResult {
         guard bytes.count >= 2 else { return .malformed(reason: "WATCH_STATS too short: \(bytes.count)") }
         let version = Int(bytes[1])

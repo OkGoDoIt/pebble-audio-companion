@@ -123,9 +123,12 @@ public struct SegmentStoreConfig: Sendable {
 ///   everything else. A cache, never the truth: absent, unreadable or stale, recovery reads the
 ///   sidecars.
 ///
-/// Single-writer: one receiver session drives it, matching ReceiverSession's sequential
-/// message handling; the actor serializes cross-task reads.
-public actor SegmentStore: SegmentSink {
+/// One writer per watch: each watch's receiver session drives its own recording through
+/// `sink(for:)`, matching ReceiverSession's sequential message handling, and the actor serializes
+/// them with each other and with cross-task reads. Every watch that is streaming has at most one
+/// recording open. The writing methods take the watch; leaving it out means the first one, which
+/// is every watch there is on most phones.
+public actor SegmentStore {
 
     public static let logSuffix = ".spxlog"
     public static let metaSuffix = ".meta.json"
@@ -142,15 +145,21 @@ public actor SegmentStore: SegmentSink {
     /// IANA id of the phone's time zone right now, stamped on every newly opened segment.
     private let timeZoneId: @Sendable () -> String
     private let config: SegmentStoreConfig
+    /// Which watch was in use when. What a gap is about depends on it (`labelled`).
+    private let watchUse: @Sendable () -> WatchUseTimeline
     private let log: @Sendable (String) -> Void
 
     private let segmentsDir: URL
     private let quarantineDir: URL
 
-    /// The watch's newest reading of a stream's capture clock (`noteStreamTime`).
-    private var streamClock: (streamId: UInt32, reading: WatchClockMeta)?
+    /// Each watch's newest reading of its stream's capture clock (`noteStreamTime`).
+    private var streamClocks: [WatchID: (streamId: UInt32, reading: WatchClockMeta)] = [:]
+
+    /// What each watch has said on its present connection about which one it is.
+    private var captureSources: [WatchID: CapturedByMeta] = [:]
 
     private final class OpenSegment {
+        let watch: WatchID
         var meta: SegmentMeta
         let handle: FileHandle
         var logBytes: Int64
@@ -158,8 +167,11 @@ public actor SegmentStore: SegmentSink {
         let start: StreamStart
         let provenance: SegmentProvenance?
         var framesSinceMetaWrite: Int = 0
+        /// Bytes appended since the last fsync. Only ever read to decide whether a flush has work.
+        var dirtyBytes = 0
 
         init(
+            watch: WatchID,
             meta: SegmentMeta,
             handle: FileHandle,
             logBytes: Int64,
@@ -167,6 +179,7 @@ public actor SegmentStore: SegmentSink {
             start: StreamStart,
             provenance: SegmentProvenance?
         ) {
+            self.watch = watch
             self.meta = meta
             self.handle = handle
             self.logBytes = logBytes
@@ -176,7 +189,8 @@ public actor SegmentStore: SegmentSink {
         }
     }
 
-    private var current: OpenSegment?
+    /// The recording each streaming watch has open.
+    private var openByWatch: [WatchID: OpenSegment] = [:]
     private var segmentCounter = 0
 
     /// Process-lifetime in-memory index of segment metadata, keyed by id. The read source of
@@ -202,19 +216,39 @@ public actor SegmentStore: SegmentSink {
         nowMs: @escaping @Sendable () -> Int64,
         timeZoneId: @escaping @Sendable () -> String = { TimeZone.current.identifier },
         config: SegmentStoreConfig = SegmentStoreConfig(),
+        watchUse: @escaping @Sendable () -> WatchUseTimeline = { .firstWatchOnly },
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.root = root
         self.nowMs = nowMs
         self.timeZoneId = timeZoneId
         self.config = config
+        self.watchUse = watchUse
         self.log = log
         self.segmentsDir = root.appendingPathComponent("segments", isDirectory: true)
         self.quarantineDir = root.appendingPathComponent("quarantine", isDirectory: true)
     }
 
-    /// Segment id of the currently open segment, or nil.
-    public var openSegmentId: String? { current?.meta.segmentId }
+    /// The recordings open right now, one for each watch that is streaming.
+    public var openSegmentIds: Set<String> { Set(openByWatch.values.map(\.meta.segmentId)) }
+
+    /// The recording one watch has open, or nil.
+    public func openSegmentId(of watch: WatchID) -> String? { openByWatch[watch]?.meta.segmentId }
+
+    /// The first watch's open recording. Shorthand for the tests; anything that asks "is this
+    /// recording still being written" wants `openSegmentIds`.
+    package var openSegmentId: String? { openSegmentId(of: .first) }
+
+    private func openSegment(withId segmentId: String) -> OpenSegment? {
+        openByWatch.values.first { $0.meta.segmentId == segmentId }
+    }
+
+    private func isOpen(_ segmentId: String) -> Bool { openSegment(withId: segmentId) != nil }
+
+    /// The way in for one watch's audio. See `WatchSegmentSink`.
+    public nonisolated func sink(for watch: WatchID) -> WatchSegmentSink {
+        WatchSegmentSink(store: self, watch: watch)
+    }
 
     /// The directory this store lives under — the same root the transcript store, the upload
     /// job records and the staged upload bodies hang off. Immutable, so readable from anywhere.
@@ -230,38 +264,41 @@ public actor SegmentStore: SegmentSink {
         segmentsDir.appendingPathComponent("\(segmentId)\(Self.metaSuffix)", isDirectory: false)
     }
 
-    // --- SegmentSink --------------------------------------------------------------------------
+    // --- receiving, per watch (see `WatchSegmentSink`) ----------------------------------------
 
+    /// Opens a recording for a stream one watch just announced. Whatever that watch had open is
+    /// closed first; another watch's recording is not touched.
     @discardableResult
-    public func openSegment(
-        start: StreamStart, receivedAtMs: Int64, provenance: SegmentProvenance?
+    package func openSegment(
+        start: StreamStart, receivedAtMs: Int64, provenance: SegmentProvenance?,
+        watch: WatchID = .first
     ) throws -> StreamContinuation? {
         let resume = (start.flags & ProtocolConstants.streamStartFlagResume) != 0
-        if resume, let open = current, open.meta.streamId == start.streamId {
-            if canContinue(open.meta, start: start, provenance: provenance) {
+        if resume, let open = openByWatch[watch], open.meta.streamId == start.streamId {
+            if canContinue(open.meta, start: start, provenance: provenance, watch: watch) {
                 // The live stream was re-announced without the phone ever seeing the segment
                 // close (a receiver-side reattach after a transport blip). Keep appending to the
                 // open segment; superseding it here would make reattachment impossible, because
                 // only Interrupted segments are continuation candidates.
-                return storedExtent(ofStream: start.streamId)
+                return storedExtent(ofStream: start.streamId, watch: watch)
             }
             log(
                 "audio-companion: RESUME for open stream \(start.streamId) cannot continue in "
-                    + "place (\(describeContinueMismatch(open.meta, start: start, provenance: provenance))); superseding"
+                    + "place (\(describeContinueMismatch(open.meta, start: start, provenance: provenance, watch: watch))); superseding"
             )
         }
-        try closeSegmentInternal(.from(.superseded))
+        try closeSegmentInternal(.from(.superseded), watch: watch)
         if try tryContinueInterruptedSegment(
-            start: start, receivedAtMs: receivedAtMs, provenance: provenance
-        ) { return storedExtent(ofStream: start.streamId) }
+            start: start, receivedAtMs: receivedAtMs, provenance: provenance, watch: watch
+        ) { return storedExtent(ofStream: start.streamId, watch: watch) }
         // A RESUME that could not continue a segment still continues the STREAM: the watch's
         // sequence numbers carry on from audio that is already stored in an earlier segment, and
         // its rewind re-sends the tail of it. Say where that audio ends, so the receiver can hold
         // the reconnect to account; and give the new segment the same dedupe floor a rotation
         // successor gets, so the re-sent tail is never stored twice.
-        let prior = resume ? storedExtent(ofStream: start.streamId) : nil
+        let prior = resume ? storedExtent(ofStream: start.streamId, watch: watch) : nil
         try openSegmentInternal(
-            start: start, receivedAtMs: receivedAtMs, provenance: provenance,
+            start: start, receivedAtMs: receivedAtMs, provenance: provenance, watch: watch,
             dedupeFloorSequence: prior.map { $0.nextSequence &- 1 })
         return prior
     }
@@ -273,9 +310,9 @@ public actor SegmentStore: SegmentSink {
     /// empty rotation successor whose predecessor holds the last frame; and a reattach that
     /// failed still continues the same sequence space. One lookup over the in-memory index, once
     /// per RESUME.
-    private func storedExtent(ofStream streamId: UInt32) -> StreamContinuation? {
-        var metas = ensureIndex().values.filter { $0.streamId == streamId }
-        if let open = current, open.meta.streamId == streamId {
+    private func storedExtent(ofStream streamId: UInt32, watch: WatchID) -> StreamContinuation? {
+        var metas = ensureIndex().values.filter { $0.streamId == streamId && $0.watchId == watch.stored }
+        if let open = openByWatch[watch], open.meta.streamId == streamId {
             // The live meta, not the last flushed copy: its counters move on every append.
             metas.removeAll { $0.segmentId == open.meta.segmentId }
             metas.append(open.meta)
@@ -299,13 +336,14 @@ public actor SegmentStore: SegmentSink {
             }
         return StreamContinuation(
             nextSequence: next, nextSampleIndex: nextSampleIndex, recordedRanges: recorded,
-            continuesSameSegment: current?.meta.segmentId == holder.segmentId)
+            continuesSameSegment: openByWatch[watch]?.meta.segmentId == holder.segmentId)
     }
 
     private func tryContinueInterruptedSegment(
         start: StreamStart,
         receivedAtMs: Int64,
-        provenance: SegmentProvenance?
+        provenance: SegmentProvenance?,
+        watch: WatchID
     ) throws -> Bool {
         let resume = (start.flags & ProtocolConstants.streamStartFlagResume) != 0
         if !resume { return false }
@@ -317,18 +355,19 @@ public actor SegmentStore: SegmentSink {
         }
         let recentlyInterrupted = listSegments().reversed().filter { meta -> Bool in
             guard let closedAt = meta.closedAtMs else { return false }
-            return meta.closeReason?.kind == CloseReasonMeta.kindInterrupted
+            return meta.watchId == watch.stored
+                && meta.closeReason?.kind == CloseReasonMeta.kindInterrupted
                 && receivedAtMs >= closedAt
                 && receivedAtMs - closedAt <= config.continueInterruptedWithinMs
         }
         guard
             let candidate = recentlyInterrupted.first(where: {
-                canContinue($0, start: start, provenance: provenance)
+                canContinue($0, start: start, provenance: provenance, watch: watch)
             })
         else {
             // Every failed reattach becomes a new Library row, so always say why it failed.
             let reason = recentlyInterrupted.first
-                .map { describeContinueMismatch($0, start: start, provenance: provenance) }
+                .map { describeContinueMismatch($0, start: start, provenance: provenance, watch: watch) }
                 ?? "no segment interrupted within \(config.continueInterruptedWithinMs) ms"
             log(
                 "audio-companion: RESUME for stream \(start.streamId) could not reattach "
@@ -346,8 +385,12 @@ public actor SegmentStore: SegmentSink {
         // is not evidence of anything. Until then nothing may treat that file as this
         // segment's transcript (`SegmentMeta.hasCurrentTranscript`).
         continued.transcriptionState = .pending
+        // Made by an older build, or cut off before the watch had said. The stream is the same
+        // one, and no stream outlives a restart of the watch, so the firmware is too.
+        continued.capturedBy = (continued.capturedBy ?? CapturedByMeta()).filled(from: captureSources[watch])
         try writeMetaAtomically(continued)
-        current = OpenSegment(
+        openByWatch[watch] = OpenSegment(
+            watch: watch,
             meta: continued,
             handle: try openLogForAppend(continued.segmentId),
             logBytes: logSizeBytes(continued.segmentId),
@@ -370,9 +413,11 @@ public actor SegmentStore: SegmentSink {
     private func canContinue(
         _ meta: SegmentMeta,
         start: StreamStart,
-        provenance: SegmentProvenance?
+        provenance: SegmentProvenance?,
+        watch: WatchID
     ) -> Bool {
         meta.streamId == start.streamId
+            && meta.watchId == watch.stored
             && meta.protocolVersion == start.protocolVersion
             && meta.codecIdRaw == start.codecIdRaw
             && meta.channels == start.channels
@@ -389,7 +434,8 @@ public actor SegmentStore: SegmentSink {
     private func describeContinueMismatch(
         _ meta: SegmentMeta,
         start: StreamStart,
-        provenance: SegmentProvenance?
+        provenance: SegmentProvenance?,
+        watch: WatchID
     ) -> String {
         let expectedProvenance = provenance.map {
             ProvenanceMeta(fwVersionPacked: $0.fwVersionPacked, protocolVersion: $0.protocolVersion)
@@ -397,6 +443,8 @@ public actor SegmentStore: SegmentSink {
         switch true {
         case meta.streamId != start.streamId:
             return "streamId \(meta.streamId) != \(start.streamId)"
+        case meta.watchId != watch.stored:
+            return "watch \(WatchID(stored: meta.watchId)) != \(watch)"
         case meta.protocolVersion != start.protocolVersion:
             return "protocolVersion \(meta.protocolVersion) != \(start.protocolVersion)"
         case meta.codecIdRaw != start.codecIdRaw:
@@ -422,7 +470,9 @@ public actor SegmentStore: SegmentSink {
         start: StreamStart,
         receivedAtMs: Int64,
         provenance: SegmentProvenance?,
-        dedupeFloorSequence: UInt32? = nil
+        watch: WatchID,
+        dedupeFloorSequence: UInt32? = nil,
+        capturedBy: CapturedByMeta? = nil
     ) throws {
         try fm.createDirectory(at: segmentsDir, withIntermediateDirectories: true)
         segmentCounter += 1
@@ -480,11 +530,14 @@ public actor SegmentStore: SegmentSink {
             dedupeFloorSequence: dedupeFloorSequence,
             recordedTimeZone: timeZoneId()
         )
-        if let streamClock, streamClock.streamId == start.streamId {
-            meta.watchClock = streamClock.reading
+        meta.watchId = watch.stored
+        meta.capturedBy = (capturedBy ?? CapturedByMeta()).filled(from: captureSources[watch])
+        if let clock = streamClocks[watch], clock.streamId == start.streamId {
+            meta.watchClock = clock.reading
         }
         try writeMetaAtomically(meta)
-        current = OpenSegment(
+        openByWatch[watch] = OpenSegment(
+            watch: watch,
             meta: meta,
             handle: try openLogForAppend(segmentId),
             logBytes: 0,
@@ -504,7 +557,9 @@ public actor SegmentStore: SegmentSink {
         return handle
     }
 
-    public func appendFrames(streamId: UInt32, frames: [SegmentFrame]) throws -> [SegmentFrame] {
+    package func appendFrames(
+        streamId: UInt32, frames: [SegmentFrame], watch: WatchID = .first
+    ) throws -> [SegmentFrame] {
         // Fail LOUD, not empty. Returning `[]` here reads to the caller exactly like "all of this
         // was already persisted" (the ordinary post-RESUME dedupe result), so a session whose
         // segment was closed behind its back went on checkpointing audio that reached no disk —
@@ -512,7 +567,7 @@ public actor SegmentStore: SegmentSink {
         // this: a segment is opened and closed only through this sink, and rotation opens the
         // successor before returning. Throwing fails the connection, which forces a resync and
         // a fresh STREAM_START, so the watch redelivers everything it still holds.
-        guard let segment = current else {
+        guard let segment = openByWatch[watch] else {
             throw SegmentStoreError.noOpenSegment(streamId: streamId)
         }
         if segment.meta.streamId != streamId {
@@ -574,7 +629,7 @@ public actor SegmentStore: SegmentSink {
         // immediately before the checkpoint, not after every append: anything written but not yet
         // flushed is still held on the watch, and a crash re-receives it on the next RESUME. The
         // durability story is unchanged; only the number of flash writes is.
-        dirtyBytes += bytes.count
+        segment.dirtyBytes += bytes.count
         segment.logBytes += Int64(bytes.count)
 
         let refilled: [SegmentFrame]
@@ -689,10 +744,10 @@ public actor SegmentStore: SegmentSink {
     ///
     /// The record joins the list in SEQUENCE order, whatever order it arrived in, and merges only
     /// with what it really overlaps — see `normalizedSegmentGaps`.
-    public func recordGap(streamId: UInt32, gap: GapRecord) throws {
+    package func recordGap(streamId: UInt32, gap: GapRecord, watch: WatchID = .first) throws {
         // Same reasoning as `appendFrames`: a gap that lands nowhere is loss with no record of
         // it, which is the one thing this product promises never to do quietly.
-        guard let segment = current else {
+        guard let segment = openByWatch[watch] else {
             throw SegmentStoreError.noOpenSegment(streamId: streamId)
         }
         if segment.meta.streamId != streamId {
@@ -726,38 +781,90 @@ public actor SegmentStore: SegmentSink {
         // backup only 15 sequence-skip records survived.
         segment.meta.gaps = normalizedSegmentGaps(
             segment.meta.gaps + [incoming], frameSamples: segment.meta.frameSamples)
+        segment.meta.gaps = labelled(segment.meta)
         try writeMetaAtomically(segment.meta)
+    }
+
+    /// The gaps of an open recording, with the time another watch was in use marked as that. From
+    /// the first write on, because an unmarked one is missing audio to everyone who reads it.
+    ///
+    /// Only once the watch has said how its clock stands. A watch back from being away reports
+    /// what it lost ahead of the audio it held, and by arrival alone that would be placed hours
+    /// late: another watch's time by mistake, and real loss hidden for good.
+    private func labelled(_ meta: SegmentMeta) -> [GapMeta] {
+        var placed = meta
+        if placed.firstSampleIndex == nil {
+            placed.firstSampleIndex = meta.gaps.first?.firstMissingSampleIndex
+        }
+        guard placed.isPlacedByWatchClock else { return meta.gaps }
+        return watchUse().labelled(meta.gaps, in: placed)
     }
 
     /// The newest STREAM_TIME reading per the SegmentSink contract. It goes on the open recording
     /// at once (so a recording that is all held audio is placed right even if it closes before
     /// its next periodic sidecar write) and on every recording of the same stream opened after
     /// it, rotation successors included. A reading from an unset watch clock is dropped here.
-    public func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) throws {
+    package func noteStreamTime(
+        streamId: UInt32, sampleIndex: UInt64, wallMs: Int64, watch: WatchID = .first
+    ) throws {
         guard wallMs >= SegmentMeta.earliestPlausibleWallMs else { return }
-        let reading = WatchClockMeta(sampleIndex: sampleIndex, wallMs: wallMs)
-        streamClock = (streamId, reading)
-        guard let segment = current, segment.meta.streamId == streamId,
-            segment.meta.watchClock != reading
+        // It was sent as it was taken, so the phone's clock now is what the watch's is checked by.
+        let reading = WatchClockMeta(sampleIndex: sampleIndex, wallMs: wallMs, phoneMs: nowMs())
+        streamClocks[watch] = (streamId, reading)
+        guard let segment = openByWatch[watch], segment.meta.streamId == streamId,
+            segment.meta.watchClock?.sampleIndex != sampleIndex
+                || segment.meta.watchClock?.wallMs != wallMs
         else { return }
+        let wasUnplaced = segment.meta.watchClock == nil
         segment.meta.watchClock = reading
+        if wasUnplaced { segment.meta.gaps = labelled(segment.meta) }
         try writeMetaAtomically(segment.meta)
     }
 
-    public func closeSegment(reason: SegmentCloseReason) throws {
-        try closeSegmentInternal(.from(reason))
+    /// See `SegmentSink.noteCapturedBy`. Goes on the open recording at once where that lacks it.
+    package func noteCapturedBy(_ source: CapturedByMeta, watch: WatchID = .first) {
+        captureSources[watch] = source
+        guard let segment = openByWatch[watch] else { return }
+        let known = (segment.meta.capturedBy ?? CapturedByMeta()).filled(from: source)
+        guard known != segment.meta.capturedBy else { return }
+        segment.meta.capturedBy = known
+        // Not worth a connection. If this write fails, the next one of this sidecar carries it.
+        try? writeMetaAtomically(segment.meta)
     }
 
-    private func closeSegmentInternal(_ reason: CloseReasonMeta) throws {
-        guard let segment = current else { return }
-        current = nil
+    /// Closes the recording one watch has open. No-op when it has none.
+    package func closeSegment(reason: SegmentCloseReason, watch: WatchID = .first) throws {
+        try closeSegmentInternal(.from(reason), watch: watch)
+    }
+
+    /// Closes every open recording, whichever watch is making it. One that cannot be closed
+    /// cleanly does not keep the others open; the first such error is thrown at the end.
+    public func closeAllSegments(reason: SegmentCloseReason) throws {
+        var failure: Error?
+        for watch in openByWatch.keys {
+            do { try closeSegment(reason: reason, watch: watch) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+    }
+
+    private func closeSegmentInternal(_ reason: CloseReasonMeta, watch: WatchID) throws {
+        guard let segment = openByWatch.removeValue(forKey: watch) else { return }
         // Appends are not fsynced individually, so a closing segment gets one final flush. Closes
         // happen on rotation (15 min / 16 MB) and on teardown, so this costs nothing.
         try? segment.handle.synchronize()
-        dirtyBytes = 0
         try segment.handle.close()
         segment.meta.closeReason = reason
         segment.meta.closedAtMs = nowMs()
+        if reason == .handedOver, segment.meta.frameCount == 0, segment.meta.gaps.isEmpty {
+            // A watch that is not in use announces its stream each time it connects, and most
+            // times has nothing to add to it.
+            return try deleteSegment(segment.meta.segmentId)
+        }
+        // Once more, now that the recording is placed by all of its audio, or by its arrival when
+        // the watch never said how its clock stands.
+        if segment.meta.firstSampleIndex != nil {
+            segment.meta.gaps = watchUse().labelled(segment.meta.gaps, in: segment.meta)
+        }
         do {
             try writeMetaAtomically(segment.meta)
         } catch {
@@ -783,9 +890,10 @@ public actor SegmentStore: SegmentSink {
         // The successor's dedupe floor: a post-RESUME rewind can re-send the predecessor's tail
         // (its own lastSequence is still nil while empty), which must not be re-appended.
         let floor = segment.meta.lastSequence ?? segment.meta.dedupeFloorSequence
-        try closeSegmentInternal(.rotated)
+        try closeSegmentInternal(.rotated, watch: segment.watch)
         try openSegmentInternal(
-            start: start, receivedAtMs: nowMs(), provenance: provenance, dedupeFloorSequence: floor)
+            start: start, receivedAtMs: nowMs(), provenance: provenance, watch: segment.watch,
+            dedupeFloorSequence: floor, capturedBy: segment.meta.capturedBy)
     }
 
     // --- meta persistence ---------------------------------------------------------------------
@@ -853,9 +961,7 @@ public actor SegmentStore: SegmentSink {
         guard var meta = readMeta(segmentId) else { return }
         meta.transcriptionState = state
         try writeMetaAtomically(meta)
-        if let segment = current, segment.meta.segmentId == segmentId {
-            segment.meta.transcriptionState = state
-        }
+        openSegment(withId: segmentId)?.meta.transcriptionState = state
     }
 
     // --- reading ------------------------------------------------------------------------------
@@ -948,7 +1054,7 @@ public actor SegmentStore: SegmentSink {
     }
 
     public func deleteSegment(_ segmentId: String) throws {
-        precondition(segmentId != openSegmentId, "refusing to delete the open segment \(segmentId)")
+        precondition(!isOpen(segmentId), "refusing to delete the open segment \(segmentId)")
         try removeIfExists(logURL(segmentId))
         // The copy in iCloud goes too — a delete that left it would keep the audio on every
         // device the account syncs to. A container that cannot be reached right now (no
@@ -986,7 +1092,7 @@ public actor SegmentStore: SegmentSink {
     /// Records (or clears, with nil) where a CLOSED segment's audio went. The sidecar write is
     /// the durable fact; the caller moves the file after it, never before.
     public func setColdStorage(_ segmentId: String, _ cold: ColdStorageMeta?) throws {
-        guard segmentId != openSegmentId else {
+        guard !isOpen(segmentId) else {
             throw SegmentStoreError.segmentIsOpen(segmentId: segmentId)
         }
         guard var meta = readMeta(segmentId) else {
@@ -1050,7 +1156,7 @@ public actor SegmentStore: SegmentSink {
     ) throws -> Int {
         guard !silenceFrame.isEmpty, silenceFrame.count <= ProtocolConstants.maxEncodedFrameBytes
         else { throw SegmentStoreError.invalidSilenceFrame(byteCount: silenceFrame.count) }
-        guard segmentId != openSegmentId else {
+        guard !isOpen(segmentId) else {
             throw SegmentStoreError.segmentIsOpen(segmentId: segmentId)
         }
         guard let meta = readMeta(segmentId) else {
@@ -1159,33 +1265,20 @@ public actor SegmentStore: SegmentSink {
         }
     }
 
-    // --- corruption recovery ------------------------------------------------------------------
+    // --- durability ---------------------------------------------------------------------------
 
-    /// Validates the on-disk state (plan 6.2): leftover temp files are removed, frame logs with
-    /// invalid framing are truncated at the first bad record, metas are reconciled with their log
-    /// (open segments become interrupted), and orphan logs are swept to `quarantine/`.
-    /// Call once on startup before opening new segments.
-    /// Bytes appended since the last fsync. Only ever read to decide whether a flush has work.
-    private var dirtyBytes = 0
-
-    /// Forces appended frames to durable storage. Called by the receiver just before it sends a
-    /// CHECKPOINT — see `appendFrames` for why that is the right place and the only place.
-    ///
-    /// Declared `async` on purpose, though nothing in it suspends. `SegmentSink` gives every
-    /// conformer a default `flush() async throws {}` (fakes are durable by construction), and a
-    /// direct `try await store.flush()` on the concrete actor — the test harnesses' `LedgerSink`
-    /// does exactly that — resolved to THAT no-op rather than to a synchronous method here: in an
-    /// async context Swift prefers the async overload. The receiver, which goes through the
-    /// protocol witness, was never affected; the tests that thought they were fsyncing were.
-    public func flush() async throws {
-        guard dirtyBytes > 0, let segment = current else { return }
+    /// Forces one watch's appended frames to durable storage. Called by its receiver just before it
+    /// sends a CHECKPOINT — see `appendFrames` for why that is the right place and the only place,
+    /// and `WatchSegmentSink` for why it is never "whatever is open".
+    package func flush(watch: WatchID = .first) throws {
+        guard let segment = openByWatch[watch], segment.dirtyBytes > 0 else { return }
         do {
-            try faults.beforeFlush?()
+            try faults.beforeFlush?(segment.meta.segmentId)
             try segment.handle.synchronize()
         } catch {
             throw noteWriteFailure(error, segmentId: segment.meta.segmentId, operation: "flush")
         }
-        dirtyBytes = 0
+        segment.dirtyBytes = 0
     }
 
     // --- write failures -------------------------------------------------------------------------
@@ -1201,12 +1294,12 @@ public actor SegmentStore: SegmentSink {
     package struct Faults: Sendable {
         package var logWrite: (@Sendable (FileHandle, Data) throws -> Void)?
         package var beforeMetaWrite: (@Sendable (String) throws -> Void)?
-        package var beforeFlush: (@Sendable () throws -> Void)?
+        package var beforeFlush: (@Sendable (String) throws -> Void)?
 
         package init(
             logWrite: (@Sendable (FileHandle, Data) throws -> Void)? = nil,
             beforeMetaWrite: (@Sendable (String) throws -> Void)? = nil,
-            beforeFlush: (@Sendable () throws -> Void)? = nil
+            beforeFlush: (@Sendable (String) throws -> Void)? = nil
         ) {
             self.logWrite = logWrite
             self.beforeMetaWrite = beforeMetaWrite
@@ -1219,7 +1312,7 @@ public actor SegmentStore: SegmentSink {
     package func injectFaults(_ faults: Faults) { self.faults = faults }
 
     /// Bytes appended since the last successful flush. Test seam.
-    package var unflushedBytes: Int { dirtyBytes }
+    package var unflushedBytes: Int { openByWatch.values.reduce(0) { $0 + $1.dirtyBytes } }
 
     private func writeLog(_ handle: FileHandle, _ bytes: Data) throws {
         if let logWrite = faults.logWrite {
@@ -1262,10 +1355,16 @@ public actor SegmentStore: SegmentSink {
         return false
     }
 
+    // --- corruption recovery ------------------------------------------------------------------
+
+    /// Validates the on-disk state (plan 6.2): leftover temp files are removed, frame logs with
+    /// invalid framing are truncated at the first bad record, metas are reconciled with their log
+    /// (open segments become interrupted), and orphan logs are swept to `quarantine/`.
+    /// Call once on startup before opening new segments.
     public func recover() throws {
         // Reconcile rather than trap.
         //
-        // This was `precondition(current == nil, ...)`, which is a hard crash in release builds
+        // This was `precondition(openByWatch.isEmpty, ...)`, which is a hard crash in release builds
         // too. The intended order does hold — `CompanionRuntime.start()` awaits recovery before
         // starting the receiver — but `AppLifecycleCoordinator` is a REENTRANT actor driven by two
         // independently dispatched tasks: `.didFinishLaunching` from the composition root and
@@ -1274,11 +1373,9 @@ public actor SegmentStore: SegmentSink {
         // a segment before this function has finished. The invariant was incidental, not enforced,
         // and the penalty for losing the race was a launch crash.
         //
-        // Closing the open segment as interrupted is exactly what recovery does for an
+        // Closing what is open as interrupted is exactly what recovery does for an
         // open-at-crash segment anyway, so this costs nothing and removes the trap.
-        if current != nil {
-            try closeSegment(reason: .interrupted)
-        }
+        try closeAllSegments(reason: .interrupted)
         guard fm.fileExists(atPath: segmentsDir.path) else { return }
 
         // ONE pass over the directory, and the sidecars of unchanged segments are not read at all.
@@ -1616,7 +1713,7 @@ public actor SegmentStore: SegmentSink {
             }
             budget -= snapshot.logBytes
             let holes = await Self.unrecordedHoles(in: snapshot, log: logURL(snapshot.segmentId))
-            guard !holes.isEmpty, current?.meta.segmentId != snapshot.segmentId,
+            guard !holes.isEmpty, !isOpen(snapshot.segmentId),
                 readMeta(snapshot.segmentId) == snapshot
             else { continue }
             var repaired = snapshot
@@ -1713,7 +1810,9 @@ extension GapMeta {
 ///  1. A receiver-synthesized sequence skip is cut back to the frames no watch record accounts
 ///     for. The watch's account of a frame — its reason, or that it was deliberately quiet — is
 ///     always the better one, and the receiver only ever guessed the skip from a jump in
-///     sequence numbers. A skip the watch fully accounts for disappears.
+///     sequence numbers. A skip the watch fully accounts for disappears. Frames already known to
+///     be another watch's time are taken out of every other record first: the watch may well
+///     report the same stretch again.
 ///  2. Records are ordered by first missing sequence, whatever order they arrived in.
 ///  3. A record that tells the same story as the one before it in its lane and overlaps or
 ///     touches it is merged into it, so one period stays one record however many notices
@@ -1810,10 +1909,16 @@ func normalizedSegmentGaps(_ gaps: [GapMeta], frameSamples: Int) -> [GapMeta] {
     // (1) Everything the watch accounts for, quiet included: a skip over frames the watch says
     // it chose not to send is not loss the phone discovered.
     let watchAccounted = coverage(gaps.filter { $0.origin == GapMeta.originWatch })
+    let otherWatch = coverage(gaps.filter { $0.origin == GapMeta.originOtherWatch })
     var loss: [GapMeta] = []
     var quiet: [GapMeta] = []
-    for gap in gaps {
-        if !gap.countsAsLoss {
+    for gap in otherWatch.isEmpty
+        ? gaps
+        : gaps.flatMap({ $0.origin == GapMeta.originOtherWatch ? [$0] : uncovered($0, by: otherWatch) })
+    {
+        if gap.origin == GapMeta.originOtherWatch {
+            loss.append(gap)
+        } else if !gap.countsAsLoss {
             quiet.append(gap)
         } else if gap.origin == GapMeta.originSequenceSkip {
             loss += uncovered(gap, by: watchAccounted)

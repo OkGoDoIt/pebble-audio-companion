@@ -111,6 +111,27 @@ final class FakeAudioGattLink: AudioGattLink, @unchecked Sendable {
         lock.withLock { _resyncCount += 1 }
     }
 
+    /// Times the session has told the link its watch authorized this phone.
+    var acceptedCount: Int { lock.withLock { _acceptedCount } }
+    private var _acceptedCount = 0
+
+    func watchAcceptedPhone() { lock.withLock { _acceptedCount += 1 } }
+
+    let deviceName = StateSubject<String?>(nil)
+    let watchBatteryPercent = StateSubject<Int?>(nil)
+    let watchFirmwareRevision = StateSubject<String?>(nil)
+    let watchHardware = StateSubject<WatchHardware>(WatchHardware())
+
+    private var _connects = 0
+    private var _forgets = 0
+    /// Times the link was asked to dial, and to forget its watch.
+    var connects: Int { lock.withLock { _connects } }
+    var forgets: Int { lock.withLock { _forgets } }
+
+    func connect() { lock.withLock { _connects += 1 } }
+    func disconnect() { linkState.value = .disconnected }
+    func forgetWatch() { lock.withLock { _forgets += 1 } }
+
     var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
     var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
 
@@ -229,6 +250,8 @@ final class FakeSegmentSink: SegmentSink, @unchecked Sendable {
         scheduler.noteEvent()
         lock.withLock { _events.append(.gap(streamId: streamId, gap: gap)) }
     }
+
+    func noteCapturedBy(_ source: CapturedByMeta) async {}
 
     func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
         scheduler.noteEvent()

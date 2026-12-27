@@ -208,7 +208,7 @@ public enum ConversationGrouper {
     public static func group(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         previous: [GroupedConversation]? = nil,
         evidence: [String: SegmentSpeechEvidence] = [:],
@@ -219,7 +219,7 @@ public enum ConversationGrouper {
         nowMs: Int64 = .max
     ) -> [GroupedConversation] {
         groupDetailed(
-            segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+            segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
             fallbackTimeZoneID: fallbackTimeZoneID, previous: previous, evidence: evidence,
             overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo,
             nowMs: nowMs
@@ -244,7 +244,7 @@ public enum ConversationGrouper {
     public static func groupDetailed(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         previous: [GroupedConversation]? = nil,
         evidence: [String: SegmentSpeechEvidence] = [:],
@@ -254,25 +254,68 @@ public enum ConversationGrouper {
         memo: GroupingMemo? = nil,
         nowMs: Int64 = .max
     ) -> Grouping {
-        let ordered = segments.sorted { a, b in
+        groupDetailed(
+            segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
+            fallbackTimeZoneID: fallbackTimeZoneID, previous: previous, evidence: evidence,
+            overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo, nowMs: nowMs,
+            contributions: .whole)
+    }
+
+    /// The same over more than one watch's recordings. `contributions` says which part of each is
+    /// on the timeline (`SourceOverlap`): a recording is grouped as the slices it contributes, in
+    /// the order they were said, and one another watch covers entirely is in no conversation.
+    ///
+    /// ORDER. Each watch's own recordings stay in the order they arrived, exactly as for a library
+    /// of one watch; the two orders are merged by when each slice starts. Audio a watch held for
+    /// three days therefore lands on the day it was recorded, whatever was recorded since.
+    public static func groupDetailed(
+        segments: [SegmentMeta],
+        pauses: [PauseInterval],
+        openSegmentIds: Set<String>,
+        fallbackTimeZoneID: String = TimeZone.current.identifier,
+        previous: [GroupedConversation]? = nil,
+        evidence: [String: SegmentSpeechEvidence] = [:],
+        overrides: [String: BoundaryDecision] = [:],
+        policy: BoundaryPolicy = .default,
+        cutInputs: ConversationCutInputs = .none,
+        memo: GroupingMemo? = nil,
+        nowMs: Int64 = .max,
+        contributions: SourceContributions
+    ) -> Grouping {
+        let arrived = segments.sorted { a, b in
             if a.receivedAtMs != b.receivedAtMs { return a.receivedAtMs < b.receivedAtMs }
             return a.segmentId < b.segmentId
         }
-        let joined = Set(overrides.filter { $0.value == .join }.keys)
+        var overrides = overrides
+        var cutInputs = cutInputs
+        if contributions != .whole {
+            (overrides, cutInputs) = contributions.placing(
+                overrides: overrides, cutInputs: cutInputs, segments: segments)
+        }
+        let lastOfEachWatch = Dictionary(
+            arrived.map { ($0.watch, $0.segmentId) }, uniquingKeysWith: { _, latest in latest })
+        let isOneWatch = lastOfEachWatch.count <= 1
+        let ordered = inOrder(
+            arrived, isOneWatch: isOneWatch, contributions: contributions, overrides: overrides,
+            cutInputs: cutInputs)
 
         // The structural runs, and why each starts.
-        var runs: [(members: [SegmentMeta], reason: ConversationStartReason?)] = []
-        var members: [SegmentMeta] = []
+        var runs: [(members: [RunMember], reason: ConversationStartReason?)] = []
+        var members: [RunMember] = []
         var runReason: ConversationStartReason?
-        for meta in ordered {
-            if let prev = members.last {
-                let prevEnd = segmentEndMs(prev)
-                let nextStart = segmentStartMs(meta)
+        for member in ordered {
+            let meta = member.meta
+            if let last = members.last {
+                let prev = last.meta
+                let prevEnd =
+                    isOneWatch
+                    ? last.endWallMs : members.map(\.endWallMs).max() ?? last.endWallMs
+                let nextStart = member.startWallMs
                 let chains =
                     nextStart - prevEnd < chainWindowMs
                     || (prev.streamId == meta.streamId && nextStart <= prevEnd)
                 var structural: ConversationStartReason?
-                if endsWithUserStop(prev) {
+                if last.reachesEnd, endsWithUserStop(prev) {
                     structural = .userStop
                 } else if pauseFalls(between: prevEnd, and: nextStart, pauses: pauses) {
                     structural = .pause
@@ -283,7 +326,7 @@ public enum ConversationGrouper {
                 // absolute: the app still splits (a Stop plainly means "end this"), and one tap
                 // puts it back — durably, because the override is authoritative and the rebuild
                 // reads it every time.
-                switch overrides[meta.segmentId] {
+                switch startDecision(of: member, overrides: overrides, cutInputs: cutInputs) {
                 case .split: structural = .manual
                 case .join: structural = nil
                 case nil: break
@@ -294,7 +337,7 @@ public enum ConversationGrouper {
                     runReason = structural
                 }
             }
-            members.append(meta)
+            members.append(member)
         }
         if !members.isEmpty { runs.append((members, runReason)) }
 
@@ -313,19 +356,36 @@ public enum ConversationGrouper {
             // cuts down, only to have it grow a few seconds later. So a run whose last
             // recording ended less than a chain window ago is still open-ended. `nowMs` is
             // `.max` for callers with no clock, for whom the library is simply what it is.
-            let holdsOpenSegment =
-                openSegmentId != nil && run.members.contains { $0.segmentId == openSegmentId }
-            let endedAtMs = run.members.last.map { max(segmentEndMs($0), $0.closedAtMs ?? 0) }
-            // (A clock that reads EARLIER than the recording's end is not a clock to reason
-            // from — a test's, or a badly placed segment's — and says nothing about recency.)
-            let mayStillChain =
-                nowMs != .max
-                && (endedAtMs.map { nowMs >= $0 && nowMs - $0 < chainWindowMs } ?? false)
-            let isOpenEnded = index == runs.count - 1 && (holdsOpenSegment || mayStillChain)
+            //
+            // With two watches the run being recorded into need not be the last: one that comes
+            // back with audio from Tuesday is still adding to Tuesday. So it is any run holding an
+            // open recording, or the latest one a watch sent.
+            let holdsOpenSegment = run.members.contains {
+                openSegmentIds.contains($0.meta.segmentId) && (isOneWatch || $0.reachesEnd)
+            }
+            func mayStillChain(_ member: RunMember) -> Bool {
+                let endedAtMs = max(segmentEndMs(member.meta), member.meta.closedAtMs ?? 0)
+                // (A clock that reads EARLIER than the recording's end is not a clock to reason
+                // from — a test's, or a badly placed segment's — and says nothing about recency.)
+                return nowMs != .max && nowMs >= endedAtMs && nowMs - endedAtMs < chainWindowMs
+            }
+            let isOpenEnded: Bool
+            if isOneWatch {
+                isOpenEnded =
+                    index == runs.count - 1
+                    && (holdsOpenSegment || run.members.last.map(mayStillChain) ?? false)
+            } else {
+                isOpenEnded =
+                    holdsOpenSegment
+                    || run.members.contains {
+                        $0.reachesEnd && lastOfEachWatch[$0.meta.watch] == $0.meta.segmentId
+                            && mayStillChain($0)
+                    }
+            }
             let planned = plannedRun(
                 run.members, reason: run.reason, evidence: evidence, policy: policy,
-                cutInputs: cutInputs, joinedSegments: joined, isOpenEnded: isOpenEnded,
-                openSegmentId: openSegmentId, fallbackTimeZoneID: fallbackTimeZoneID, memo: memo)
+                cutInputs: cutInputs, isOpenEnded: isOpenEnded, openSegmentIds: openSegmentIds,
+                fallbackTimeZoneID: fallbackTimeZoneID, memo: memo)
             result.append(contentsOf: planned.conversations)
             cutsToCommit.merge(planned.cutsToCommit) { _, latest in latest }
         }
@@ -337,14 +397,57 @@ public enum ConversationGrouper {
             conversations: adoptStableIds(result, previous: previous), cutsToCommit: cutsToCommit)
     }
 
+    /// The recordings as the run rules read them: every whole one or slice, in order.
+    private static func inOrder(
+        _ arrived: [SegmentMeta], isOneWatch: Bool, contributions: SourceContributions,
+        overrides: [String: BoundaryDecision], cutInputs: ConversationCutInputs
+    ) -> [RunMember] {
+        func placed(_ meta: SegmentMeta) -> [RunMember] {
+            let members =
+                contributions.slices(of: meta.segmentId)?.map { RunMember(meta: meta, slice: $0) }
+                ?? [RunMember(meta: meta)]
+            return members.map { member in
+                var member = member
+                member.isJoined =
+                    startDecision(of: member, overrides: overrides, cutInputs: cutInputs) == .join
+                return member
+            }
+        }
+        if isOneWatch { return arrived.flatMap(placed) }
+        var lines: [[RunMember]] = Dictionary(grouping: arrived, by: \.watch)
+            .sorted { $0.key < $1.key }.map { $0.value.flatMap(placed) }
+        var out: [RunMember] = []
+        var next = [Int](repeating: 0, count: lines.count)
+        while let line = lines.indices.filter({ next[$0] < lines[$0].count })
+            .min(by: { lines[$0][next[$0]].startWallMs < lines[$1][next[$1]].startWallMs })
+        {
+            out.append(lines[line][next[line]])
+            next[line] += 1
+        }
+        lines.removeAll()
+        return out
+    }
+
+    /// What the person decided about the place a member starts at. For a whole recording that is
+    /// its own start; for a slice that starts partway in, the offset it starts at.
+    private static func startDecision(
+        of member: RunMember, overrides: [String: BoundaryDecision],
+        cutInputs: ConversationCutInputs
+    ) -> BoundaryDecision? {
+        let id = member.meta.segmentId
+        guard let low = member.slice?.piece.startMediaMs else { return overrides[id] }
+        if cutInputs.splits[id]?.contains(low) == true { return .split }
+        return cutInputs.joinPoints[id]?.contains(low) == true ? .join : nil
+    }
+
     /// One run's conversations. Memoised on everything the answer depends on, because regroup
     /// runs over the whole library on every pipeline pass and a day that has not changed must
     /// cost a hash, not a search.
     static func plannedRun(
-        _ metas: [SegmentMeta], reason: ConversationStartReason?,
+        _ run: [RunMember], reason: ConversationStartReason?,
         evidence: [String: SegmentSpeechEvidence], policy: BoundaryPolicy,
-        cutInputs: ConversationCutInputs, joinedSegments: Set<String>, isOpenEnded: Bool,
-        openSegmentId: String?, fallbackTimeZoneID: String, memo: GroupingMemo?
+        cutInputs: ConversationCutInputs, isOpenEnded: Bool, openSegmentIds: Set<String>,
+        fallbackTimeZoneID: String, memo: GroupingMemo?
     ) -> Grouping {
         var key: Int?
         if let memo {
@@ -353,17 +456,19 @@ public enum ConversationGrouper {
             hasher.combine(policy)
             hasher.combine(isOpenEnded)
             hasher.combine(fallbackTimeZoneID)
-            for meta in metas {
+            for member in run {
+                let meta = member.meta
                 let id = meta.segmentId
                 hasher.combine(id)
+                hasher.combine(member.slice)
                 hasher.combine(meta.startWallMs)
                 hasher.combine(segmentEndMs(meta))
                 hasher.combine(meta.frameCount)
                 hasher.combine(meta.gaps.count)
                 hasher.combine(meta.transcriptionState)
                 hasher.combine(meta.recordedTimeZone)
-                hasher.combine(id == openSegmentId)
-                hasher.combine(joinedSegments.contains(id))
+                hasher.combine(openSegmentIds.contains(id))
+                hasher.combine(member.isJoined)
                 if let item = evidence[id] {
                     hasher.combine(item.isSettled)
                     hasher.combine(item.fingerprint)
@@ -392,10 +497,10 @@ public enum ConversationGrouper {
         }
 
         let plan = ConversationRunPlanner.plan(
-            metas: metas, evidence: evidence, policy: policy, inputs: cutInputs,
-            joinedSegments: joinedSegments, isOpenEnded: isOpenEnded)
-        let members = ConversationRunPlanner.members(metas, evidence: evidence)
-        let runEnd = RunPosition(seg: metas.count, mediaMs: 0)
+            run: run, evidence: evidence, policy: policy, inputs: cutInputs,
+            isOpenEnded: isOpenEnded)
+        let members = ConversationRunPlanner.members(run, evidence: evidence)
+        let runEnd = RunPosition(seg: run.count, mediaMs: 0)
         let edges = [RunPosition(seg: 0, mediaMs: 0)] + plan.cuts.map(\.position) + [runEnd]
         var conversations: [GroupedConversation] = []
         var cutsToCommit: [ConversationCut: ConversationStartReason] = [:]
@@ -404,15 +509,18 @@ public enum ConversationGrouper {
             let lower = edges[unit]
             let upper = edges[unit + 1]
             var pieces: [PlacedPiece] = []
-            for seg in lower.seg..<min(upper.seg + 1, metas.count) {
-                let start = seg == lower.seg ? lower.mediaMs : 0
-                let end: Int64? = seg == upper.seg ? upper.mediaMs : nil
+            for seg in lower.seg..<min(upper.seg + 1, run.count) {
+                let start = max(seg == lower.seg ? lower.mediaMs : 0, members[seg].lowMediaMs)
+                let end: Int64? =
+                    seg == upper.seg
+                    ? min(upper.mediaMs, members[seg].highMediaMs ?? .max)
+                    : members[seg].highMediaMs
                 if let end, end <= start { continue }
                 pieces.append(
                     PlacedPiece(
                         seg: seg, member: members[seg],
                         piece: ConversationMember(
-                            segmentId: metas[seg].segmentId, startMediaMs: start,
+                            segmentId: run[seg].meta.segmentId, startMediaMs: start,
                             endMediaMs: end)))
             }
             guard let first = pieces.first, let last = pieces.last else { continue }
@@ -430,7 +538,7 @@ public enum ConversationGrouper {
                     startMs: extent.startMs,
                     endMs: extent.endMs,
                     timeZoneID: first.member.meta.recordedTimeZone ?? fallbackTimeZoneID,
-                    isLive: openSegmentId != nil && last.piece.segmentId == openSegmentId
+                    isLive: openSegmentIds.contains(last.piece.segmentId)
                         && last.piece.endMediaMs == nil,
                     members: pieces.map(\.piece),
                     startReason: unit == 0 ? reason : plan.cuts[unit - 1].reason,
@@ -561,9 +669,8 @@ public enum ConversationGrouper {
         return fresh.map { convo in
             var convo = convo
             if let first = convo.members.first,
-                let inherited = bySegment[first.segmentId]?.first(where: {
-                    $0.member.contains(mediaMs: first.startMediaMs ?? 0)
-                })?.id,
+                let inherited = inheritedId(
+                    at: first.startMediaMs ?? 0, from: bySegment[first.segmentId] ?? []),
                 !used.contains(inherited), inherited == convo.id || !own.contains(inherited)
             {
                 convo.id = inherited
@@ -571,6 +678,23 @@ public enum ConversationGrouper {
             used.insert(convo.id)
             return convo
         }
+    }
+
+    /// The previous conversation that held an offset. Failing that, the one that started just
+    /// after it: where another watch covers the opening of a recording, the conversation starts at
+    /// the edge between the two copies, and that edge moves a few seconds to stay out of a sentence
+    /// once the recording has been transcribed (`SourceOverlap`). Every offset of a library one
+    /// watch recorded is held by some conversation, so there it never comes to that.
+    private static func inheritedId(
+        at mediaMs: Int64, from owners: [(member: ConversationMember, id: String)]
+    ) -> String? {
+        if let owner = owners.first(where: { $0.member.contains(mediaMs: mediaMs) }) {
+            return owner.id
+        }
+        return owners.filter {
+            let start = $0.member.startMediaMs ?? 0
+            return start > mediaMs && start - mediaMs <= SourceOverlap.maxEdgeMoveMs
+        }.min { ($0.member.startMediaMs ?? 0) < ($1.member.startMediaMs ?? 0) }?.id
     }
 
     // --- persistence --------------------------------------------------------------------------
@@ -781,14 +905,14 @@ public enum ConversationGrouper {
     public static func rebuild(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         evidence: [String: SegmentSpeechEvidence] = [:],
         policy: BoundaryPolicy = .default,
         db: AppDatabase
     ) async throws -> [GroupedConversation] {
         try await rebuildDetailed(
-            segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+            segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
             fallbackTimeZoneID: fallbackTimeZoneID, evidence: evidence, policy: policy, db: db
         ).conversations
     }
@@ -812,17 +936,21 @@ public enum ConversationGrouper {
         /// conversation that no longer exists to the one that now holds its start
         /// (`ConversationReconciler`). Empty when nothing structural changed.
         public var previous: [GroupedConversation]
+        /// Which part of each recording the conversations were made from (`SourceOverlap`):
+        /// `.whole` for a library one watch recorded.
+        public var contributions: SourceContributions
 
         public init(
             conversations: [GroupedConversation], candidates: [BoundaryCandidate] = [],
             changed: Bool = true, structureChanged: Bool = true,
-            previous: [GroupedConversation] = []
+            previous: [GroupedConversation] = [], contributions: SourceContributions = .whole
         ) {
             self.conversations = conversations
             self.candidates = candidates
             self.changed = changed
             self.structureChanged = structureChanged
             self.previous = previous
+            self.contributions = contributions
         }
     }
 
@@ -830,11 +958,12 @@ public enum ConversationGrouper {
     public static func rebuildDetailed(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         evidence: [String: SegmentSpeechEvidence] = [:],
         policy: BoundaryPolicy = .default,
         memo: GroupingMemo? = nil,
+        overlapMemo: SourceOverlapMemo? = nil,
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         db: AppDatabase
     ) async throws -> RebuiltGrouping {
@@ -842,11 +971,14 @@ public enum ConversationGrouper {
             let previous = try fetchAll(d)
             var overrides = try BoundaryOverrideStore.fetchAll(d)
             let cutInputs = try ConversationCutStore.fetchInputs(d, into: &overrides)
+            let contributions = try SourceOverlap.contributions(
+                segments: segments, openSegmentIds: openSegmentIds, evidence: evidence,
+                memo: overlapMemo, in: d)
             let grouping = groupDetailed(
-                segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+                segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
                 fallbackTimeZoneID: fallbackTimeZoneID, previous: previous, evidence: evidence,
                 overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo,
-                nowMs: nowMs)
+                nowMs: nowMs, contributions: contributions)
             try ConversationCutStore.commit(grouping.cutsToCommit, atMs: nowMs, in: d)
 
             // A piece of a transcribed segment that holds none of its turns is a silent piece.
@@ -873,7 +1005,8 @@ public enum ConversationGrouper {
             return RebuiltGrouping(
                 conversations: grouping.conversations, changed: outcome.wrote,
                 structureChanged: outcome.structureChanged,
-                previous: outcome.structureChanged ? previous : [])
+                previous: outcome.structureChanged ? previous : [],
+                contributions: contributions)
         }
     }
 

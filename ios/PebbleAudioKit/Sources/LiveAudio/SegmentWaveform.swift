@@ -156,6 +156,8 @@ public actor SegmentWaveformBuilder {
         // audio simply continues across them, so they get no marker. Also hide a duplicate
         // receiver-synthesized skip if it covers the same range as a watch-reported silence span.
         if isKnownQuietGap(gap, allGaps: meta.gaps) { return nil }
+        // Another watch was in use: this recording lost nothing there.
+        if gap.origin == GapMeta.originOtherWatch { return nil }
         var low = 0
         var high = frames.count
         while low < high {

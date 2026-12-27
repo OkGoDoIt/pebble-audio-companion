@@ -78,6 +78,23 @@ public struct SegmentMeta: Equatable, Sendable {
     /// stay on the phone; only the audio bytes travel, and `SegmentStore.readFrames` reads them
     /// from the container while they are downloaded. Nil for audio that lives here.
     public var coldStorage: ColdStorageMeta?
+    /// Which watch recorded this, as the watch list names it (`w2`, `w3`, …). Nil is the first
+    /// watch, `w1`: it is never written for that one, so every sidecar from before there could be
+    /// two reads, and keeps its bytes, exactly as it did. Setting `w1` stores nil.
+    public var watchId: String? {
+        didSet { if watchId == Self.firstWatchId { watchId = nil } }
+    }
+
+    /// The watch that captured this, by what it said about itself. `watchId` cannot stand for it:
+    /// a watch can be taken off the list, and the first one's id passes to whichever comes after
+    /// it. Nil in older sidecars, and omitted when nil. For the record only: nothing is grouped,
+    /// matched, transcribed, or shown by it.
+    public var capturedBy: CapturedByMeta?
+
+    /// The name of the watch a sidecar does not name.
+    public static let firstWatchId = "w1"
+    /// The watch that recorded this, first watch included.
+    public var watch: String { watchId ?? Self.firstWatchId }
 
     public init(
         segmentId: String,
@@ -108,7 +125,9 @@ public struct SegmentMeta: Equatable, Sendable {
         dedupeFloorSequence: UInt32? = nil,
         recordedTimeZone: String? = nil,
         recoveredAtMs: Int64? = nil,
-        coldStorage: ColdStorageMeta? = nil
+        coldStorage: ColdStorageMeta? = nil,
+        watchId: String? = nil,
+        capturedBy: CapturedByMeta? = nil
     ) {
         self.segmentId = segmentId
         self.streamId = streamId
@@ -139,6 +158,8 @@ public struct SegmentMeta: Equatable, Sendable {
         self.recordedTimeZone = recordedTimeZone
         self.recoveredAtMs = recoveredAtMs
         self.coldStorage = coldStorage
+        self.watchId = watchId == Self.firstWatchId ? nil : watchId
+        self.capturedBy = capturedBy
     }
 
     public var isOpen: Bool { closeReason == nil }
@@ -229,9 +250,13 @@ public struct SegmentMeta: Equatable, Sendable {
         return stored + (lag - Self.deliveryMs)
     }
 
-    /// The longest audio can plausibly have waited on the watch before reaching the phone. A
-    /// watch clock reading that dates a recording further back than this is a wrong clock, not
-    /// held audio, and is not used.
+    /// The longest audio can plausibly have waited on the watch before reaching the phone, unless
+    /// the watch's clock was checked against the phone's. A reading nobody checked that dates a
+    /// recording further back than this is a wrong clock, not held audio, and is not used.
+    ///
+    /// A watch that was put away can come back with audio days old, and its clock is the only
+    /// thing that knows which day. `WatchClockMeta.isChecked` says the two clocks agreed when it
+    /// handed the audio over, and then the reading is believed however old the audio is.
     public static let longestHeldMs: Int64 = 24 * 60 * 60 * 1_000
 
     /// The wall clock of sample index 0 by the watch's own reading of its capture clock, or nil
@@ -243,8 +268,19 @@ public struct SegmentMeta: Equatable, Sendable {
         else { return nil }
         let (anchor, underflow) = watchClock.wallMs.subtractingReportingOverflow(readingMs)
         let (start, overflow) = anchor.addingReportingOverflow(firstMs)
-        guard !underflow, !overflow, receivedAtMs - start <= Self.longestHeldMs else { return nil }
+        guard !underflow, !overflow,
+            receivedAtMs - start <= Self.longestHeldMs
+                || watchClock.isChecked && start >= Self.earliestPlausibleWallMs
+        else { return nil }
         return anchor
+    }
+
+    /// Whether the watch's own clock places this recording, and not its arrival.
+    var isPlacedByWatchClock: Bool {
+        guard let first = firstSampleIndex,
+            let firstMs = Self.sampleOffsetMs(first, rateHz: sampleRateHz)
+        else { return false }
+        return watchClockAnchorMs(firstMs: firstMs) != nil
     }
 
     /// A mark's time on the clock its recording is placed on, from the two the watch gives it:
@@ -332,7 +368,7 @@ extension SegmentMeta: Codable {
         case lastSampleIndexExclusive, headReceivedAtMs, watchClock, frameCount, logBytes, gaps
         case closeReason, closedAtMs
         case transcriptionState, provenance, dedupeFloorSequence, recordedTimeZone
-        case recoveredAtMs, coldStorage
+        case recoveredAtMs, coldStorage, watchId, capturedBy
     }
 
     public init(from decoder: Decoder) throws {
@@ -367,6 +403,9 @@ extension SegmentMeta: Codable {
         recordedTimeZone = try c.decodeIfPresent(String.self, forKey: .recordedTimeZone)
         recoveredAtMs = try c.decodeIfPresent(Int64.self, forKey: .recoveredAtMs)
         coldStorage = try c.decodeIfPresent(ColdStorageMeta.self, forKey: .coldStorage)
+        let namedWatch = try c.decodeIfPresent(String.self, forKey: .watchId)
+        watchId = namedWatch == Self.firstWatchId ? nil : namedWatch
+        capturedBy = try c.decodeIfPresent(CapturedByMeta.self, forKey: .capturedBy)
         startTimeMs = Self.repairedStartTimeMs(
             storedStartTimeMs: startTimeMs,
             receivedAtMs: receivedAtMs,
@@ -444,6 +483,8 @@ extension SegmentMeta: Codable {
         try c.encodeIfPresent(recordedTimeZone, forKey: .recordedTimeZone)
         try c.encodeIfPresent(recoveredAtMs, forKey: .recoveredAtMs)
         try c.encodeIfPresent(coldStorage, forKey: .coldStorage)
+        try c.encodeIfPresent(watchId, forKey: .watchId)
+        try c.encodeIfPresent(capturedBy, forKey: .capturedBy)
     }
 }
 
@@ -452,10 +493,25 @@ extension SegmentMeta: Codable {
 public struct WatchClockMeta: Codable, Equatable, Sendable {
     public var sampleIndex: UInt64
     public var wallMs: Int64
+    /// The phone's clock (UTC ms) when this reading reached it, which is what checks the watch's:
+    /// a reading is sent as it is taken, so the two are the same moment. Nil when nobody noted it
+    /// (sidecars before 2026-12-26), and left out of the sidecar then.
+    public var phoneMs: Int64?
 
-    public init(sampleIndex: UInt64, wallMs: Int64) {
+    public init(sampleIndex: UInt64, wallMs: Int64, phoneMs: Int64? = nil) {
         self.sampleIndex = sampleIndex
         self.wallMs = wallMs
+        self.phoneMs = phoneMs
+    }
+
+    /// How far apart the two clocks may stand and still count as agreeing.
+    public static let checkedWithinMs: Int64 = 2 * 60 * 1_000
+
+    /// Whether the watch's clock agreed with the phone's when this was read.
+    public var isChecked: Bool {
+        guard let phoneMs else { return false }
+        let (apart, overflow) = wallMs.subtractingReportingOverflow(phoneMs)
+        return !overflow && apart.magnitude <= UInt64(Self.checkedWithinMs)
     }
 }
 
@@ -489,7 +545,8 @@ public struct GapMeta: Equatable, Sendable {
     public var firstMissingSequence: UInt32
     public var missingFrameCount: UInt32
     public var firstMissingSampleIndex: UInt64
-    /// "watch" (STREAM_GAP) or "sequence_skip" (synthesized by the receiver).
+    /// "watch" (STREAM_GAP), "sequence_skip" (synthesized by the receiver), "frame_log_hole"
+    /// (`UnrecordedHoles`), or "other_watch" (`originOtherWatch`).
     public var origin: String
     public var reasonRaw: Int?
     public var watchDropCounter: UInt32?
@@ -512,6 +569,10 @@ public struct GapMeta: Equatable, Sendable {
 
     public static let originWatch = "watch"
     public static let originSequenceSkip = "sequence_skip"
+    /// Time this watch was not the one in use: nothing of it is missing, quiet or paused, because
+    /// another watch was recording. Its reason field is kept as the watch sent it and decides
+    /// nothing (`GapClassifier`). A build without this value reads it as loss.
+    public static let originOtherWatch = "other_watch"
 
     public static func from(_ gap: GapRecord) -> GapMeta {
         switch gap.origin {
@@ -563,7 +624,7 @@ extension GapMeta: Codable {
 }
 
 public struct CloseReasonMeta: Equatable, Sendable {
-    /// "stopped", "interrupted", "superseded", or "rotated".
+    /// "stopped", "interrupted", "superseded", "rotated", or "handed_over".
     public var kind: String
     public var stopReasonRaw: Int?
     public var finalSequence: UInt32?
@@ -585,9 +646,13 @@ public struct CloseReasonMeta: Equatable, Sendable {
     public static let kindInterrupted = "interrupted"
     public static let kindSuperseded = "superseded"
     public static let kindRotated = "rotated"
+    /// Another watch took over. Not a stop: the person did nothing, and the conversation goes on
+    /// in the other watch's recording.
+    public static let kindHandedOver = "handed_over"
 
     public static let rotated = CloseReasonMeta(kind: kindRotated)
     public static let interrupted = CloseReasonMeta(kind: kindInterrupted)
+    public static let handedOver = CloseReasonMeta(kind: kindHandedOver)
 
     public static func from(_ reason: SegmentCloseReason) -> CloseReasonMeta {
         switch reason {
@@ -602,6 +667,8 @@ public struct CloseReasonMeta: Equatable, Sendable {
             return interrupted
         case .superseded:
             return CloseReasonMeta(kind: kindSuperseded)
+        case .handedOver:
+            return handedOver
         }
     }
 }
@@ -640,6 +707,26 @@ public enum TranscriptionState: String, Codable, CaseIterable, Sendable {
     case noSpeech = "NoSpeech"
     case failed = "Failed"
     case disabled = "Disabled"
+}
+
+/// The exact watch and firmware behind a recording, each nil until the watch has said it.
+public struct CapturedByMeta: Codable, Equatable, Sendable {
+    /// The board, as its firmware spells it (`obelix_pvt`, `getafix_dvt2`).
+    public var hardware: String?
+    /// The build (`v4.48.0-1618-gef7b0fe26`).
+    public var firmware: String?
+
+    public init(hardware: String? = nil, firmware: String? = nil) {
+        self.hardware = hardware
+        self.firmware = firmware
+    }
+
+    /// This with what it lacks taken from `other`, and nil when that leaves nothing known.
+    func filled(from other: CapturedByMeta?) -> CapturedByMeta? {
+        let all = CapturedByMeta(
+            hardware: hardware ?? other?.hardware, firmware: firmware ?? other?.firmware)
+        return all == CapturedByMeta() ? nil : all
+    }
 }
 
 public struct ProvenanceMeta: Equatable, Codable, Sendable {

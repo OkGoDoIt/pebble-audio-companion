@@ -57,6 +57,7 @@ public struct ConversationCutStore: Sendable {
                 overrides[segmentId] = decision
                 continue
             }
+            if decision == .join { inputs.joinPoints[segmentId, default: []].insert(mediaMs) }
             switch decision {
             case .split: inputs.splits[segmentId, default: []].insert(mediaMs)
             // A join that recorded its span is protected by the span — exactly the two

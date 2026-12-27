@@ -415,7 +415,8 @@ public enum ConversationBoundaryDetector {
 
     /// Wall-clock stretches of MISSING audio inside one member. VAD-suppressed silence
     /// (`GapReason.silenceSuppressed`) is quiet, not loss, and is deliberately excluded — the
-    /// product rule that loss is always explicit and quiet is never framed as loss.
+    /// product rule that loss is always explicit and quiet is never framed as loss. So is time
+    /// another watch was in use: this one had nothing to lose then.
     ///
     /// Anchored on `segmentStartMs` (not `startTimeMs + sampleIndex`) for the same reason the
     /// grouper is: the watch's sample counter free-runs across reattach, so the raw form places
@@ -427,6 +428,7 @@ public enum ConversationBoundaryDetector {
         let end = ConversationGrouper.segmentEndMs(meta)
         let frameSamples = UInt64(max(meta.frameSamples, 1))
         return meta.gaps.compactMap { gap in
+            if gap.origin == GapMeta.originOtherWatch { return nil }
             if let raw = gap.reasonRaw, let reason = GapReason(rawValue: UInt8(clamping: raw)),
                 reason.isSilence
             {

@@ -11,7 +11,7 @@ import WireProtocol
 /// The real store, with every call reported to the harness's ledger so `settle()` can see the
 /// session working through it — and counted, so a test can wait for the audio it pushed.
 final class LedgerSink: SegmentSink, @unchecked Sendable {
-    let store: SegmentStore
+    let store: WatchSegmentSink
     private let scheduler: TestScheduler
     private let lock = NSLock()
     private var _lastAppended: UInt32?
@@ -24,7 +24,7 @@ final class LedgerSink: SegmentSink, @unchecked Sendable {
         case gap(first: UInt32, count: UInt32)
     }
 
-    init(store: SegmentStore, scheduler: TestScheduler) {
+    init(store: WatchSegmentSink, scheduler: TestScheduler) {
         self.store = store
         self.scheduler = scheduler
     }
@@ -57,6 +57,8 @@ final class LedgerSink: SegmentSink, @unchecked Sendable {
     func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
         try await store.noteStreamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
     }
+
+    func noteCapturedBy(_ source: CapturedByMeta) async { await store.noteCapturedBy(source) }
 
     func recordGap(streamId: UInt32, gap: GapRecord) async throws {
         scheduler.noteEvent()
@@ -152,9 +154,10 @@ final class FakeSinkSession {
     }
 }
 
-/// One session over a real store in a temporary directory.
+/// One session over a real store in a temporary directory. A second watch's session is built
+/// with `sharing:` the first one's, so both write to the same store on the same clock.
 final class StoreBackedSession {
-    let scheduler = TestScheduler()
+    let scheduler: TestScheduler
     let clock: TestClock
     let link: FakeAudioGattLink
     let store: SegmentStore
@@ -162,29 +165,35 @@ final class StoreBackedSession {
     let resumeStore: FakeResumeStore
     let session: AudioReceiverSession
     let root: URL
+    private let ownsRoot: Bool
     private let task: Task<Void, Never>
 
-    init(log: ReceiverLog = .silent) throws {
-        clock = TestClock(scheduler: scheduler)
+    init(
+        sharing other: StoreBackedSession? = nil, watch: WatchID = .first,
+        log: ReceiverLog = .silent
+    ) throws {
+        ownsRoot = other == nil
+        scheduler = other?.scheduler ?? TestScheduler()
+        clock = other?.clock ?? TestClock(scheduler: scheduler)
         link = FakeAudioGattLink(scheduler: scheduler)
-        root = FileManager.default.temporaryDirectory
+        root = other?.root ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("store-session-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // One clock for both: the session stamps `receivedAtMs` from its own, and the store's
         // reattach window compares that against the close time it stamped from this one.
-        store = SegmentStore(root: root, nowMs: { [clock] in clock.nowMs })
-        sink = LedgerSink(store: store, scheduler: scheduler)
+        store = other?.store ?? SegmentStore(root: root, nowMs: { [clock] in clock.nowMs })
+        sink = LedgerSink(store: store.sink(for: watch), scheduler: scheduler)
         resumeStore = FakeResumeStore(scheduler: scheduler)
         session = AudioReceiverSession(
             link: link, sink: sink, policy: FakeReceiverPolicy(), resumeStore: resumeStore,
-            config: ReceiverConfig(receiverId: Array(repeating: 7, count: 32), receiverName: "harness"),
+            config: ReceiverConfig(receiverId: Array(repeating: 7, count: 32), receiverName: "harness", watch: watch),
             clock: clock, log: log)
         task = session.start()
     }
 
     deinit {
         task.cancel()
-        try? FileManager.default.removeItem(at: root)
+        if ownsRoot { try? FileManager.default.removeItem(at: root) }
     }
 
     @discardableResult

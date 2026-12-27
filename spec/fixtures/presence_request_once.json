@@ -1,0 +1,11 @@
+{
+  "channel": "control_in",
+  "description": "Receiver asks once what the watch has seen of being used",
+  "expect": "parse",
+  "fields": {
+    "mode": 0,
+    "request_token": 64
+  },
+  "name": "presence_request_once",
+  "size": 3
+}

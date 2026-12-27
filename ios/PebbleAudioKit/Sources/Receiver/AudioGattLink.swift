@@ -1,4 +1,5 @@
 import Foundation
+import SegmentStore
 
 // Port of `core/transport/.../AudioGattLink.kt` — the platform seam (implementation plan 6.1).
 // Implemented by `CoreBluetoothAudioGattLink`; the receiver session never touches BLE APIs
@@ -66,7 +67,7 @@ public protocol AudioGattLink: Sendable {
     /// Last platform BLE failure, if the current disconnected state followed an error.
     var lastFailure: StateSubject<ConnectFailure?> { get }
 
-    /// The advertised name of the watch this link is bound to ("Pebble Time 2 A1B2"), or nil
+    /// The advertised name of the watch this link is bound to ("Pebble 4F21"), or nil
     /// when no watch has ever been seen. Published rather than fetched: the name arrives with
     /// discovery, long after the settings screen has drawn itself. Links that cannot name their
     /// peer (fakes, command-line tools) keep the default and never publish one.
@@ -86,6 +87,16 @@ public protocol AudioGattLink: Sendable {
     /// branch shares, so this is the one value that can say whether a published build is newer.
     /// Links that cannot read it (fakes, command-line tools) keep the default.
     var watchFirmwareRevision: StateSubject<String?> { get }
+
+    /// Which watch this is, from what it has said about itself: its board above all, which is what
+    /// a firmware update has to match. Kept between launches where the link remembers its watch.
+    /// Links that cannot tell (fakes, command-line tools) keep the default, with nothing known.
+    var watchHardware: StateSubject<WatchHardware> { get }
+
+    /// Which watch and firmware are at the other end now, for the recordings made from it. Unlike
+    /// `watchFirmwareRevision`, which goes on saying what was last read, the firmware is nil until
+    /// it has been read on this connection: the last one may have ended with an update.
+    var capturedBy: CapturedByMeta { get }
 
     /// Reads the Info characteristic (raw 20-byte snapshot).
     func readInfo() async throws -> [UInt8]
@@ -126,6 +137,15 @@ public protocol AudioGattLink: Sendable {
     /// that can only re-fail the identical handshake — becomes a permanent radio-spinning loop.
     /// Defaults to `resync()` for links with no such latch (fakes, command-line tools).
     func resyncAutomatically()
+
+    /// The watch at the other end has authorized this phone. From here on the link belongs to that
+    /// watch and never moves to another one the phone is also connected to. Default no-op for
+    /// links that only ever have one peer.
+    func watchAcceptedPhone()
+
+    /// Forgets which watch this link belongs to, so the next `connect()` may take another one:
+    /// the person has said they are done with it. Default no-op, as above.
+    func forgetWatch()
 }
 
 /// One shared, permanently-nil subject for links that never learn a peer name. Shared on
@@ -136,13 +156,21 @@ private let unnamedDevice = StateSubject<String?>(nil)
 private let unknownWatchBattery = StateSubject<Int?>(nil)
 /// Same reasoning, for links that never read the watch's firmware revision.
 private let unknownFirmwareRevision = StateSubject<String?>(nil)
+/// Same reasoning, for links that never learn which watch they have.
+private let unknownHardware = StateSubject<WatchHardware>(WatchHardware())
 
 public extension AudioGattLink {
     var deviceName: StateSubject<String?> { unnamedDevice }
     var watchBatteryPercent: StateSubject<Int?> { unknownWatchBattery }
     var watchFirmwareRevision: StateSubject<String?> { unknownFirmwareRevision }
+    var watchHardware: StateSubject<WatchHardware> { unknownHardware }
+    var capturedBy: CapturedByMeta {
+        CapturedByMeta(hardware: watchHardware.value.revision, firmware: watchFirmwareRevision.value)
+    }
     func connect() {}
     func disconnect() {}
     func resync() {}
     func resyncAutomatically() { resync() }
+    func watchAcceptedPhone() {}
+    func forgetWatch() {}
 }

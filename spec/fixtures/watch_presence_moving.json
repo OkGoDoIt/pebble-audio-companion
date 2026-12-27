@@ -1,0 +1,17 @@
+{
+  "channel": "control_out",
+  "description": "A watch that started moving, a button pressed a minute and a half before, and off the charger for an hour and a half",
+  "expect": "parse",
+  "fields": {
+    "battery_percent": 76,
+    "flags": 6,
+    "hw_platform": 21,
+    "presence_version": 1,
+    "reason": 2,
+    "seconds_since_button": 95,
+    "seconds_since_motion": 0,
+    "seconds_since_power_change": 5400
+  },
+  "name": "watch_presence_moving",
+  "size": 18
+}

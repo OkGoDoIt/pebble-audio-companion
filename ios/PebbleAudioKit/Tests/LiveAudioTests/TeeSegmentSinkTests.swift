@@ -67,6 +67,48 @@ import WireProtocol
         #expect(closedWakeups.value == 1)
     }
 
+    /// What was recorded before it was put down arrives after another watch took over. It is
+    /// stored, but it is not what is happening now.
+    @Test func liveAudioFollowsTheWatchInUse() async throws {
+        let w2 = WatchID(rawValue: "w2")
+        let store = SegmentStore(root: try makeTempRoot("tee-two"), nowMs: { 1_000 })
+        let tap = LiveAudioTap()
+        let monitor = LiveAudioMonitor(decoder: nil, nowMs: { 1_000 })
+        let inUse = Box(WatchID.first)
+        func sink(_ watch: WatchID) -> TeeSegmentSink {
+            TeeSegmentSink(
+                store: store, watch: watch, monitor: monitor, nowMs: { 1_000 }, tap: tap,
+                isLive: { inUse.value == watch })
+        }
+        let (first, second) = (sink(.first), sink(w2))
+        var events = tap.events().makeAsyncIterator()
+
+        try await first.openSegment(start: streamStart(id: 7), receivedAtMs: 1_000, provenance: nil)
+        try await second.openSegment(start: streamStart(id: 8), receivedAtMs: 1_000, provenance: nil)
+        _ = try await first.appendFrames(streamId: 7, frames: frames(firstSequence: 0, count: 1))
+        _ = try await second.appendFrames(streamId: 8, frames: frames(firstSequence: 0, count: 1))
+        inUse.mutate { $0 = w2 }
+        _ = try await second.appendFrames(streamId: 8, frames: frames(firstSequence: 1, count: 1))
+        _ = try await first.appendFrames(streamId: 7, frames: frames(firstSequence: 1, count: 1))
+        _ = try await second.appendFrames(streamId: 8, frames: frames(firstSequence: 2, count: 1))
+
+        let one = try #require(await store.openSegmentId(of: .first))
+        let two = try #require(await store.openSegmentId(of: w2))
+        var seen: [String] = []
+        for _ in 0..<6 {
+            switch await events.next() {
+            case .segmentOpened(let opened)?: seen.append("open \(opened.segmentId == one ? 1 : 2)")
+            case .framesAppended(let id, let frames)?:
+                seen.append("\(id == one ? 1 : 2) has \(frames.map(\.sequence))")
+            case .segmentClosed(let id)?: seen.append("close \(id == one ? 1 : 2)")
+            case nil: break
+            }
+        }
+        #expect(seen == ["open 1", "1 has [0]", "open 2", "2 has [1]", "close 1", "2 has [2]"])
+        #expect(await store.readFrames(one).count == 2)
+        #expect(await store.readFrames(two).count == 3)
+    }
+
     private func streamStart(id: UInt32 = TeeSegmentSinkTests.streamId) -> StreamStart {
         StreamStart(
             protocolVersion: 1,

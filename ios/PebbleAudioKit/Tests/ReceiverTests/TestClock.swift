@@ -193,12 +193,13 @@ final class TestClock: ReceiverClock, @unchecked Sendable {
 
     let scheduler: TestScheduler
 
-    private var _now: Int64 = 0
+    private var _now: Int64
     private var sleepers: [Sleeper] = []
     private var cancelledIds: Set<UUID> = []
 
-    init(scheduler: TestScheduler = TestScheduler()) {
+    init(scheduler: TestScheduler = TestScheduler(), startingAtMs: Int64 = 0) {
         self.scheduler = scheduler
+        _now = startingAtMs
     }
 
     var nowMs: Int64 { scheduler.lock.withLock { _now } }

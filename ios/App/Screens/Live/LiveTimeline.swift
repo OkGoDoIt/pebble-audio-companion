@@ -151,29 +151,10 @@ enum LiveTimeline {
     /// This is deliberately the WATCH's claim rather than an inference from the frame log: a
     /// `silenceSuppressed` gap is the watch saying "I heard nothing here and did not send it",
     /// which is precisely the calm-quiet case (Q6). Every other gap reason, and any reason we
-    /// cannot decode, stays loss — never silently reclassified as quiet.
+    /// cannot decode, stays loss — never silently reclassified as quiet. The kit's, so a second
+    /// watch's silence is weighed the same way on every strip.
     static func silenceWindows(_ metas: [SegmentMeta]) -> [Range<Int64>] {
-        var windows: [Range<Int64>] = []
-        for meta in metas {
-            guard let first = meta.firstSampleIndex, let last = meta.lastSampleIndexExclusive,
-                last > first
-            else { continue }
-            let frameSamples = UInt64(meta.frameSamples > 0 ? meta.frameSamples : 320)
-            for gap in meta.gaps {
-                guard gap.origin != GapMeta.originSequenceSkip,
-                    let raw = gap.reasonRaw,
-                    let reason = UInt8(exactly: raw).flatMap(GapReason.init(rawValue:)),
-                    reason.isSilence
-                else { continue }
-                let lower = max(gap.firstMissingSampleIndex, first)
-                let upper = min(
-                    gap.firstMissingSampleIndex + UInt64(gap.missingFrameCount) * frameSamples,
-                    last)
-                guard upper > lower else { continue }
-                windows.append(wallMs(lower, in: meta)..<wallMs(upper, in: meta))
-            }
-        }
-        return merged(windows)
+        CoverageComputer.silenceWindows(metas)
     }
 
     /// Recut the recorded spans so the stretches the watch skipped read as quiet.
@@ -220,30 +201,6 @@ enum LiveTimeline {
             }
         }
         return result
-    }
-
-    /// Sorts and joins overlapping/touching windows; drops empties. (`AppDB` has this, but it
-    /// is internal to the kit.)
-    static func merged(_ ranges: [Range<Int64>]) -> [Range<Int64>] {
-        let sorted = ranges.filter { !$0.isEmpty }.sorted { $0.lowerBound < $1.lowerBound }
-        var result: [Range<Int64>] = []
-        for range in sorted {
-            if let last = result.last, range.lowerBound <= last.upperBound {
-                if range.upperBound > last.upperBound {
-                    result[result.count - 1] = last.lowerBound..<range.upperBound
-                }
-            } else {
-                result.append(range)
-            }
-        }
-        return result
-    }
-
-    /// The same sample → wall-clock mapping `ConversationGrouper.wallMs` uses, which is
-    /// internal to the kit.
-    static func wallMs(_ sampleIndex: UInt64, in meta: SegmentMeta) -> Int64 {
-        let rate = meta.sampleRateHz > 0 ? UInt64(meta.sampleRateHz) : 16_000
-        return meta.sampleClockAnchorMs + Int64(sampleIndex * 1000 / rate)
     }
 
     static func total(_ spans: [AppDB.CoverageSpan], _ kind: CoverageKind) -> Int64 {

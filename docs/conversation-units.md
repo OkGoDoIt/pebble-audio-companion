@@ -3,7 +3,8 @@
 2026-09-30. How the app decides where one conversation ends and the next begins, why it changed,
 and how it was measured. The code is in `ios/PebbleAudioKit/Sources/AppDB/`
 (`ConversationUnits`, `ConversationLexicon`, `ConversationSegmenter`, `ConversationRunPlanner`,
-`ConversationGrouper`, `ConversationCutStore`).
+`ConversationGrouper`, `ConversationCutStore`; for two watches `SourceOverlap`,
+`WatchUseJournal`, `DeletedMinutes`).
 
 ## What was wrong
 
@@ -29,8 +30,9 @@ summary, follow-up sources, Ask and search documents, Spotlight, notes.
 
 - A conversation is an ordered list of **pieces**: `ConversationMember(segmentId, startMediaMs?,
   endMediaMs?)`, a range of one segment's stored audio in the segment's media clock. One segment
-  can hold the end of one conversation and the start of the next. Every sample still belongs to
-  exactly one conversation.
+  can hold the end of one conversation and the start of the next. Every sample belongs to at most
+  one conversation, and to exactly one unless another watch's recording of the same minute is the
+  one shown ("Two watches", below).
 - Where a conversation starts is a **cut**: a position in a segment (`ConversationCut`), always
   between two turns. Its id is `conv-<segmentId>` at a segment's start, else
   `conv-<segmentId>-m<mediaMs>`.
@@ -82,9 +84,47 @@ the person's tags and speaker names by the position their conversation started a
 regenerated when the pieces it was written for change (`annotations.sourceKey`) unless the person
 typed it.
 
+### Two watches
+
+Two watches can record the same minutes: around a swap, or when one comes back with audio it was
+holding. Everything both send is stored and stays stored. `SourceOverlap` decides, before
+anything is grouped, which copy the timeline is made of:
+
+- **The watch in use wins wherever it was listening**, and the quiet it reported counts as
+  listening. Which watch was in use when is `watch_use_intervals` (`WatchUseJournal`); no rows
+  means the first watch, always.
+- **The other fills only real holes**: a loss, a power-save pause, before the first one started,
+  after it stopped. A fill with three seconds of audio or less is not made.
+- **The edge between two copies** moves by up to 30 seconds to a silence both share, so that no
+  sentence is said twice and none is lost to a second's difference between two clocks. It is
+  placed again when a transcript arrives, which can move the start of a conversation by those
+  seconds; its id, and what the person decided there, follow the edge.
+
+What a recording contributes is a list of **slices**. The grouper reads slices where it used to
+read recordings: a covered recording is in no conversation, one with its middle covered is in the
+list twice, and all the rules above apply unchanged. Order is each watch's own recordings as they
+arrived, the two lists merged by when each slice starts, so audio held for three days lands on
+its own day. With one watch every recording is one whole slice and nothing is different, which
+`RealOneWatchGoldenTests` writes out for a real library so two builds can be compared.
+
+Time the other watch was in use is a gap record of its own origin (`other_watch`): it is not a
+loss, not quiet and not a pause, ends nothing, and no screen or notice mentions it. A hole one
+watch had and the other filled is not a hole in the conversation (`HoleFilling`).
+
+A covered recording is not transcribed. It is weighed again whenever a recording closes, when one
+is deleted or ages out, and in the full pass every fifteen minutes, and joins the queue once
+something it holds is needed.
+
+A conversation can be on screen from one watch before the other's recording of it arrives and
+takes its place. What was written about it goes to whoever has those minutes now: notes, tags,
+speaker names and a typed title by the instant the conversation started at, follow-ups by the
+instant they were said (`CoveredRecords`). A follow-up still names the recording it was heard in,
+which is there to play.
+
 ### Delete
 
-Deleting a conversation destroys exactly its pieces. A whole segment goes through the existing
+Deleting a conversation destroys exactly its pieces, and the other watch's copy of the same
+minutes. A whole segment goes through the existing
 cascade. A partial piece has its audio replaced by encoded silence (so every clock, offset and
 gap record stays valid), its turns removed from the transcript (and kept out if a transcription
 was in flight), and the follow-ups sourced in it deleted. The neighbouring conversation keeps
@@ -93,6 +133,17 @@ edges: an upload already in flight cannot be recalled (as for a whole-segment de
 transcript with no turn timings cannot be cut, so its text stays with the piece that starts
 the segment; and where the silenced range sits beside fifteen minutes of real quiet it remains
 as a "No conversation" unit until retention.
+
+The other watch's copy is a piece of nothing, so it cannot be found through the conversation. A
+delete therefore first writes down the minutes (`deleted_minutes`: the watch they were deleted
+from, from when to when, with ten seconds either side as far as no other conversation holds
+them). Those minutes of every other watch's recordings are shown nowhere from then on, and are
+taken out the same way: at once for a recording on the phone, and before it is ever transcribed
+for one that closes or arrives later. A recording with nothing else in it is deleted whole. The
+rows stay, because nothing says when the other watch has sent its last, and a delete that was
+interrupted is finished from them by the next full pass. Aging out is not a delete: when one
+copy is evicted, the other becomes the one that is shown. What only the other watch heard, before
+or after the deleted conversation, was never part of it and is its own conversation.
 
 ## How it was measured
 

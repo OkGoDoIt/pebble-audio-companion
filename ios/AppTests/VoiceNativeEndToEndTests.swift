@@ -94,13 +94,14 @@ private struct InstalledEvaluationVoiceModels: VoiceModelManaging {
                                        payload: Array(payload)))
         }
         let now = Int64(Date().timeIntervalSince1970 * 1_000)
-        try await store.openSegment(start: StreamStart(protocolVersion: ProtocolConstants.protocolVersion,
+        let sink = store.sink(for: .first)
+        try await sink.openSegment(start: StreamStart(protocolVersion: ProtocolConstants.protocolVersion,
             streamId: stream, codecIdRaw: CodecId.speexWideband.rawValue, channels: 1, frameSamples: 320,
             sampleRateHz: 16_000, bitRateBps: 9_800, frameDurationMs: 20,
             startTimeMs: UInt64(now), startMonotonicMs: 0, flags: 0), receivedAtMs: now, provenance: nil)
-        _ = try await store.appendFrames(streamId: stream, frames: frames)
-        let id = try #require(await store.openSegmentId)
-        try await store.closeSegment(reason: .stopped(reasonRaw: Int(StopReason.shutdown.rawValue),
+        _ = try await sink.appendFrames(streamId: stream, frames: frames)
+        let id = try #require(await store.openSegmentId(of: .first))
+        try await sink.closeSegment(reason: .stopped(reasonRaw: Int(StopReason.shutdown.rawValue),
             finalSequence: UInt32(frameCount - 1), finalSampleIndex: UInt64(frameCount * 320)))
         return id
     }

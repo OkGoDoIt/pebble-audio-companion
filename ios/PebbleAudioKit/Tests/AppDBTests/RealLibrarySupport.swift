@@ -80,7 +80,7 @@ struct RealLibrary: Sendable {
         -> [GroupedConversation]
     {
         ConversationGrouper.group(
-            segments: metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence ?? self.evidence, policy: policy)
     }
 }

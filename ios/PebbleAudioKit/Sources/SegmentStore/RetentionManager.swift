@@ -100,7 +100,7 @@ public final class RetentionManager: ReceiverPolicy, Sendable {
     public func enforce(limit: Int = .max) async throws -> [String] {
         var deleted: [String] = []
         guard limit > 0 else { return deleted }
-        let openId = await store.openSegmentId
+        let openIds = await store.openSegmentIds
 
         // Age cap first. Audio the migration importer recovered from `quarantine/` is exempt:
         // it is older than the window by definition (that is why it was orphaned long enough to
@@ -111,7 +111,7 @@ public final class RetentionManager: ReceiverPolicy, Sendable {
         let now = nowMs()
         var segments = await store.listSegments()
         for meta in segments
-        where meta.segmentId != openId && !meta.isRecovered
+        where !openIds.contains(meta.segmentId) && !meta.isRecovered
             && now - meta.receivedAtMs > config.maxAgeMs
         {
             try await store.deleteSegment(meta.segmentId)
@@ -134,8 +134,8 @@ public final class RetentionManager: ReceiverPolicy, Sendable {
         // system about every log took a look at 7,640 files on every launch to learn that nothing
         // had to go. Recovery has already checked those sizes against the files, and a total that
         // is over is still measured file by file below before anything is deleted.
-        let openBytes: Int64
-        if let openId { openBytes = await store.logSizeBytes(openId) } else { openBytes = 0 }
+        var openBytes: Int64 = 0
+        for id in openIds { openBytes += await store.logSizeBytes(id) }
         if await store.closedAudioBytesOnPhone() + openBytes <= config.maxTotalBytes {
             return deleted
         }
@@ -149,7 +149,7 @@ public final class RetentionManager: ReceiverPolicy, Sendable {
         let overCapBy = total - config.maxTotalBytes
         let candidates = segments
             .enumerated()
-            .filter { $0.element.segmentId != openId && localBytes[$0.element.segmentId, default: 0] > 0 }
+            .filter { !openIds.contains($0.element.segmentId) && localBytes[$0.element.segmentId, default: 0] > 0 }
             .sorted { a, b in
                 // Recovered audio is evicted LAST. The age cap already exempts it (see above);
                 // letting the size cap take it first would undo a migration recovery the user

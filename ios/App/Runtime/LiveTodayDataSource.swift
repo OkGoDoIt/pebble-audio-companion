@@ -232,7 +232,8 @@ final class LiveTodayDataSource {
         // needs to. `willEnterForeground` schedules the rebuild this skips.
         guard canRebuild else { return }
 
-        let openSegmentId = await composition.store.openSegmentId
+        let openSegmentId = await composition.store.openSegmentId(
+            of: composition.receiver.watches.registry.active.value.id)
         composition.openSegment.set(openSegmentId)
 
         let segments = await composition.store.listSegments()

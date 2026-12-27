@@ -18,10 +18,10 @@ struct FirmwareInstallView: View {
             GeometryReader { proxy in
                 ScrollView {
                     Group {
-                        if model.stage == .waiting {
-                            waiting
-                        } else {
-                            offer
+                        switch model.stage {
+                        case .waiting: waiting
+                        case .askingWatch: watchQuestion
+                        case .offer, .choosing: offer
                         }
                     }
                     .padding(.horizontal, 24)
@@ -35,7 +35,7 @@ struct FirmwareInstallView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
 
-            if model.stage != .waiting {
+            if model.stage == .offer || model.stage == .choosing {
                 offerActions
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
@@ -51,6 +51,7 @@ struct FirmwareInstallView: View {
         }
         .onChange(of: model.firmware.download) { model.downloadChanged() }
         .task { await model.prepare() }
+        .onChange(of: SettingsDataSources.current.watch.identity) { model.firmware.reevaluate() }
         .alert(Copy.Firmware.noOpenerTitle, isPresented: $model.showNoOpener) {
             Button(Copy.Common.done, role: .cancel) {}
         } message: {
@@ -61,6 +62,30 @@ struct FirmwareInstallView: View {
         }
         .sheet(isPresented: $showGuide) { FirmwareSetupGuideSheet(install: model) }
         .motionAware(.snappy(duration: 0.25), value: model.stage)
+    }
+
+    // MARK: Which watch
+
+    private var watchQuestion: some View {
+        VStack(spacing: 0) {
+            InstallHeroGlyph()
+                .padding(.bottom, 18)
+            Text(Install.whichWatchTitle)
+                .font(AppFont.screenTitle)
+                .foregroundStyle(Tokens.label)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Install.whichWatchLine)
+                .font(AppFont.bodyPlain)
+                .foregroundStyle(Tokens.tertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+            ListCard {
+                WatchChoiceRows { model.firmware.chooseWatch($0) }
+            }
+            .padding(.top, 24)
+        }
     }
 
     // MARK: Offer
@@ -107,10 +132,15 @@ struct FirmwareInstallView: View {
                     .foregroundStyle(Tokens.meta)
                     .multilineTextAlignment(.center)
                     .padding(.top, 12)
-                Button(Install.about) { showAbout = true }
-                    .font(AppFont.subBody)
-                    .foregroundStyle(Tokens.tint)
-                    .padding(.vertical, 6)
+                HStack(spacing: 24) {
+                    Button(Install.about) { showAbout = true }
+                    if model.firmware.isHardwareAnswered {
+                        Button(Install.changeWatch) { model.changeWatch() }
+                    }
+                }
+                .font(AppFont.subBody)
+                .foregroundStyle(Tokens.tint)
+                .padding(.vertical, 6)
             }
         }
     }
@@ -228,6 +258,18 @@ struct FirmwareInstallView: View {
                     .buttonStyle(.borderedTint)
                     .disabled(model.firmware.download.isBusy)
                     .padding(.top, 8)
+                    // The Pebble app says nothing when it refuses another watch's file, so a wrong
+                    // answer looks exactly like this screen.
+                    if model.firmware.isHardwareAnswered, let release = model.release {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(Install.sentFor(release))
+                                .foregroundStyle(Tokens.tertiary)
+                            Button(Install.changeWatch) { model.changeWatch() }
+                                .foregroundStyle(Tokens.tint)
+                        }
+                        .font(AppFont.footnote)
+                        .padding(.top, 8)
+                    }
                 }
             }
             .padding(.top, 12)
@@ -236,6 +278,22 @@ struct FirmwareInstallView: View {
 }
 
 // MARK: - Pieces
+
+/// The watches there is firmware for, one tap each. Rows for a `ListCard`.
+struct WatchChoiceRows: View {
+    let choose: (FirmwareHardware) -> Void
+
+    var body: some View {
+        ForEach(FirmwareHardware.choices, id: \.self) { hardware in
+            SettingsRow(
+                title: hardware.displayName ?? hardware.hwrev, value: Install.watchShape(hardware)
+            ) {
+                Haptics.impact(.light)
+                choose(hardware)
+            }
+        }
+    }
+}
 
 /// The watch with a download badge: "something goes onto the watch".
 private struct InstallHeroGlyph: View {
@@ -439,17 +497,33 @@ struct FirmwareAboutSheet: View {
     }
 }
 
-// MARK: - From Today and Settings → Watch
+// MARK: - From Today, Settings → Watch, and Add a Watch
 
 /// The same install for a watch that has lost the audio firmware — an official update replaced
-/// it — or carries one too old for this app. Closes itself once the watch comes back offering
-/// the audio service.
+/// it — or carries one too old for this app, and for a watch that is being added. Closes itself
+/// once the watch comes back offering the audio service.
 struct FirmwareInstallSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = FirmwareInstallModel()
+    @State private var model: FirmwareInstallModel
+    /// Whether the watch being added has turned up, or nil when this is for the watch in use.
+    private let newWatchIsHere: Bool?
 
     private var watch: any WatchStatusSource { SettingsDataSources.current.watch }
+
+    init() {
+        newWatchIsHere = nil
+        _model = State(initialValue: FirmwareInstallModel())
+    }
+
+    /// For a watch being added. Nothing is known about it yet, and what is known about the watch in
+    /// use must not answer for it, so this asks which watch it is before offering anything.
+    init(newWatchIsHere: Bool) {
+        self.newWatchIsHere = newWatchIsHere
+        _model = State(
+            initialValue: FirmwareInstallModel(
+                firmware: FirmwareUpdateModel(watch: { ConnectedWatchIdentity() })))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -468,13 +542,16 @@ struct FirmwareInstallSheet: View {
         }
         .background(Tokens.ground)
         .onChange(of: watch.needsAudioFirmware) { _, needs in
-            if !needs, model.hasSent { dismiss() }
+            if newWatchIsHere == nil, !needs, model.hasSent { dismiss() }
+        }
+        .onChange(of: newWatchIsHere) { _, here in
+            if here == true, model.hasSent { dismiss() }
         }
         // While the watch restarts into the new build, ask for it now and then — only while
         // this sheet is on screen and the app in front. The link's own backoff would find it
-        // too, up to two minutes later.
+        // too, up to two minutes later. A watch being added is looked for by the screen under this.
         .task(id: model.hasSent && scenePhase == .active) {
-            guard model.hasSent, scenePhase == .active else { return }
+            guard newWatchIsHere == nil, model.hasSent, scenePhase == .active else { return }
             while !Task.isCancelled {
                 watch.findWatch()
                 try? await Task.sleep(for: .seconds(15))

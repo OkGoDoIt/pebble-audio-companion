@@ -477,7 +477,7 @@ import Testing
             settledEvidence("b", minutes: [(0, 5), (40, 60)]),
         ])
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, b], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [a, b], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly, db: upgraded)
         let after = minutesMs(5) + ConversationRunPlanner.postRollMs
         let at = minutesMs(40) - ConversationRunPlanner.preRollMs

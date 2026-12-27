@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Two watches · C is chosen</title>
+<link rel="stylesheet" href="design.css">
+<style>
+  :root { --page: #DDDDE3; --ink: #1C1C1E; --soft: #5E5E64; --line: rgba(60, 60, 67, .22); --bar: rgba(221, 221, 227, .93); --on: #FFFFFF; --track: rgba(60, 60, 67, .22); --accent: #5B5BD6; --gap: 28px; }
+  :root[data-theme="dark"] { --page: #2B2B2F; --ink: #F2F2F7; --soft: #B4B4BA; --line: rgba(255, 255, 255, .18); --bar: rgba(43, 43, 47, .93); --on: #76767F; --track: rgba(0, 0, 0, .34); --accent: #A9A9F5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1420px; margin: 0 auto; padding: 0 28px; }
+  /* Page headings are scoped so they never reach the headings inside the phones. */
+  .wrap > h1 { font-size: 34px; line-height: 41px; margin: 0; padding: 32px 0 20px; }
+  .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+  .intro { padding-bottom: 20px; }
+  .intro h2 { font-size: 20px; line-height: 25px; margin: 0 0 4px; } .intro p { margin: 0; color: var(--soft); font-size: 15px; line-height: 20px; max-width: 40ch; }
+  .letter { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--ink); color: var(--page); font: 700 15px/1 -apple-system, system-ui; margin-right: 8px; vertical-align: 1px; }
+  .bar { position: sticky; top: 0; z-index: 20; background: var(--bar); backdrop-filter: blur(12px); border-bottom: .5px solid var(--line); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 0; }
+  .controls nav { display: flex; flex-wrap: wrap; margin: 0 auto 0 -10px; }
+  .controls nav a { color: var(--ink); text-decoration: none; font-size: 15px; min-height: 44px; padding: 0 10px; display: inline-flex; align-items: center; border-radius: 10px; }
+  .controls nav a:hover { background: var(--line); }
+  .seg { display: inline-flex; border-radius: 11px; background: var(--track); padding: 2px; }
+  .seg button, .play { font: 600 14px/1 -apple-system, system-ui; color: var(--ink); border: 0; background: none; min-height: 40px; padding: 0 14px; border-radius: 9px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--on); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+  /* The names join the bar once the introduction has scrolled away. */
+  .names { position: absolute; left: 0; right: 0; top: 100%; background: var(--bar); border-bottom: .5px solid var(--line); font-weight: 600; visibility: hidden; }
+  .stuck .names { visibility: visible; } .names .three { padding-top: 7px; padding-bottom: 7px; } .names .letter { width: 22px; height: 22px; border-radius: 6px; font-size: 13px; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  section { padding: 28px 0 12px; scroll-margin-top: 96px; }
+  .rowHead { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 10px; }
+  .rowHead h2 { font-size: 20px; line-height: 25px; margin: 0; }
+  .play { border: 1px solid var(--accent); color: var(--accent); min-height: 44px; border-radius: 11px; }
+  .tag { display: inline-block; font: 600 13px/18px -apple-system, system-ui; padding: 2px 9px; border-radius: 9px; background: var(--track); color: var(--soft); margin-left: 8px; vertical-align: 1px; white-space: nowrap; }
+  .tag.yes { background: #5B5BD6; color: #fff; }
+  .no .frame { opacity: .55; }
+  figure { margin: 0; min-width: 0; } figcaption { display: none; }
+  .frame { border-radius: 26px; overflow: hidden; margin: 0 auto; width: max-content; max-width: 100%; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0, 0, 0, .10); }
+  .frame .phone { zoom: var(--z, 1); }
+  .frame.short { border-radius: 18px; }
+  @media (max-width: 719px) {
+    .wrap { padding: 0 16px; } .wrap > h1 { padding: 22px 0 14px; font-size: 28px; line-height: 34px; }
+    .intro { grid-template-columns: 1fr; gap: 14px; } .names { display: none; } .controls nav { width: 100%; margin: 0 -10px; justify-content: space-between; } section { scroll-margin-top: 112px; }
+    .phones { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -16px; padding: 0 16px 14px; scrollbar-width: none; align-items: flex-start; }
+    .phones figure { flex: none; scroll-snap-align: center; } figcaption { display: block; font-weight: 600; padding: 0 0 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Two watches</h1>
+  <div class="three intro" id="intro"></div>
+</div>
+<div class="bar"><div class="wrap">
+  <div class="controls">
+    <nav id="jump" aria-label="Screens"></nav>
+    <span class="seg" role="group" aria-label="Width"><button data-w="375">375</button><button data-w="430">430</button></span>
+    <span class="seg" role="group" aria-label="Appearance"><button data-t="light">Light</button><button data-t="dark">Dark</button></span>
+  </div>
+</div><div class="names"><div class="wrap three" id="names"></div></div></div>
+<main class="wrap" id="rows"></main>
+<script src="screens.js"></script>
+<script>
+// index.html?w=430&t=dark opens on that width and appearance.
+(() => {
+  const q = new URLSearchParams(location.search);
+  const state = { w: q.get('w') === '430' ? 430 : 375, t: q.get('t') === 'dark' ? 'dark' : 'light', swapped: false };
+  const dirs = Object.entries(DIRECTIONS);
+  const $ = (s) => document.querySelector(s);
+  const head = (k, d) => `<span class="letter">${k}</span>${d.name}<span class="tag ${d.chosen ? 'yes' : ''}">${d.chosen ? 'Chosen' : 'Not chosen'}</span>`;
+  const states = STATES.map(([id, title]) => ({ id, title }));
+  $('#intro').innerHTML = dirs.map(([k, d]) => `<div><h2>${head(k, d)}</h2><p>${d.line}</p></div>`).join('');
+  $('#names').innerHTML = dirs.map(([k, d]) => `<div>${head(k, d)}</div>`).join('');
+  $('#jump').innerHTML = [['settings-one', 'Settings'], ['page-ready', 'Watch'], ['add-choose', 'Adding'], ['today', 'Today'], ['glyphs', 'Drawings']].map(([id, l]) => `<a href="#${id}">${l}</a>`).join('');
+
+  const rows = SCREENS.map(([id, , title]) => ({ id, title }));
+  rows.splice(3, 0, { id: 'largest', title: 'Settings, two watches, largest text', screen: 'settings-two', ax: true });
+  $('#rows').innerHTML = rows.map((r) => `<section id="${r.id}"><div class="rowHead"><h2>${r.title}</h2>${r.id === 'today' ? '<button class="play" id="play">Play the Swap</button>' : ''}</div>
+    <div class="three phones">${dirs.map(([k, d]) => `<figure data-dir="${k}" class="${d.chosen ? '' : 'no'}"><figcaption>${head(k, d)}</figcaption><div class="frame ${r.id === 'glyphs' ? 'short' : ''}" role="img" aria-label="${k}, ${r.title}"></div></figure>`).join('')}</div></section>`).join('')
+    + `<section id="states"><div class="rowHead"><h2>C, when adding stops or finds nothing</h2></div><div class="three phones">${states.map((r) => `<figure data-dir="C" data-screen="${r.id}"><figcaption style="display:block;font-weight:600;padding:0 0 8px">${r.title}</figcaption><div class="frame" role="img" aria-label="C, ${r.title}"></div></figure>`).join('')}</div></section>`;
+  $('#add-done').after($('#states'));
+
+  const fit = () => {
+    const narrow = matchMedia('(max-width: 719px)').matches;
+    const room = narrow ? innerWidth - 48 : $('.three.phones').clientWidth / 3 - 28 * 2 / 3;
+    document.documentElement.style.setProperty('--z', Math.min(1, room / state.w).toFixed(4));
+  };
+  const draw = (only) => {
+    if (!only) document.querySelectorAll('#states figure').forEach((f) => {
+      const frame = f.querySelector('.frame');
+      frame.innerHTML = phoneHTML('C', f.dataset.screen, { w: state.w, theme: state.t });
+      frame.firstElementChild.inert = true;
+    });
+    for (const r of rows) {
+      if (only && r.id !== only) continue;
+      const screen = r.id === 'today' && state.swapped ? 'today-swap' : r.screen || r.id;
+      document.getElementById(r.id).querySelectorAll('figure').forEach((f) => {
+        const frame = f.querySelector('.frame');
+        frame.innerHTML = phoneHTML(f.dataset.dir, screen, { w: state.w, theme: state.t, ax: r.ax });
+        frame.firstElementChild.inert = true;
+      });
+    }
+    document.documentElement.dataset.theme = state.t;
+    document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.w ? +b.dataset.w === state.w : b.dataset.t === state.t)));
+    fit();
+  };
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => {
+    // Keep the row being looked at where it is when the rows above it change height.
+    const at = [...document.querySelectorAll('section')].find((e) => e.getBoundingClientRect().bottom > 160), top = at.getBoundingClientRect().top;
+    if (b.dataset.w) state.w = +b.dataset.w; else state.t = b.dataset.t;
+    draw();
+    if (scrollY > 0) scrollBy(0, at.getBoundingClientRect().top - top);
+  }));
+
+  // The swap on Today: the parts marked data-vt move to where they are in the next state.
+  const name = (on) => document.querySelectorAll('#today [data-vt]').forEach((e) => {
+    e.style.viewTransitionName = on ? `${e.closest('figure').dataset.dir}-${e.dataset.vt}` : '';
+  });
+  $('#play').addEventListener('click', () => {
+    const change = () => { state.swapped = !state.swapped; draw('today'); $('#play').textContent = state.swapped ? 'Show Before' : 'Play the Swap'; };
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
+    name(true);
+    document.startViewTransition(() => { change(); name(true); }).finished.finally(() => name(false));
+  });
+  new IntersectionObserver(([e]) => $('.bar').classList.toggle('stuck', !e.isIntersecting)).observe($('#intro'));
+  addEventListener('resize', fit);
+  draw();
+})();
+</script>
+</body>
+</html>

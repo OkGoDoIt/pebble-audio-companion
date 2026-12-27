@@ -1,6 +1,26 @@
 import Firmware
 import SwiftUI
 
+/// What "Watch" opens: the page of the watch in use once there are two, and the single watch's page
+/// until then. The Add a Watch sheet hangs here because adding the second watch swaps one page for
+/// the other, which would take a sheet of the page's own away before it said the watch was added.
+struct WatchDestination: View {
+    @State private var addsWatch = WatchesSources.opensAdding
+
+    var body: some View {
+        ZStack {
+            if let watches = WatchesSources.inUse, let source = WatchesSources.current {
+                WatchPageScreen(id: WatchesSources.pageOpened(watches), source: source)
+            } else {
+                SettingsWatchScreen { addsWatch = true }
+            }
+        }
+        .sheet(isPresented: $addsWatch) {
+            if let source = WatchesSources.current { AddWatchSheet(source: source) }
+        }
+    }
+}
+
 /// Settings · Watch (artboard 2.10): device card w/ battery, what the watch itself reports,
 /// the Pebble App Plugin (install and connect, `WatchPluginSection`), Reconnect (inline progress,
 /// NO capture side effects — anti-B3), destructive forget with confirmation.
@@ -14,8 +34,6 @@ struct SettingsWatchScreen: View {
     private enum FindState: Equatable { case idle, connecting, connected, notFound }
     @State private var findState: FindState = .idle
     @State private var confirmForget = false
-    @State private var showFocusHelp = false
-    private var focus: FocusQuietTimeController { .shared }
 
     /// Shared with the Firmware screen this pushes, so a download started here is the one
     /// shown there.
@@ -24,6 +42,7 @@ struct SettingsWatchScreen: View {
     /// the download on its own instead of needing a second tap.
     @State private var updateAwaitingDownload = false
     @State private var confirmUpdate = false
+    @State private var askWhichWatch = false
     @State private var showOpenInMenu = false
     @State private var showNoOpenerAlert = false
     /// The result of the last hand-off from this screen. Cleared by the next tap.
@@ -34,12 +53,22 @@ struct SettingsWatchScreen: View {
     /// already shown is not ended by coming back.
     @State private var plugin = PluginInstallModel(source: SettingsDataSources.current.plugin)
 
+    /// The sheet is `WatchDestination`'s, which is still there once this page is not.
+    private let addWatch: () -> Void
+
+    init(addWatch: @escaping () -> Void = {}) { self.addWatch = addWatch }
+
     var body: some View {
         SettingsScroll {
             deviceCard
             infoCard
+            // Here, not in Settings: few people have a second watch (Roger, 12-26). With no watch at
+            // all, setup is where one is added.
+            if WatchesSources.current?.watches.isEmpty == false {
+                AddWatchCard(action: addWatch)
+            }
             WatchPluginSection(model: plugin)
-            focusCard
+            QuietTimeSection()
             ListCard {
                 TintActionRow(
                     title: Copy.Settings.Watch.reconnect,
@@ -83,7 +112,7 @@ struct SettingsWatchScreen: View {
         // refreshes the same model) must not blank the answer and take the Update Watch row,
         // and the Open In menu anchored to it, away mid-flow.
         .task { if firmware.availability == nil { await firmware.refresh() } }
-        .onChange(of: watch.firmwareRevision) { firmware.reevaluate() }
+        .onChange(of: watch.identity) { firmware.reevaluate() }
         .onChange(of: firmware.download) { _, download in
             guard updateAwaitingDownload, !download.isBusy else { return }
             updateAwaitingDownload = false
@@ -98,45 +127,6 @@ struct SettingsWatchScreen: View {
     }
 
     // MARK: Cards
-
-    private var focusCard: some View {
-        Group {
-            SettingsSectionHeader(title: Copy.Focus.title)
-            ListCard {
-                Toggle(Copy.Focus.toggle, isOn: Binding(
-                    get: { focus.enabled }, set: { focus.setEnabled($0) }
-                ))
-                .font(AppFont.callout)
-                .tint(Tokens.tint)
-                if focus.enabled || focus.status == .syncing || focus.status == .retry {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(Copy.Focus.status(focus.status))
-                            .font(AppFont.callout)
-                            .foregroundStyle(Tokens.secondaryBody)
-                        if let detail = Copy.Focus.detail(focus.status) {
-                            Text(detail).font(AppFont.footnote).foregroundStyle(Tokens.meta)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                DisclosureGroup(Copy.Focus.setup, isExpanded: $showFocusHelp) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(Array(Copy.Focus.steps.enumerated()), id: \.offset) { index, step in
-                            Text("\(index + 1). \(step)")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        Text(Copy.Focus.recording).foregroundStyle(Tokens.meta)
-                    }
-                    .font(AppFont.subBody)
-                    .foregroundStyle(Tokens.secondaryBody)
-                    .padding(.top, 12)
-                }
-                .font(AppFont.callout)
-                .tint(Tokens.tint)
-            }
-            SettingsFooter(text: Copy.Focus.footer)
-        }
-    }
 
     private var deviceCard: some View {
         Card {
@@ -190,6 +180,22 @@ struct SettingsWatchScreen: View {
                     subtitle: Copy.FirmwareInstall.settingsRowLine
                 ) {
                     showFirmwareInstall = true
+                }
+            } else if firmware.availability == .watchUnknown {
+                TintActionRow(
+                    title: Copy.Firmware.chooseWatch, subtitle: Copy.Firmware.chooseWatchLine
+                ) {
+                    askWhichWatch = true
+                }
+                .confirmationDialog(
+                    Copy.FirmwareInstall.whichWatchTitle, isPresented: $askWhichWatch,
+                    titleVisibility: .visible
+                ) {
+                    ForEach(FirmwareHardware.choices, id: \.self) { hardware in
+                        Button(hardware.displayName ?? hardware.hwrev) {
+                            firmware.chooseWatch(hardware)
+                        }
+                    }
                 }
             } else if let update = offeredUpdate {
                 TintActionRow(

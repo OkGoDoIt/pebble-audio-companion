@@ -1015,6 +1015,72 @@ data class StreamTime(
         .toByteArray()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Presence: which of a person's watches is being used (Section 4.10). Requires
+// CAPABILITY_PRESENCE.
+// ---------------------------------------------------------------------------------------------
+
+/** Asks a watch what it has seen of being used. A receiver with one watch has no reason to. */
+data class PresenceRequest(val requestToken: Int, val modeRaw: Int) : ControlInMessage {
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.PRESENCE_REQUEST_BYTES)
+        .u8(MessageId.PRESENCE_REQUEST)
+        .u8(requestToken)
+        .u8(modeRaw)
+        .toByteArray()
+
+    companion object {
+        /** One report now; whether changes are sent stays as it was. */
+        const val MODE_ONCE: Int = 0
+        /** One report now, and one at each change for this session. */
+        const val MODE_CHANGES: Int = 1
+        /** One report now, and no more changes. */
+        const val MODE_STOP: Int = 2
+    }
+}
+
+/** What a watch has seen of being used. An age is null for what it has not seen yet. */
+data class WatchPresence(
+    val reasonRaw: Int,
+    val flags: Int,
+    val hwPlatform: Int,
+    val batteryPercent: Int,
+    val secondsSinceMotionRaw: UInt = NEVER,
+    val secondsSinceButtonRaw: UInt = NEVER,
+    val secondsSincePowerChangeRaw: UInt = NEVER,
+) : ControlOutMessage {
+    val onExternalPower: Boolean get() = flags and FLAG_EXTERNAL_POWER != 0
+    /** Null until the watch has looked long enough to know. */
+    val inMotion: Boolean?
+        get() = if (flags and FLAG_MOTION_KNOWN == 0) null else flags and FLAG_IN_MOTION != 0
+    val secondsSinceMotion: UInt? get() = secondsSinceMotionRaw.takeIf { it != NEVER }
+    val secondsSinceButton: UInt? get() = secondsSinceButtonRaw.takeIf { it != NEVER }
+    val secondsSincePowerChange: UInt? get() = secondsSincePowerChangeRaw.takeIf { it != NEVER }
+
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.WATCH_PRESENCE_V1_BYTES)
+        .u8(MessageId.WATCH_PRESENCE)
+        .u8(1)
+        .u8(reasonRaw)
+        .u8(flags)
+        .u8(hwPlatform)
+        .u8(batteryPercent)
+        .u32(secondsSinceMotionRaw)
+        .u32(secondsSinceButtonRaw)
+        .u32(secondsSincePowerChangeRaw)
+        .toByteArray()
+
+    companion object {
+        const val NEVER: UInt = 0xFFFFFFFFu
+        const val FLAG_EXTERNAL_POWER: Int = 1
+        const val FLAG_IN_MOTION: Int = 2
+        const val FLAG_MOTION_KNOWN: Int = 4
+        const val REASON_REQUESTED: Int = 0
+        const val REASON_POWER: Int = 1
+        const val REASON_STARTED_MOVING: Int = 2
+        const val REASON_CAME_TO_REST: Int = 3
+        const val REASON_BUTTON: Int = 4
+    }
+}
+
 /**
  * One request of the two-microphone test (Section 4.9): 1 start, 2 stop, 3 query, 4 read,
  * 5 discard. Fields an operation does not name are 0.

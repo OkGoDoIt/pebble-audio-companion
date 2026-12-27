@@ -232,6 +232,28 @@ import Testing
         }
     }
 
+    @Test func presenceSaysWhatIsNotKnown() throws {
+        let new = WatchPresence(
+            reasonRaw: 0, flags: WatchPresence.flagInMotion, hwPlatform: 21, batteryPercent: 80)
+        #expect(new.inMotion == nil)
+        #expect(new.secondsSinceMotion == nil)
+        #expect(new.secondsSinceButton == nil)
+        #expect(new.secondsSincePowerChange == nil)
+        guard case .decoded(let message) = AudioCompanionProtocol.decodeControlOut(new.encode() + [1, 2])
+        else {
+            Issue.record("a longer report was not read")
+            return
+        }
+        #expect(message as? WatchPresence == new)
+        // Another version may mean anything, so nothing is read from it.
+        var other = new.encode()
+        other[1] = 2
+        guard case .unknownMessage = AudioCompanionProtocol.decodeControlOut(other) else {
+            Issue.record("another version was read as this one")
+            return
+        }
+    }
+
     @Test func receiverOptionsLongerThanTenBytesUseTheFirstTen() throws {
         let options = ReceiverOptions(
             requestToken: 7, features: ReceiverOptions.featureWatchStats, maxHoldSeconds: 0)
