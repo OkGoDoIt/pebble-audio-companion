@@ -119,6 +119,8 @@ final class AppComposition {
     /// service's own seam only knows whole segments.
     let audioExporter: AudioExportManager
     let runtime: CompanionRuntime
+    /// The watches this phone records from, and which of them is in use.
+    let watches: WatchRegistry
     /// The Pebble Audio archive sync. Does nothing at all until a server is linked.
     let archiveSync: ArchiveSyncService
     /// What the archive server is told about the watch (is it recording, the link, both
@@ -725,6 +727,7 @@ final class AppComposition {
         )
         self.audioExporter = audioExporter
         let watches = WatchRegistry()
+        self.watches = watches
         let live = LiveAudioService(
             store: store,
             watchInUse: { watches.active.value.id },
@@ -1684,11 +1687,13 @@ final class AppComposition {
                 phoneBatteryPercent.withLock { $0 = phonePercent }
                 let watchBattery = receiver.watchBatteryPercent.value
                     .map { "\($0)%" } ?? "?"
+                let inUse = receiver.watches.face.watch.value
                 AppRuntimeLog.shared.flightRecorder?.recordHeartbeat(
                     "link=\(receiver.state.value) intent=\(receiver.captureIntent) "
                         + "watch=\(watch) residency=\(residency.state.value.rawValue) "
                         + "audio=\(audioAge) app=\(backgrounded ? "bg" : "fg") \(cost) "
-                        + "phone=\(phone) watchbatt=\(watchBattery)"
+                        + "phone=\(phone) watchbatt=\(watchBattery) "
+                        + "board=\(inUse.hardware.revision ?? "?") wid=\(inUse.id)"
                 )
                 // An awake moment: the device status takes a reading if anything moved, or a
                 // quarter hour has passed since the last one it wrote.

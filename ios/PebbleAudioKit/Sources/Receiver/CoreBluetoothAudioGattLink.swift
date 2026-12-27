@@ -577,8 +577,15 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             log("forgetting the remembered watch")
             registry.forget(watch)
             deviceName.value = nil
-            watchHardware.value = WatchHardware()
+            dropReadings()
         }
+    }
+
+    /// What was read from the last watch says nothing about the next one.
+    private func dropReadings() {
+        watchHardware.value = WatchHardware()
+        watchFirmwareRevision.value = nil
+        watchBatteryPercent.value = nil
     }
 
     /// The watch was removed. Ends everything this link has going, for good.
@@ -623,7 +630,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             if !isSameWatch { $0 = KnownWatch(id: $0.id, name: $0.name) }
             $0.peripheralId = target.identifier
         }
-        if !isSameWatch, watchHardware.value != WatchHardware() { watchHardware.value = WatchHardware() }
+        if !isSameWatch { dropReadings() }
         publishName(target.name)
     }
 
@@ -1326,14 +1333,12 @@ extension CoreBluetoothAudioGattLink: CBPeripheralDelegate {
         }
     }
 
-    /// A Device Information string: UTF-8, padded with NULs to the firmware's fixed field width.
     private func handleDeviceInformation(_ uuid: CBUUID, _ value: [UInt8], error: Error?) {
         if let error {
             log("device information \(uuid.uuidString) read failed: \(describeError(error))")
             return
         }
-        let text = String(decoding: value.prefix { $0 != 0 }, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = WatchHardware.text(value)
         switch uuid {
         case AudioCompanionGattIds.firmwareRevisionCharacteristicUUID:
             guard !text.isEmpty, watchFirmwareRevision.value != text else { return }
