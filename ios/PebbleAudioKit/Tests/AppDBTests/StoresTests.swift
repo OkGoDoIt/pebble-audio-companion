@@ -181,15 +181,15 @@ import Testing
                     id: id, text: text, done: false, sourceConversationId: conversation,
                     sourceSegmentId: nil, createdAtMs: at, quote: quote))
         }
-        try await put("desk-1", "Get a computer desk and chair.", "I need a desk", "c1", 1)
-        try await put("desk-2", "Buy a computer desk and chair.", "I need a desk", "c1", 2)
-        try await put("shirt-1", "Buy a black shirt", nil, nil, 3)
-        try await put("shirt-2", "buy a black shirt.", nil, nil, 4)
+        try await put("lamp-1", "Get a reading lamp and bulbs.", "I need a lamp", "c1", 1)
+        try await put("lamp-2", "Buy a reading lamp and bulbs.", "I need a lamp", "c1", 2)
+        try await put("tray-1", "Buy a baking tray", nil, nil, 3)
+        try await put("tray-2", "buy a baking tray.", nil, nil, 4)
         try await put("other", "Call the plumber", "call the plumber", "c2", 5)
         let filed = try await db.writer.write { try FollowUpStore.fileAwayCopies($0, nowMs: 9) }
         #expect(filed == 2)
         let open = try await store.list(scope: .open, nowMs: 10).map(\.id).sorted()
-        #expect(open == ["desk-1", "other", "shirt-1"])
+        #expect(open == ["lamp-1", "other", "tray-1"])
     }
 
     /// What an assistant was asked to add is a reminder at once.
