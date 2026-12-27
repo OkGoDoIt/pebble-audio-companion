@@ -1075,3 +1075,68 @@ data class WatchPresence(
         const val REASON_BUTTON: Int = 4
     }
 }
+
+/**
+ * One request of the two-microphone test (Section 4.9): 1 start, 2 stop, 3 query, 4 read,
+ * 5 discard. Fields an operation does not name are 0.
+ */
+data class DualMicTest(
+    val requestToken: Int,
+    val operation: Int,
+    val seconds: Int = 0,
+    val clipId: UInt = 0u,
+    val offset: UInt = 0u,
+    val length: UInt = 0u,
+) : ControlInMessage {
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.DUAL_MIC_TEST_BYTES)
+        .u8(MessageId.DUAL_MIC_TEST)
+        .u8(requestToken)
+        .u8(operation)
+        .u8(seconds)
+        .u32(clipId)
+        .u32(offset)
+        .u32(length)
+        .toByteArray()
+}
+
+/** Where a two-microphone clip stands: phase 0 none, 1 recording, 2 ready, 3 failed. */
+data class DualMicState(
+    val phase: Int,
+    val detail: Int,
+    val channels: Int,
+    val clipId: UInt,
+    val sampleRateHz: UInt,
+    val totalBytes: UInt,
+    val crc32: UInt,
+    val droppedMs: UInt,
+    val overruns: UInt,
+    val gainMdb: Int,
+    val startWallMs: ULong,
+) : ControlOutMessage {
+    override fun encode(): ByteArray = WireWriter(ProtocolConstants.DUAL_MIC_STATE_BYTES)
+        .u8(MessageId.DUAL_MIC_STATE)
+        .u8(phase)
+        .u8(detail)
+        .u8(channels)
+        .u32(clipId)
+        .u32(sampleRateHz)
+        .u32(totalBytes)
+        .u32(crc32)
+        .u32(droppedMs)
+        .u32(overruns)
+        .u32(gainMdb.toUInt())
+        .u64(startWallMs)
+        .toByteArray()
+}
+
+/** A piece of a two-microphone clip: interleaved PCM16, from [offset]. */
+class DualMicAudio(val clipId: UInt, val offset: UInt, val data: ByteArray) : DataMessage {
+    override fun encode(): ByteArray =
+        WireWriter(ProtocolConstants.DUAL_MIC_AUDIO_HEADER_BYTES + data.size)
+            .u8(MessageId.DUAL_MIC_AUDIO)
+            .u32(clipId)
+            .u32(offset)
+            .u16(data.size)
+            .bytes(data)
+            .toByteArray()
+}

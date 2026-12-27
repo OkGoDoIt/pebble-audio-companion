@@ -127,6 +127,8 @@ final class AppComposition {
     /// batteries, today's minutes), for the Pebble plugin's watchfaces. Written only when it
     /// changed, or a quarter hour on, at moments the app is awake anyway.
     let deviceStatus: ArchiveDeviceStatusReporter
+    /// The two-microphone test. The runtime holds it too, for "Delete All Recordings".
+    let micTests: DualMicTestRecorder
     /// The phone's battery as last read on the main actor (where UIKit wants it): at install,
     /// then by the minute heartbeat, which is already there. The device status reads it here.
     private let phoneBatteryPercent: OSAllocatedUnfairLock<Int?>
@@ -1372,6 +1374,25 @@ final class AppComposition {
         )
         self.deviceStatus = deviceStatus
 
+        // The two-microphone test (Diagnostics). The assertion carries a clip being copied through
+        // the phone being put down, and the lease keeps the receiver awake with it; both are
+        // renewed only while a test is running.
+        let micTestAwake = BackgroundActivityAssertion(log: AppRuntimeLog.runtimeLog)
+        let micTests = DualMicTestRecorder(
+            link: receiver,
+            store: DualMicClipStore(directory: DualMicClipStore.defaultDirectory()),
+            clock: clock,
+            watchFirmware: {
+                receiver.watchFirmwareRevision.value ?? receiver.watchInfo.value?.fwVersionText
+            },
+            appBuild: "\(BuildInfo.gitRevision) \(BuildInfo.builtAtISO8601)",
+            keepAwake: { [workInFlight] in
+                micTestAwake.renew()
+                workInFlight.extend()
+            },
+            log: { AppRuntimeLog.shared.record("mictest  \($0)") })
+        self.micTests = micTests
+
         let runtime = CompanionRuntime(
             environment: CompanionRuntimeEnvironment(
                 database: database,
@@ -1396,7 +1417,8 @@ final class AppComposition {
                 coldStorage: coldStorage,
                 archiveSync: archiveSync,
                 voiceRecognition: voiceRecognition,
-                deviceStatus: deviceStatus
+                deviceStatus: deviceStatus,
+                micTests: micTests
             ),
             wake: wake
         )
@@ -1572,6 +1594,7 @@ final class AppComposition {
         Task { await lifecycle.handle(.didFinishLaunching) }
         today.start()
         FocusQuietTimeController.shared.start(receiver: receiver)
+        DualMicTestController.shared.start(receiver: receiver, recorder: micTests)
         startHeartbeat()
 
         // iOS 27 surfaces and telemetry. Each lives in its own `AppComposition+<Feature>.swift`

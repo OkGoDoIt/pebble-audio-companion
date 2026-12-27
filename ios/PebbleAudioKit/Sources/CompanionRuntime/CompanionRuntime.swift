@@ -53,6 +53,9 @@ public struct CompanionRuntimeEnvironment: Sendable {
     /// What the archive server is told about the watch (`ArchiveDeviceStatusReporter`). Poked at
     /// the moments the runtime is awake anyway; nothing without a linked, syncing server.
     public var deviceStatus: ArchiveDeviceStatusReporter?
+    /// The two-microphone test (Diagnostics), whose clips live outside the library. Here so that
+    /// "Delete All Recordings" reaches them.
+    public var micTests: DualMicTestRecorder?
 
     public init(
         database: AppDatabase,
@@ -77,7 +80,8 @@ public struct CompanionRuntimeEnvironment: Sendable {
         coldStorage: ColdAudioTier? = nil,
         archiveSync: ArchiveSyncService? = nil,
         voiceRecognition: VoiceRecognitionService? = nil,
-        deviceStatus: ArchiveDeviceStatusReporter? = nil
+        deviceStatus: ArchiveDeviceStatusReporter? = nil,
+        micTests: DualMicTestRecorder? = nil
     ) {
         self.database = database
         self.store = store
@@ -102,6 +106,7 @@ public struct CompanionRuntimeEnvironment: Sendable {
         self.archiveSync = archiveSync
         self.voiceRecognition = voiceRecognition
         self.deviceStatus = deviceStatus
+        self.micTests = micTests
     }
 }
 
@@ -724,6 +729,9 @@ public actor CompanionRuntime {
     ///    collect. This runs AFTER the cascade so the re-announced stream cannot reattach to a
     ///    segment that is about to be deleted.
     ///
+    /// The two-microphone test's clips go too. They are recordings on this phone, though never in
+    /// the library, and are not in the count.
+    ///
     /// Returns how many segments were destroyed.
     @discardableResult
     public func deleteAllRecordings() async -> Int {
@@ -731,6 +739,7 @@ public actor CompanionRuntime {
         // or captures a DB token. Cancel it before any suspension, so a late continuation
         // cannot capture the post-wipe generation and recreate a voice profile.
         environment.voiceRecognition?.cancelEnrollment()
+        await environment.micTests?.deleteAllClips()
         // The server's copy goes by its own endpoint (`POST /sync/wipe`) once this is done;
         // none of the deletes below is recorded for it one by one.
         await environment.archiveSync?.willWipeLocally()

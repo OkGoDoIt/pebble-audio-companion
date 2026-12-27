@@ -184,6 +184,10 @@ struct PebbleAudioApp: App {
                 .overlay {
                     if AskArchiveSnippetPreview.isRequested { AskArchiveSnippetPreview() }
                 }
+                // `-dualmic.preview <state>`: the two-microphone test in one state, over everything.
+                .overlay {
+                    if DualMicPreview.state != nil { NavigationStack { DualMicTestScreen() } }
+                }
                 // `-recap-notification-preview`: one made-up recap notification, for screenshots.
                 .task {
                     if RecapNotificationPreview.isRequested { await RecapNotificationPreview.run() }

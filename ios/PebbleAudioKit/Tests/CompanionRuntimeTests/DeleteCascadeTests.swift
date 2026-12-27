@@ -310,9 +310,33 @@ import Transcription
             )
         )
 
-        let deleted = await fixture.runtime.deleteAllRecordings()
+        // The two-microphone test's clips are recordings on this phone too: one saved, and one
+        // still being copied, its watch out of reach for a minute.
+        let clips = DualMicClipStore(directory: Fixture.temporaryDirectory("mictests"))
+        try clips.save(pcm: Data(count: 8), info: .sample(clipId: 1), recordedAt: Date())
+        let watch = FakeDualMicWatch(
+            clock: fixture.clock, source: [UInt8](repeating: 7, count: 330_000))
+        watch.faults = .init(dropLinkAtByte: 200_000, linkDownMs: 60_000)
+        let recorder = DualMicTestRecorder(link: watch, store: clips, clock: fixture.clock)
+        let test = Task {
+            await recorder.record(.init(condition: .conversation, keepRecording: true))
+        }
+        defer { test.cancel() }
+        for _ in 0..<200 where !watch.linkDown { await fixture.clock.advance(by: 500) }
+        try #require(watch.linkDown, "the copy never got under way")
+        var environment = await fixture.runtime.environment
+        environment.micTests = recorder
+        let runtime = CompanionRuntime(environment: environment)
+
+        let deleted = await runtime.deleteAllRecordings()
 
         #expect(deleted == 2)
+        #expect(clips.clips.value.isEmpty)
+        // The watch is back within reach, and nothing more is copied from it.
+        for _ in 0..<30 { await fixture.clock.advance(by: 5_000) }
+        #expect(await waitUntil { recorder.phase.value == .idle })
+        #expect(!watch.linkDown)
+        #expect(!FileManager.default.fileExists(atPath: clips.directory.path))
         #expect(await fixture.store.readMeta(closed) == nil)
         #expect(await fixture.store.readMeta(openId) == nil)
         #expect(await fixture.store.listSegments().isEmpty)

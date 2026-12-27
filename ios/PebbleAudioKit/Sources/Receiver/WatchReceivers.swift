@@ -40,6 +40,7 @@ public actor WatchReceivers {
         var moment: (@Sendable (AudioReceiverSession.MarkedMoment) async -> Bool)?
         var assistant: (@Sendable (AudioReceiverSession.AssistantInbound) -> Void)?
         var museSetup: (@Sendable (AudioReceiverSession.MuseSetupInbound) -> Void)?
+        var dualMic: (@Sendable (AudioReceiverSession.DualMicInbound) -> Void)?
     }
 
     /// Sessions were asked for. They begin once the store is ready for them.
@@ -130,6 +131,9 @@ public actor WatchReceivers {
                 },
                 museSetupHandler: {
                     if role.value == .inUse { handlers.value.museSetup?($0) }
+                },
+                dualMicHandler: {
+                    if role.value == .inUse { handlers.value.dualMic?($0) }
                 },
                 log: id == .first ? log : ReceiverLog { line in log("\(id) \(line)") })
             return WatchReceiver(
@@ -295,6 +299,10 @@ public actor WatchReceivers {
     package nonisolated func setMuseSetupHandler(
         _ handler: (@Sendable (AudioReceiverSession.MuseSetupInbound) -> Void)?
     ) { handlers.withLock { $0.museSetup = handler } }
+
+    package nonisolated func setDualMicHandler(
+        _ handler: (@Sendable (AudioReceiverSession.DualMicInbound) -> Void)?
+    ) { handlers.withLock { $0.dualMic = handler } }
 
     // --- changing watch ---------------------------------------------------------------------------
 

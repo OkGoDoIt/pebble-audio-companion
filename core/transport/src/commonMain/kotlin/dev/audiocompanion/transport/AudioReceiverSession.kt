@@ -9,6 +9,8 @@ import dev.audiocompanion.protocol.Checkpoint
 import dev.audiocompanion.protocol.ControlOutMessage
 import dev.audiocompanion.protocol.DataMessage
 import dev.audiocompanion.protocol.DecodeResult
+import dev.audiocompanion.protocol.DualMicAudio
+import dev.audiocompanion.protocol.DualMicState
 import dev.audiocompanion.protocol.EnableRequest
 import dev.audiocompanion.protocol.ErrorMessage
 import dev.audiocompanion.protocol.InfoSnapshot
@@ -512,6 +514,8 @@ class AudioReceiverSession(
             is WatchStats -> Unit
             // Only sent to a receiver that asked, which one with a single watch never does.
             is WatchPresence -> Unit
+            // The two-microphone test runs only in the iOS app.
+            is DualMicState -> Unit
         }
     }
 
@@ -584,6 +588,8 @@ class AudioReceiverSession(
             is PttAudio -> Unit
             // Only sent to a session that asked for stream time; never touches the stream.
             is StreamTime -> Unit
+            // The two-microphone test runs only in the iOS app.
+            is DualMicAudio -> Unit
             is StreamGap -> handleStreamGap(message)
             is StreamStop -> {
                 val ctx = stream ?: return

@@ -218,6 +218,54 @@ final class PhoneConditions: @unchecked Sendable {
         #expect(fx.lines.lines.contains("rebuilding the link: 2 keepalive pings unanswered"))
     }
 
+    // A two-microphone clip (protocol Section 4.9) crosses the same data channel as the recording
+    // and is no part of it: the open segment is untouched and picks up where it was, a damaged
+    // piece costs nothing, and a burst that never came is still noticed on time behind it.
+    @Test func aTwoMicrophoneClipNeitherTouchesTheRecordingNorHidesAnOverdueBurst() async {
+        let fx = session(PhoneConditions(foreground: false), stayAwake: false)
+        let heldAt = await establishHold(fx)
+        let received = LineBox()
+        await fx.session.setDualMicHandler { inbound in
+            switch inbound {
+            case .state(let state): received.append("state \(state.totalBytes)")
+            case .audio(let piece): received.append("audio \(piece.offset)+\(piece.data.count)")
+            }
+        }
+        let readsBefore = fx.link.infoReads
+        let sinkBefore = fx.sink.events
+        fx.link.pushControl(DualMicState(
+            phaseRaw: 2, detail: 0, channels: 2, clipId: 7, sampleRateHz: 16_000, totalBytes: 9_600,
+            crc32: 1, droppedMs: 0, overruns: 0, gainMdb: 0, startWallMs: 0))
+
+        // Pieces all the way through the hold and past the moment the burst was due.
+        var pieces = 0
+        while fx.clock.nowMs < heldAt + Self.allowanceMs - 10_000 {
+            fx.link.pushData(DualMicAudio(clipId: 7, offset: UInt32(pieces * 240), data: Array(repeating: 1, count: 240)))
+            pieces += 1
+            await fx.clock.advance(by: 5_000)
+        }
+        fx.link.pushDataBytes([UInt8(MessageId.dualMicAudio), 7, 0, 0])
+        #expect(fx.link.infoReads == readsBefore, "not overdue yet")
+        for _ in 0..<8 {
+            fx.link.pushData(DualMicAudio(clipId: 7, offset: UInt32(pieces * 240), data: Array(repeating: 1, count: 240)))
+            pieces += 1
+            await fx.clock.advance(by: 5_000)
+        }
+        #expect(fx.link.infoReads > readsBefore)
+        #expect(fx.lines.lines.contains { $0.hasPrefix("hold: no audio for ") })
+        #expect(!fx.lines.lines.contains { $0.hasPrefix("burst: ") })
+        #expect(received.lines.first == "state 9600")
+        #expect(received.lines.dropFirst() == ArraySlice((0..<pieces).map { "audio \($0 * 240)+240" }))
+
+        #expect(fx.sink.events == sinkBefore)
+        #expect(fx.session.state.value == .streaming(streamId: streamId))
+        fx.link.pushData(data(9, 5))
+        #expect(await fx.waitUntil { fx.sink.appends.flatMap { $0 }.count == 14 })
+        #expect(fx.sink.appends.flatMap { $0 }.map(\.sequence) == Array(0...13))
+        #expect(fx.sink.gaps.isEmpty)
+        #expect(fx.link.resyncCount == 0)
+    }
+
     // Coming on screen ends the hold, and with it every timing it stretched: an awake app pings a
     // quiet watch within one interval again, and a watch that stops answering gets the link
     // rebuilt in seconds.

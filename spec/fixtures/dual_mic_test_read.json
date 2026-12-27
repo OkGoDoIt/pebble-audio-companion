@@ -1,0 +1,15 @@
+{
+  "channel": "control_in",
+  "description": "Read the third 32 KiB of a clip",
+  "expect": "parse",
+  "fields": {
+    "clip_id": 1515847681,
+    "length": 32768,
+    "offset": 65536,
+    "operation": 4,
+    "request_token": 82,
+    "seconds": 0
+  },
+  "name": "dual_mic_test_read",
+  "size": 16
+}

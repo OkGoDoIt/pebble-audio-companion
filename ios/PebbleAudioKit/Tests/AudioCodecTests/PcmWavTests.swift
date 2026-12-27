@@ -43,6 +43,15 @@ import Testing
         #expect(u32le(wav, 40) == 32_000) // data size
     }
 
+    @Test func stereoHeaderCountsBothChannels() {
+        let wav = PcmWav.encode16(pcm: Data(count: 64_000), sampleRateHz: 16_000, channels: 2)
+
+        #expect(u16le(wav, 22) == 2)
+        #expect(u32le(wav, 28) == 64_000) // byte rate = rate * channels * 2
+        #expect(u16le(wav, 32) == 4) // block align
+        #expect(u32le(wav, 40) == 64_000)
+    }
+
     @Test func headerAloneMatchesEncodePrefix() {
         let pcm = Data([9, 8, 7, 6, 5, 4])
         let header = PcmWav.headerMono16(pcmSizeBytes: pcm.count, sampleRateHz: 24_000)

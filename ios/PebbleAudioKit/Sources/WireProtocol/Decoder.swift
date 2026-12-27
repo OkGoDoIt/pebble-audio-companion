@@ -107,6 +107,13 @@ public enum AudioCompanionProtocol {
                 _ = r.u8()
                 return ReceiverOptions(requestToken: r.u8(), features: r.u32(), maxHoldSeconds: r.u16())
             }
+        case MessageId.dualMicTest:
+            return sized(bytes, ProtocolConstants.dualMicTestBytes) { r in
+                _ = r.u8()
+                return DualMicTest(
+                    requestToken: r.u8(), operationRaw: UInt8(r.u8()), seconds: r.u8(),
+                    clipId: r.u32(), offset: r.u32(), length: r.u32())
+            }
         case MessageId.momentSaved:
             return sized(bytes, 11) { r in
                 _ = r.u8()
@@ -255,6 +262,15 @@ public enum AudioCompanionProtocol {
             return decodeWatchStats(bytes)
         case MessageId.watchPresence:
             return decodeWatchPresence(bytes)
+        case MessageId.dualMicState:
+            return sized(bytes, ProtocolConstants.dualMicStateBytes) { r in
+                _ = r.u8()
+                return DualMicState(
+                    phaseRaw: UInt8(r.u8()), detail: UInt8(r.u8()), channels: r.u8(),
+                    clipId: r.u32(), sampleRateHz: r.u32(), totalBytes: r.u32(), crc32: r.u32(),
+                    droppedMs: r.u32(), overruns: r.u32(), gainMdb: Int32(bitPattern: r.u32()),
+                    startWallMs: r.u64())
+            }
         case MessageId.watchActionResult:
             guard bytes.count >= 4 else {
                 return .malformed(reason: "WATCH_ACTION_RESULT too short: \(bytes.count) < 4")
@@ -328,6 +344,8 @@ public enum AudioCompanionProtocol {
                     streamId: r.u32(), sequence: r.u32(), sampleIndex: r.u64(), wallMs: r.u64(),
                     flags: UInt8(r.u8()))
             }
+        case MessageId.dualMicAudio:
+            return decodeDualMicAudio(bytes)
         case MessageId.streamStop:
             return sized(bytes, 22) { r in
                 _ = r.u8()
@@ -431,6 +449,21 @@ public enum AudioCompanionProtocol {
         v1.batteryPercent = UInt8(r.u8())
         v1.reasonRaw = UInt8(r.u8())
         return .decoded(WatchStats(decodedV1: v1, raw: bytes))
+    }
+
+    private static func decodeDualMicAudio(_ bytes: [UInt8]) -> DecodeResult {
+        let header = ProtocolConstants.dualMicAudioHeaderBytes
+        guard bytes.count >= header else {
+            return .malformed(reason: "DUAL_MIC_AUDIO too short: \(bytes.count) < \(header)")
+        }
+        var r = WireReader(bytes, offset: 1)
+        let clipId = r.u32()
+        let offset = r.u32()
+        let length = r.u16()
+        guard bytes.count >= header + length else {
+            return .malformed(reason: "DUAL_MIC_AUDIO length \(length) does not fit \(bytes.count) bytes")
+        }
+        return .decoded(DualMicAudio(clipId: clipId, offset: offset, data: r.readBytes(length)))
     }
 
     private static func decodePttAudio(_ bytes: [UInt8]) -> DecodeResult {

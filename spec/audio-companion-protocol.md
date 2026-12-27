@@ -62,7 +62,7 @@ A fixed 20-byte snapshot:
 | 4 | 1 | `codec_bitmap` | bit0 = Speex wideband |
 | 5 | 1 | `flags` | bit0 = a receiver authorization exists, bit1 = enabled pref on, bit2 = consent prompt pending, bit3 = `send_backpressure_events` is meaningful |
 | 6 | 2 | `reserved0` | 0 |
-| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6), bit7 phone Focus (4.7), bit8 receiver options (4.8); other bits 0 |
+| 8 | 4 | `watch_capabilities` | bit0 Muse setup relay (4.3), bit1 push-to-talk (4.4), bit2 watch actions (4.5), bit3 answer restart (4.4), bit4 follow-up (4.4), bit5 conversation (4.4), bit6 durable moments (4.6), bit7 phone Focus (4.7), bit8 receiver options (4.8), bit9 two-microphone test (4.9); other bits 0 |
 | 12 | 4 | `fw_version_packed` | `(major << 24) \| (minor << 16) \| patch`, diagnostics only |
 | 16 | 4 | `send_backpressure_events` | notifications the transport refused since service init; 0 unless `flags` bit3 is set |
 
@@ -104,6 +104,7 @@ flight; the watch answers every request with a response notification carrying th
 | `0x10` | `PHONE_FOCUS_STATE` | 3 (Section 4.7) |
 | `0x11` | `RECEIVER_OPTIONS` | 10 (Section 4.8) |
 | `0x13` | `PRESENCE_REQUEST` | 3 (Section 4.9) |
+| `0x12` | `DUAL_MIC_TEST` | 16 (Section 4.9) |
 
 `AUTH_REQUEST` (`0x01`):
 
@@ -170,6 +171,7 @@ already on, the watch may return `ACK(ok)` immediately.
 | `0x4B` | `MOMENT_MARK` | 24 |
 | `0x4C` | `WATCH_STATS` | 104 for `stats_version` 1 (Section 4.8) |
 | `0x4E` | `WATCH_PRESENCE` | 18 for `presence_version` 1 (Section 4.9) |
+| `0x4D` | `DUAL_MIC_STATE` | 40 (Section 4.9) |
 
 `AUTH_RESULT` (`0x41`): `u8 msg_id`, `u8 request_token`, `u8 status`, `u8 granted_proto_version`.
 Status: 0 ok, 1 pending-user-consent, 2 denied-mismatch, 3 denied-disabled, 4 invalid.
@@ -667,6 +669,68 @@ minute. A change the link could not take is sent with the next check.
 
 A decoder requires at least 18 bytes for `presence_version` 1 and ignores any beyond.
 
+### 4.9 Two-microphone test
+
+A diagnostic, in firmware built for it: Info `watch_capabilities` bit 9 (`0x00000200`,
+`DUAL_MIC_TEST`). It records both of the watch's microphones at once, uncompressed, so that ways
+of combining them can be compared on the same sound. A receiver that never sends `DUAL_MIC_TEST`
+sees nothing of it.
+
+`DUAL_MIC_TEST` (`0x12`, phone → watch, 16 bytes). Fields an operation does not name are 0.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x12 |
+| 1 | 1 | `request_token` |
+| 2 | 1 | `operation` |
+| 3 | 1 | `seconds` |
+| 4 | 4 | `clip_id` |
+| 8 | 4 | `offset` |
+| 12 | 4 | `length` |
+
+Operations: 1 `Start` records `seconds` (1–48) as clip `clip_id` (the receiver's choice, nonzero),
+replacing any clip kept. 2 `Stop` ends the recording of `clip_id` early and keeps it. 3 `Query`
+asks for `DUAL_MIC_STATE`. 4 `Read` asks for `length` bytes of `clip_id` from `offset`; it replaces
+a read still under way, and one past the end is cut to what there is. 5 `Discard` forgets the clip.
+
+The answer is `ACK`: ok; rejected (a bad length or name, background audio off, low battery, the
+microphone in use by dictation or a question); bad-state (a clip is being recorded, or there is no
+such clip to stop or read); busy (try again). `ERROR` unauthorized without an authorized session.
+
+`DUAL_MIC_STATE` (`0x4D`, watch → phone, 40 bytes). Sent when a recording starts, when it ends, and
+in answer to `Query`. It can be lost, so a receiver that hears nothing asks.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x4D |
+| 1 | 1 | `phase`: 0 none, 1 recording, 2 ready, 3 failed |
+| 2 | 1 | `detail` |
+| 3 | 1 | `channels` = 2 |
+| 4 | 4 | `clip_id` |
+| 8 | 4 | `sample_rate_hz` = 16000 |
+| 12 | 4 | `total_bytes`: recorded so far, or in the whole clip once ready |
+| 16 | 4 | `crc32` (ISO-HDLC) of `total_bytes`, taken before they were stored |
+| 20 | 4 | `dropped_ms`: audio lost inside the clip, 0 until it is ready |
+| 24 | 4 | `overruns`: periods the microphone hardware missed, 0 until it is ready |
+| 28 | 4 | `gain_mdb`, signed: the microphone gain in thousandths of a dB |
+| 32 | 8 | `start_wall_ms`: about when the first sample was captured, UTC ms |
+
+`detail` when ready: 0 the whole length, 1 stopped by the receiver, 2 dictation took the microphone,
+3 the microphone stopped delivering. When failed: 4 the microphone would not start or delivered
+nothing, 5 no memory. Audio lost inside a clip is spliced out, so a clip with `dropped_ms` or
+`overruns` above 0 is still sample-aligned between its channels but not in time.
+
+`DUAL_MIC_AUDIO` (`0x86`, data channel, watch → phone): `u8 msg_id`, `u32 clip_id`, `u32 offset`,
+`u16 length`, `u8 data[length]`. The clip is signed 16-bit little-endian PCM, the two microphones
+interleaved, the one ordinary recordings use first. It is as the microphones delivered it: without
+the boost or the codec of `STREAM_DATA`. Notifications can be lost; the receiver keeps track of
+offsets and reads what is missing.
+
+The recording is paused for the clip by an ordinary mic-conflict gap and resumes by itself. The
+watch shows its microphone banner meanwhile. A clip outlives a dropped link. It is erased ten
+minutes after it was last read, when background audio is switched off, and when the receiver is
+revoked.
+
 ## 5. Data Channel
 
 One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
@@ -679,6 +743,7 @@ One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
 | `0x83` | `STREAM_STOP` | 22 |
 | `0x84` | `PTT_AUDIO` | 5 + frames (Section 4.4) |
 | `0x85` | `STREAM_TIME` | 26 (Section 4.8) |
+| `0x86` | `DUAL_MIC_AUDIO` | 11 + length (Section 4.9) |
 
 `STREAM_START` (`0x80`):
 

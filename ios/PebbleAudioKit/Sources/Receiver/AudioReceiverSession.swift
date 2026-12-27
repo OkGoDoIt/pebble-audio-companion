@@ -278,6 +278,7 @@ public actor AudioReceiverSession {
         momentHandler: (@Sendable (MarkedMoment) async -> Bool)? = nil,
         assistantHandler: (@Sendable (AssistantInbound) -> Void)? = nil,
         museSetupHandler: (@Sendable (MuseSetupInbound) -> Void)? = nil,
+        dualMicHandler: (@Sendable (DualMicInbound) -> Void)? = nil,
         log: ReceiverLog = .silent
     ) {
         self.link = link
@@ -294,6 +295,7 @@ public actor AudioReceiverSession {
         self.momentHandler = momentHandler
         self.assistantHandler = assistantHandler
         self.museSetupHandler = museSetupHandler
+        self.dualMicHandler = dualMicHandler
         self.consumeEnableRequestPermission =
             consumeEnableRequestPermission ?? { captureIntent() != .off }
         self.phoneMediaProbe = phoneMediaProbe
@@ -1719,6 +1721,8 @@ public actor AudioReceiverSession {
             assistantHandler?(.pttEvent(event))
         case let result as WatchActionResult:
             assistantHandler?(.watchActionResult(result))
+        case let clip as DualMicState:
+            dualMicHandler?(.state(clip))
         case let mark as MomentMark:
             let moment = markedMoment(mark)
             log("moment \(mark.markId) marked on the watch"
@@ -2124,10 +2128,28 @@ public actor AudioReceiverSession {
         assistantHandler = handler
     }
 
-    /// Sends one request (ASSISTANT_UPDATE, WATCH_ACTION) on the single in-flight slot and reports
-    /// the watch's ACK.
+    /// Sends one request (ASSISTANT_UPDATE, WATCH_ACTION, DUAL_MIC_TEST) on the single in-flight slot
+    /// and reports the watch's ACK.
     public func sendControlRequest(_ build: @escaping @Sendable (Int) -> [UInt8]) async -> MuseSetupReply {
         await sendMuseSetup(build)
+    }
+
+    // --- Two-microphone test (protocol Section 4.9) ----------------------------------------------
+
+    /// What the watch sends about a two-microphone clip.
+    public enum DualMicInbound: Sendable, Equatable {
+        case state(DualMicState)
+        /// A piece of the clip; arrives on the data channel, interleaved with any recording.
+        case audio(DualMicAudio)
+    }
+
+    /// Its own slot: `assistantHandler` belongs to Muse, which keeps it for the life of the app.
+    private var dualMicHandler: (@Sendable (DualMicInbound) -> Void)?
+
+    /// Receives every DUAL_MIC_STATE and DUAL_MIC_AUDIO, in arrival order on each channel, on the
+    /// session's executor: hand the value on and return. Nil while no test is running.
+    public func setDualMicHandler(_ handler: (@Sendable (DualMicInbound) -> Void)?) {
+        dualMicHandler = handler
     }
 
     // --- Muse gadget setup relay (protocol Section 4.3) ------------------------------------------
@@ -2314,7 +2336,9 @@ public actor AudioReceiverSession {
     private func consumeData(_ stream: AsyncStream<[UInt8]>, abort: OneShot<Bool>) async {
         for await bytes in stream {
             noteInbound()
-            lastDataInboundMs = clock.nowMs
+            // A two-microphone clip is not the recording: counted here, a transfer would pass for
+            // the burst of held audio that is due, and hide that it never came.
+            if bytes.first != UInt8(MessageId.dualMicAudio) { lastDataInboundMs = clock.nowMs }
             switch AudioCompanionProtocol.decodeData(bytes) {
             case .decoded(let message):
                 if let data = message as? DataMessage {
@@ -2337,6 +2361,11 @@ public actor AudioReceiverSession {
         if let audio = message as? PttAudio {
             // A question, not the recording: it never touches the open segment.
             assistantHandler?(.pttAudio(audio))
+            return
+        }
+        if let piece = message as? DualMicAudio {
+            // A diagnostic clip, not the recording either.
+            dualMicHandler?(.audio(piece))
             return
         }
         trackBurst(message)

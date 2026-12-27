@@ -304,6 +304,12 @@ public actor ReceiverService {
         watches.setAssistantHandler(handler)
     }
 
+    public func setDualMicHandler(
+        _ handler: (@Sendable (AudioReceiverSession.DualMicInbound) -> Void)?
+    ) async {
+        watches.setDualMicHandler(handler)
+    }
+
     public func setMomentHandler(
         _ handler: (@Sendable (AudioReceiverSession.MarkedMoment) async -> Bool)?
     ) async {

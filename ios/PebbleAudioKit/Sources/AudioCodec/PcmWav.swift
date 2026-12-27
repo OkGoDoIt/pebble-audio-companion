@@ -1,6 +1,7 @@
 import Foundation
 
-/// Standard 44-byte RIFF/WAVE wrapping for s16le mono PCM. Port of the KMP `PcmWav` object.
+/// Standard 44-byte RIFF/WAVE wrapping for s16le PCM. Port of the KMP `PcmWav` object, which is
+/// mono; `channels` is for the two-microphone test, whose clips interleave both microphones.
 public enum PcmWav {
     public static let headerBytes = 44
     private static let pcmFormat: UInt16 = 1
@@ -23,7 +24,19 @@ public enum PcmWav {
     }
 
     public static func headerMono16(pcmSizeBytes: Int, sampleRateHz: Int) -> Data {
+        header16(pcmSizeBytes: pcmSizeBytes, sampleRateHz: sampleRateHz, channels: 1)
+    }
+
+    /// `pcm` holds `channels` samples per frame, interleaved.
+    public static func encode16(pcm: Data, sampleRateHz: Int, channels: Int) -> Data {
+        var out = header16(pcmSizeBytes: pcm.count, sampleRateHz: sampleRateHz, channels: channels)
+        out.append(pcm)
+        return out
+    }
+
+    public static func header16(pcmSizeBytes: Int, sampleRateHz: Int, channels: Int) -> Data {
         precondition(sampleRateHz > 0, "sampleRateHz must be positive")
+        precondition(channels > 0, "channels must be positive")
         precondition(pcmSizeBytes >= 0, "pcmSizeBytes must be non-negative")
         var out = [UInt8](repeating: 0, count: headerBytes)
         writeAscii(&out, at: 0, "RIFF")
@@ -32,10 +45,10 @@ public enum PcmWav {
         writeAscii(&out, at: 12, "fmt ")
         writeU32Le(&out, at: 16, 16)
         writeU16Le(&out, at: 20, pcmFormat)
-        writeU16Le(&out, at: 22, 1) // channels
+        writeU16Le(&out, at: 22, UInt16(truncatingIfNeeded: channels))
         writeU32Le(&out, at: 24, UInt32(truncatingIfNeeded: sampleRateHz))
-        writeU32Le(&out, at: 28, UInt32(truncatingIfNeeded: sampleRateHz * 2)) // byte rate
-        writeU16Le(&out, at: 32, 2) // block align
+        writeU32Le(&out, at: 28, UInt32(truncatingIfNeeded: sampleRateHz * channels * 2)) // byte rate
+        writeU16Le(&out, at: 32, UInt16(truncatingIfNeeded: channels * 2)) // block align
         writeU16Le(&out, at: 34, 16) // bits per sample
         writeAscii(&out, at: 36, "data")
         writeU32Le(&out, at: 40, UInt32(truncatingIfNeeded: pcmSizeBytes))

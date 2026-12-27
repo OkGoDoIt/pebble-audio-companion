@@ -1,0 +1,8 @@
+{
+  "channel": "control_in",
+  "description": "DUAL_MIC_TEST one byte short of its 16",
+  "expect": "reject",
+  "fields": {},
+  "name": "dual_mic_test_truncated",
+  "size": 15
+}

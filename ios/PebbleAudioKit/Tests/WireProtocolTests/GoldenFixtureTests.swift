@@ -284,6 +284,35 @@ import Testing
                 fields["reason"] = String(v.reasonRaw)
             }
             return fields
+        case let m as DualMicTest:
+            return [
+                "request_token": String(m.requestToken),
+                "operation": String(m.operationRaw),
+                "seconds": String(m.seconds),
+                "clip_id": String(m.clipId),
+                "offset": String(m.offset),
+                "length": String(m.length),
+            ]
+        case let m as DualMicState:
+            return [
+                "phase": String(m.phaseRaw),
+                "detail": String(m.detail),
+                "channels": String(m.channels),
+                "clip_id": String(m.clipId),
+                "sample_rate_hz": String(m.sampleRateHz),
+                "total_bytes": String(m.totalBytes),
+                "crc32": String(m.crc32),
+                "dropped_ms": String(m.droppedMs),
+                "overruns": String(m.overruns),
+                "gain_mdb": String(m.gainMdb),
+                "start_wall_ms": String(m.startWallMs),
+            ]
+        case let m as DualMicAudio:
+            return [
+                "clip_id": String(m.clipId),
+                "offset": String(m.offset),
+                "length": String(m.data.count),
+            ]
         case let m as StreamTime:
             return [
                 "stream_id": String(m.streamId),
