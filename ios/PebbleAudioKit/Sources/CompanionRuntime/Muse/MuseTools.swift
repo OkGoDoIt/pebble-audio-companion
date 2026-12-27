@@ -1262,6 +1262,9 @@ actor MuseTools {
         if latest?.status == .failed, latest?.textString == WatchActionRequest.heartRateOff {
             return ["ok": false, "code": "heart_rate_off", "error": "heart_rate_off: Heart rate monitoring is turned off on the watch. The person can turn it on in the watch's Health settings."]
         }
+        if latest?.status == .failed, latest?.textString == WatchActionRequest.heartRateNoSensor {
+            return ["ok": false, "code": "no_heart_rate_sensor", "error": "no_heart_rate_sensor: This watch has no heart rate sensor, so there are no heart rate readings from it."]
+        }
         var payload: [String: MuseJSON] = [:]
         if latest?.status == .done, let text = latest?.textString {
             let fields = text.split(separator: ",", omittingEmptySubsequences: false)
