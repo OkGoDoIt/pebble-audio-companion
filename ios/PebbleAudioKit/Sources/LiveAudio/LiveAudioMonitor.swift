@@ -108,6 +108,8 @@ public actor LiveAudioMonitor {
     }
 
     private var pending: [Entry] = []
+    /// For tests: how much is waiting to be drawn.
+    var pendingCount: Int { pending.count }
     private var buckets: [Int64: BarAccum] = [:]
     private var activeTask: Task<Void, Never>?
     private var idleTickTask: Task<Void, Never>?
@@ -434,21 +436,21 @@ public actor LiveAudioMonitor {
 
     /// Drops pending entries more than one window behind the newest. By time, not position:
     /// held audio is appended after newer live audio and dated before it.
+    ///
+    /// Only once twice what is ever drawn is waiting, and then down to that, so a batch costs the
+    /// same however much came before it. Going through everything at every batch made a watch's
+    /// held audio, which arrives in a minute and is all inside the window by then, cost the square
+    /// of its length: seventeen minutes of it had iOS stop the app for its CPU use.
     private func trimPending() {
-        guard let newest = pending.map(\.timeMs).max() else { return }
-        let edge = newest - windowMs
-        if pending.contains(where: { $0.timeMs < edge }) {
-            pending.removeAll { $0.timeMs < edge }
-        }
+        guard pending.count > maxActivationCatchUpFrames * 2 else { return }
+        trimActivationBacklog()
     }
 
     private func trimActivationBacklog() {
-        var payloadCount = pending.lazy.filter { $0.payload != nil }.count
-        while payloadCount > maxActivationCatchUpFrames && !pending.isEmpty {
-            if pending.removeFirst().payload != nil {
-                payloadCount -= 1
-            }
+        if let newest = pending.lazy.map(\.timeMs).max() {
+            pending.removeAll { $0.timeMs < newest - windowMs }
         }
+        pending.removeFirst(max(pending.count - maxActivationCatchUpFrames, 0))
     }
 
     /// Drops everything older than one window before NOW.

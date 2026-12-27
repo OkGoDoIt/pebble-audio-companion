@@ -387,3 +387,29 @@ private func frames(_ count: Int, loud: Bool) -> [SegmentFrame] {
         #expect(bars.allSatisfy { $0.timeMs >= clock.nowMs - monitor.windowMs })
     }
 }
+
+/// A watch that was away from the phone sends all it held at once: here an hour in under two minutes.
+@Suite struct LiveAudioMonitorBacklogTests {
+    @Test func anHourArrivingAtOnceDoesNotPileUp() async {
+        let monitor = LiveAudioMonitor(decoder: FakeDecoder(), nowMs: { 10_112_500 })
+        let batch = 8
+        var most = 0
+        for index in 0..<22_500 {
+            let frames = (0..<batch).map { offset -> SegmentFrame in
+                let sequence = index * batch + offset
+                return SegmentFrame(
+                    sequence: UInt32(sequence), sampleIndex: UInt64(sequence) * 320, payload: [1])
+            }
+            await monitor.onFrames(
+                segmentId: "seg", frames: frames, receivedAtMs: 10_000_000 + Int64(index) * 5)
+            most = max(most, await monitor.pendingCount)
+        }
+        #expect(most <= 6_000)
+        // And the newest of it is still there to draw
+        await monitor.setActive(true)
+        for _ in 0..<200 where await monitor.pendingCount > 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        let drawn = await monitor.bars
+        #expect(drawn.last?.state == .recorded)
+        await monitor.setActive(false)
+    }
+}
