@@ -76,6 +76,8 @@ public struct NoopLossNotifier: LossNotifier {
 /// - **quiet** — VAD-suppressed silence is not loss; it never fires (`visibleLossGaps` filter).
 /// - **paused** — while capture intent is not `.active`, missing audio is the user's own choice;
 ///   and the watch's own power-save pause is a pause, not loss, whatever its length.
+/// - **another watch in use** — the sidecar says which part of the gap was another watch's time
+///   (`GapMeta.originOtherWatch`); only what is left of it can be missed audio.
 /// - **open segment (B21)** — a gap in the still-recording segment is deferred, not dropped:
 ///   B21's misfire was flagging an in-progress recording over a blip whose extent was not yet
 ///   settled. Deferred candidates are re-evaluated when the segment closes. The single exception
@@ -174,7 +176,8 @@ public actor LossEventEvaluator {
         // because it chose to save power (stationary mute), which is a pause, never lost audio.
         if reason == .userDisabled || reason == .powerSave { return nil }
 
-        let durationMs = gapDurationMs(gap, frameDurationMs: meta.frameDurationMs)
+        let durationMs =
+            Int64(framesOutsideOtherWatch(gap, in: meta)) * Int64(meta.frameDurationMs)
         let isSpoolOverflow = gap.origin == GapMeta.originWatch && reason == .spoolOverflow
 
         // One bar for every cause: below it, the gap is recorded and drawn but never announced.
@@ -184,6 +187,24 @@ public actor LossEventEvaluator {
             cause: isSpoolOverflow ? .spoolOverflow : .interruption,
             durationMs: durationMs, detectedAtMs: nowMs
         )
+    }
+
+    /// The frames of `gap` that were lost while this watch was the one in use. The record may be
+    /// handed over as the watch sent it, hours of another watch's time and all; the sidecar has
+    /// it split at the hand-over.
+    private func framesOutsideOtherWatch(_ gap: GapMeta, in meta: SegmentMeta) -> UInt64 {
+        let start = UInt64(gap.firstMissingSequence)
+        let end = start + UInt64(gap.missingFrameCount)
+        var cursor = start
+        var lost: UInt64 = 0
+        let elsewhere = meta.gaps.filter { $0.origin == GapMeta.originOtherWatch }
+            .map { (UInt64($0.firstMissingSequence), UInt64($0.firstMissingSequence) + UInt64($0.missingFrameCount)) }
+            .sorted { $0.0 < $1.0 }
+        for (from, to) in elsewhere where to > cursor && from < end {
+            if from > cursor { lost += from - cursor }
+            cursor = min(max(cursor, to), end)
+        }
+        return lost + (end - cursor)
     }
 
     private func isSuppressedByPause() async -> Bool {

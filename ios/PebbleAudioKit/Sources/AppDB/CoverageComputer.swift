@@ -208,6 +208,12 @@ public enum CoverageComputer {
     //   the phone's status card already says "Paused while the watch is saving power"). Drawn as
     //   paused, never as missing: a night on the nightstand is not lost audio, and the 2026-09-29
     //   backup would otherwise have drawn 45 h of it as loss (570 min on 09-22 alone).
+    // - Time another watch was in use paints nothing: this watch was not recording and nobody
+    //   meant it to be. What the day shows for that time is what the other watch says about it,
+    //   and where that is nothing either, it is off, like any other time nothing was worn.
+    //
+    // Two watches over the same minutes need no journal here: recorded audio wins over whatever
+    // the other watch reports about them, whichever one it is.
 
     /// Computes one logical day's coverage. `nowMs` clamps the domain for the current day
     /// ("today so far"); nil renders the full 24 h domain.
@@ -253,8 +259,13 @@ public enum CoverageComputer {
         let domain = domainStart..<domainEnd
 
         var recorded: [Range<Int64>] = []
-        var inferredRecorded: [UInt32: [Range<Int64>]] = [:]
-        var streamInterruptions: [UInt32: [Range<Int64>]] = [:]
+        // A stream id is only unique on the watch that counts it.
+        struct Stream: Hashable {
+            var watchId: String?
+            var streamId: UInt32
+        }
+        var inferredRecorded: [Stream: [Range<Int64>]] = [:]
+        var streamInterruptions: [Stream: [Range<Int64>]] = [:]
         var missing: [Range<Int64>] = []
         var quiet: [Range<Int64>] = []
         var watchPaused: [Range<Int64>] = []
@@ -263,6 +274,7 @@ public enum CoverageComputer {
 
         for input in segments {
             let meta = input.meta
+            let stream = Stream(watchId: meta.watchId, streamId: meta.streamId)
             let frameSamples = UInt64(meta.frameSamples > 0 ? meta.frameSamples : 320)
             func toWall(_ ranges: [Range<UInt64>]) -> [Range<Int64>] {
                 ranges.compactMap { range in
@@ -317,8 +329,13 @@ public enum CoverageComputer {
             let pausedSamples = mergeRanges(pauseGaps.map(samples(of:)))
             watchPaused += toWall(pausedSamples).compactMap(bounded)
             watchPauseRecords += attributed(pauseGaps)
-            streamInterruptions[meta.streamId, default: []] +=
-                toWall(lossSamples + pausedSamples).compactMap(bounded)
+            // Placed and bounded the same way too, and then nothing is drawn: it only keeps the
+            // recording's own extent from claiming the time.
+            let elsewhereSamples = mergeRanges(
+                meta.gaps.filter { $0.missingFrameCount > 0 && classifier.classify($0) == .otherWatch }
+                    .map(samples(of:)))
+            streamInterruptions[stream, default: []] +=
+                toWall(lossSamples + pausedSamples + elsewhereSamples).compactMap(bounded)
 
             // Recorded and quiet are claims about THIS segment's own span, and stay inside it.
             guard let first = meta.firstSampleIndex, let last = meta.lastSampleIndexExclusive,
@@ -326,7 +343,8 @@ public enum CoverageComputer {
             else { continue }
             let extent = first..<last
             // A pause inside the recording is no more quiet than loss is: neither was heard.
-            let lossInExtent = mergeRanges(lossSamples + pausedSamples).compactMap { clip($0, to: extent) }
+            let lossInExtent = mergeRanges(lossSamples + pausedSamples + elsewhereSamples)
+                .compactMap { clip($0, to: extent) }
 
             let recordedSamples: [Range<UInt64>]
             let quietSamples: [Range<UInt64>]
@@ -340,7 +358,7 @@ public enum CoverageComputer {
                 quietSamples = []
             }
             if input.frameSampleRanges == nil {
-                inferredRecorded[meta.streamId, default: []] += toWall(recordedSamples)
+                inferredRecorded[stream, default: []] += toWall(recordedSamples)
             } else {
                 recorded += toWall(recordedSamples)
             }
@@ -433,7 +451,38 @@ public enum CoverageComputer {
     /// `silenceSuppressed` gap is the watch saying "I heard nothing here and did not send it",
     /// which is precisely the calm-quiet case. Every other reason, and any reason we cannot
     /// decode, stays loss — never silently reclassified as quiet.
+    ///
+    /// One watch's silence is not quiet where another watch has audio: something was heard then.
     public static func silenceWindows(_ metas: [SegmentMeta]) -> [Range<Int64>] {
+        guard metas.contains(where: { $0.watchId != nil }) else { return silenceWindows(ofOneWatch: metas) }
+        let byWatch = Dictionary(grouping: metas, by: \.watch)
+        return mergeRanges(
+            byWatch.flatMap { watch, own in
+                let silence = silenceWindows(ofOneWatch: own)
+                guard !silence.isEmpty else { return silence }
+                return subtractRanges(
+                    silence,
+                    subtracting: byWatch.filter { $0.key != watch }
+                        .flatMap { $0.value.flatMap(storedAudioWindows) })
+            })
+    }
+
+    /// Where a recording holds audio, in wall-clock ms: its extent minus every gap record in it,
+    /// placed sample by sample exactly as `computeAttributed` places its recorded time.
+    static func storedAudioWindows(_ meta: SegmentMeta) -> [Range<Int64>] {
+        guard let first = meta.firstSampleIndex, let last = meta.lastSampleIndexExclusive, last > first
+        else { return [] }
+        let frameSamples = UInt64(meta.frameSamples > 0 ? meta.frameSamples : 320)
+        let holes = meta.gaps.map { gap in
+            gap.firstMissingSampleIndex..<(gap.firstMissingSampleIndex + UInt64(gap.missingFrameCount) * frameSamples)
+        }
+        return subtractRanges([first..<last], subtracting: holes).map {
+            ConversationGrouper.wallMs(ofSample: $0.lowerBound, in: meta)
+                ..< ConversationGrouper.wallMs(ofSample: $0.upperBound, in: meta)
+        }
+    }
+
+    private static func silenceWindows(ofOneWatch metas: [SegmentMeta]) -> [Range<Int64>] {
         var windows: [Range<Int64>] = []
         for meta in metas {
             guard let first = meta.firstSampleIndex, let last = meta.lastSampleIndexExclusive,
@@ -442,6 +491,7 @@ public enum CoverageComputer {
             let frameSamples = UInt64(meta.frameSamples > 0 ? meta.frameSamples : 320)
             for gap in meta.gaps {
                 guard gap.origin != GapMeta.originSequenceSkip,
+                    gap.origin != GapMeta.originOtherWatch,
                     let raw = gap.reasonRaw,
                     let reason = UInt8(exactly: raw).flatMap(GapReason.init(rawValue:)),
                     reason.isSilence

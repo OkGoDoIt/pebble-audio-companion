@@ -960,6 +960,14 @@ public struct AppDatabase: Sendable {
                     ON transcription_tasks(state, createdAtMs)
                     """)
         }
+        // Empty until a second watch is used, and read as "the first watch, always".
+        migrator.registerMigration("watch-use-intervals-v1") { db in
+            try WatchUseJournal.installSchema(db)
+        }
+        // What a delete removed, for the copy of it another watch has or may still bring.
+        migrator.registerMigration("deleted-minutes-v1") { db in
+            try DeletedMinutesStore.installSchema(db)
+        }
         try migrator.migrate(writer)
     }
 }
