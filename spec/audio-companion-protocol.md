@@ -520,8 +520,10 @@ half its room or the pending-gap table three quarters, and at once when new opti
 `max_hold_seconds` to 0. The liveness window starts again at each burst: a receiver that sends
 no control message within 15 s of it is presumed gone, as when streaming live. A stop or pause
 (recording switched off on the watch, a user `PAUSE_REQUEST`) sends what is held before
-`STREAM_STOP`, for at most 120 s; audio still unsent then is reported as `STREAM_GAP` overflow
-before the stop, never dropped silently.
+`STREAM_STOP`, however long that takes while
+audio gets through. After 120 s with none accepted it gives up; what is unsent then is reported
+as `STREAM_GAP` overflow before the stop, never dropped silently. (Firmware before this rule gave
+up 120 s after the stop.) A pause that is not the user's keeps the stream and what is unsent.
 
 The watch answers with `ACK` (status ok), or `ERROR` unauthorized if the session is not
 authorized. A message longer than 10 bytes is accepted and its first 10 bytes used; a shorter one

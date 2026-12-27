@@ -1092,7 +1092,9 @@ public actor AudioReceiverSession {
     public func park() async {
         guard authorized, isParked() else { return }
         parkAskedAtMs = clock.nowMs
-        parkAcknowledged = await requestPause()
+        // Never the person's own pause: that one ends the stream, and what two minutes did not
+        // send is dropped with it. This one keeps the stream and everything still in it.
+        parkAcknowledged = await requestPause(reasonRaw: PauseReason.policy.rawValue)
     }
 
     /// Asks again when the first time did not reach the watch, and when it had more to send than
