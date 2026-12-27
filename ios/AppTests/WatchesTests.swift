@@ -138,6 +138,7 @@ struct WatchesTests {
     @Test func aWatchOutOfReachHasNoBattery() {
         #expect(added("a", .notConnected).facts == ["Not connected"])
         #expect(added("a", .charging, battery: 41).facts == ["Charging", "41%"])
+        #expect(added("a", .starting, battery: 64).facts == ["Starting…"])
         #expect(added("a", .ready, battery: nil).facts == ["Ready"])
     }
 

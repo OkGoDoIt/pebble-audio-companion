@@ -1,5 +1,6 @@
 #if DEBUG
 import AppDB
+import Firmware
 import Foundation
 import Observation
 
@@ -64,7 +65,12 @@ final class DemoWatches: WatchesSource {
     static var opensAdding: Bool { argument("-demo.adding") != nil }
     static var askedAtOnce: FoundWatch? { argument("-demo.adding") == "ask" ? foundRound2 : nil }
 
-    func firmware(of id: WatchDisplay.ID) -> String? { "v4.48.0-1595" }
+    /// The first one runs what the rest of the demo says the watch runs.
+    func firmware(of id: WatchDisplay.ID) -> String? {
+        guard id == Self.time2.id, let build = SettingsDataSources.current.watch.firmwareRevision
+        else { return "v4.48.0-1595" }
+        return FirmwareVersion(build)?.label ?? build
+    }
 
     func record(from id: WatchDisplay.ID) {
         guard let next = watches.firstIndex(where: { $0.id == id }) else { return }

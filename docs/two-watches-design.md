@@ -28,8 +28,8 @@ How the app decides which watch records is not here. This is what the person see
 |---|---|---|---|
 | Recording | Recording | `good` | yes |
 | Connected and not recording | Ready | `neutralDot` | yes |
-| Chosen in the app, first audio not here yet | Starting… | `neutralDot` | yes |
-| Background audio turned off on the watch | Background audio off | `neutralDot` | yes |
+| Chosen in the app, first audio not here yet | Starting… | `neutralDot` | on its page |
+| Background audio turned off on the watch | Background audio off | `neutralDot` | on its page |
 | On its charger | Charging | `neutralDot` | yes |
 | No link | Not connected | `neutralDot` | never: an old number reads as a current one |
 
