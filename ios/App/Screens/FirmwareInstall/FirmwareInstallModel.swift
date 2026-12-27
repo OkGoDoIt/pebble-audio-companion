@@ -15,6 +15,8 @@ import Observation
 final class FirmwareInstallModel {
     /// What the screen is showing.
     enum Stage: Equatable {
+        /// The watch has not said which one it is, so there is no build to offer it yet.
+        case askingWatch
         /// Nothing sent yet: the reasons and the button.
         case offer
         /// The iOS menu is up and nothing has been sent before.
@@ -51,12 +53,13 @@ final class FirmwareInstallModel {
 
     var stage: Stage {
         if hasSent { return .waiting }
+        if firmware.availability == .watchUnknown { return .askingWatch }
         return showMenu ? .choosing : .offer
     }
 
-    /// The build this flow installs: the newest published one, whatever the watch was thought
-    /// to run. A watch without the audio service needs it even when this app remembers handing
-    /// the same build over before — an official update has replaced it since.
+    /// The build this flow installs: the newest published one for this watch, whatever it was
+    /// thought to run. A watch without the audio service needs it even when this app remembers
+    /// handing the same build over before — an official update has replaced it since.
     var release: FirmwareRelease? { firmware.availability?.release }
 
     var isChecking: Bool {
@@ -78,6 +81,14 @@ final class FirmwareInstallModel {
     }
 
     func checkAgain() async { await firmware.refresh() }
+
+    /// The answer was wrong, which the Pebble app would never say: back to the question.
+    func changeWatch() {
+        hasSent = false
+        sentElsewhere = false
+        savedToFiles = false
+        firmware.chooseWatch(nil)
+    }
 
     /// Install Firmware / Send to Pebble Again: the menu, once the file is verified.
     func install() { obtainFile(then: .menu) }

@@ -47,7 +47,7 @@ final class PreviewTodayData {
 
     // MARK: Sample content (artboard-exact)
 
-    private static let deviceName = "Pebble Time 2"
+    private static let deviceName = "Pebble 4F21"
 
     private static let recapDetail = RecapDetailDisplay(
         id: "day-2026-08-30",

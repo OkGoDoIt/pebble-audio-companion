@@ -22,7 +22,7 @@ import StatusUI
 ///   "totalRecordedMs": 5400000,
 ///   "totalMissingMs": 0,
 ///   "headline": "Recording",
-///   "detail": "Pebble Time 2 · connected",
+///   "detail": "Pebble 4F21 · connected",
 ///   "dot": "active",               // neutral | info | active | attention | problem | consent
 ///   "isRecording": true,
 ///   // --- v2 ---

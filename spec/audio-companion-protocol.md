@@ -29,6 +29,17 @@ Pebble base UUID).
 - Messages are never fragmented across writes/notifications. A message must fit in
   (ATT_MTU − 3) bytes; senders size `STREAM_DATA` batches accordingly.
 
+The standard Device Information Service (`180A`) says which watch and which build this is:
+
+| Item | UUID | Value |
+|---|---|---|
+| Firmware Revision String | `2A26` | the exact build, e.g. `v4.48.0-1700-g1a2b3c4d5` |
+| Hardware Revision String | `2A27` | the board, spelled like the `hwrev` of its firmware file: `obelix_pvt` (Pebble Time 2) or `getafix_dvt2` (Pebble Round 2) |
+
+`2A27` is empty on official firmware, which says nothing about the watch, and on audio builds from
+before the Round 2, which were all for the Time 2. So on a watch that offers the audio service an
+empty value means `obelix_pvt`, unless the watch has said otherwise before.
+
 ## 2. Encoding Rules
 
 - All multi-byte integers are **little-endian**.

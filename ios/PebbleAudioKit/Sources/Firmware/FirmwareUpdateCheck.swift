@@ -38,6 +38,9 @@ public enum FirmwareAvailability: Sendable, Equatable {
     case notConfigured
     /// The feed loaded and lists nothing this watch could take.
     case noReleases
+    /// There is firmware, but nothing says which watch this is. No release comes with it: the
+    /// person has to name the watch first.
+    case watchUnknown
     /// A release exists and nothing is known about what is installed, so the app cannot say
     /// whether it is an update. The person decides — they know what they last flashed.
     case available(FirmwareRelease)
@@ -52,7 +55,7 @@ public enum FirmwareAvailability: Sendable, Equatable {
     /// The release this state is about, when there is one.
     public var release: FirmwareRelease? {
         switch self {
-        case .notConfigured, .noReleases: return nil
+        case .notConfigured, .noReleases, .watchUnknown: return nil
         case .available(let r): return r
         case .update(let r, _): return r
         case .upToDate(let r, _): return r
@@ -78,24 +81,25 @@ public enum FirmwareUpdateCheck {
 
     /// - Parameters:
     ///   - feed: what the publisher lists.
-    ///   - board: the watch's board when it is known. **It never is today** — the audio-companion
-    ///     service carries no hardware identifier (`InfoSnapshot` has none), so this is nil in
-    ///     the shipping app and no board filtering happens. That is survivable because the
-    ///     official Pebble app performs the real hardware gate before it writes anything:
-    ///     `FirmwareUpdater.performSafetyChecks` throws `SafetyCheckFailed` on
-    ///     `watchPlatform != firmware.hwRev`. This app's job is to state the board it is offering,
-    ///     not to be the last line of defence.
+    ///   - hardware: the watch's own hardware, down to the revision, and the only thing that
+    ///     makes a build a candidate. Nil answers `.watchUnknown`, never a build: the official
+    ///     Pebble app would refuse another board's (`FirmwareUpdater.performSafetyChecks` throws
+    ///     on `watchPlatform != firmware.hwRev`), but it does so without a word, which leaves
+    ///     someone waiting for an install that is not coming.
     ///   - installed: what is believed to be on the watch, or nil.
     ///   - includePrereleases: off by default; a prerelease is never offered unless asked for.
     public static func evaluate(
         feed: FirmwareFeed,
-        board: FirmwareBoard? = nil,
+        hardware: FirmwareHardware?,
         installed: FirmwareVersion? = nil,
         includePrereleases: Bool = false
     ) -> FirmwareAvailability {
-        let candidates = feed.releases
-            .filter { includePrereleases || !$0.prerelease }
-            .filter { board == nil || $0.board == board }
+        let published = feed.releases.filter { includePrereleases || !$0.prerelease }
+        guard let hardware else {
+            // With nothing published there is nothing the answer would change.
+            return published.contains { $0.hardware != nil } ? .watchUnknown : .noReleases
+        }
+        let candidates = published.filter { $0.hardware == hardware }
         guard let latest = newest(of: candidates) else { return .noReleases }
         guard let installed else { return .available(latest) }
 

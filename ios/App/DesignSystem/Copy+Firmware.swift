@@ -31,6 +31,9 @@ extension Copy {
         static let updateWatch = "Update Watch"
         static func updateAvailable(_ version: String) -> String { "\(version) is available." }
         static let downloadingUpdate = "Downloading…"
+        /// The same place in the list, for a watch that has not said which one it is.
+        static let chooseWatch = "Choose Your Watch"
+        static let chooseWatchLine = "Each watch has its own firmware updates."
 
         /// The row's trailing value. Only ever set when there is genuinely an update — the row
         /// stays quiet otherwise rather than reporting "Up to date" at someone who did not ask.
@@ -74,7 +77,8 @@ extension Copy {
             ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         }
 
-        static let noReleases = "No builds published yet."
+        /// True whether nothing is published at all or only another watch's firmware is.
+        static let noReleases = "There’s no firmware for your watch yet."
         static let upToDate = "You already have the newest build."
         static let installedIsNewer = "Your watch is on a newer build than the one published."
         /// Shown under an offer when nothing is known about the watch — the reason there is no

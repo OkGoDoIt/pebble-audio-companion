@@ -81,9 +81,13 @@ public enum FirmwareDownloadState: Sendable, Equatable {
 public final class FirmwareUpdateModel {
     public private(set) var check: FirmwareCheckState = .idle
     public private(set) var download: FirmwareDownloadState = .idle
-    /// What this app last handed to the Pebble app, if anything.
+    /// What this app last handed to the Pebble app for this watch, if anything.
     public private(set) var lastHandoff: FirmwareHandoff?
-    /// Entries in the last feed this app could not read and dropped.
+    /// Whether the watch is known only because its owner said which one it is, and so could have
+    /// been mistaken. A watch that names itself later settles it.
+    public private(set) var isHardwareAnswered = false
+    /// Entries in the last feed that might have been for this watch, and that this app could not
+    /// read and dropped.
     ///
     /// Surfaced rather than swallowed: dropping a release with a bad digest is the right call,
     /// but doing it silently would show someone a short list of builds and let them conclude
@@ -99,10 +103,15 @@ public final class FirmwareUpdateModel {
     @ObservationIgnored private let staging: FirmwareStagingArea
     @ObservationIgnored private let handoffLog: any FirmwareHandoffLogging
     @ObservationIgnored private let cache: FirmwareFeedCache?
-    /// The watch's own reported build, nil until the watch has been read. Supplied by the app
-    /// layer (`SettingsDataSources.current.watch.firmwareRevision`), which reads it off the
-    /// watch's Device Information Service.
-    @ObservationIgnored private let watchReportedVersion: @MainActor () -> String?
+    /// The watch everything here is about. Supplied by the app layer
+    /// (`SettingsDataSources.current.watch.identity`).
+    @ObservationIgnored private let currentWatch: @MainActor () -> ConnectedWatchIdentity
+    /// The answer for a watch the app cannot tell from others yet. There is nothing to remember
+    /// it by, so it lasts as long as this model.
+    @ObservationIgnored private var answerForUnnamedWatch: FirmwareHardware?
+    /// The build last asked for, and the watch it was for. What leaves this app is that file,
+    /// whichever watch has connected by the time the person has picked where it goes.
+    @ObservationIgnored private var requested: (release: FirmwareRelease, watch: ConnectedWatchIdentity)?
     /// The feed the current answer was decided from, kept so `reevaluate()` can decide again
     /// when what is known about the watch changes, without another fetch.
     @ObservationIgnored private var lastFeed: FirmwareFeed?
@@ -117,7 +126,7 @@ public final class FirmwareUpdateModel {
         staging: FirmwareStagingArea = FirmwareStagingArea(),
         handoffLog: any FirmwareHandoffLogging = UserDefaultsFirmwareHandoffLog(),
         cache: FirmwareFeedCache? = FirmwareFeedCache(),
-        watchReportedVersion: @escaping @MainActor () -> String? = { nil }
+        watch: @escaping @MainActor () -> ConnectedWatchIdentity = { ConnectedWatchIdentity() }
     ) {
         self.source = source
         let cachingClient = cache.map { CachingFirmwareFeedClient(cache: $0) }
@@ -126,12 +135,49 @@ public final class FirmwareUpdateModel {
         self.staging = staging
         self.handoffLog = handoffLog
         self.cache = cache
-        self.watchReportedVersion = watchReportedVersion
-        self.lastHandoff = handoffLog.last
+        self.currentWatch = watch
         if source == nil { check = .loaded(.notConfigured, checkedAt: Date(), fromCache: false) }
+        readWatch()
     }
 
     public var isConfigured: Bool { source != nil }
+
+    // MARK: The watch
+
+    /// The watch, with its owner's answer standing in where it has not named itself.
+    private var watch: ConnectedWatchIdentity {
+        var watch = currentWatch()
+        if watch.hardware == nil { watch.rememberedHardware = answer(for: watch)?.hwrev }
+        return watch
+    }
+
+    private func answer(for watch: ConnectedWatchIdentity) -> FirmwareHardware? {
+        watch.watchId == nil ? answerForUnnamedWatch : handoffLog.answer(for: watch)
+    }
+
+    /// The person's answer to "Which watch do you have?". Nil asks again.
+    public func chooseWatch(_ hardware: FirmwareHardware?) {
+        let watch = currentWatch()
+        // What was sent on another answer was another watch's file, which the Pebble app refused.
+        // Both watches' builds carry the same version, so remembering it would call this watch
+        // up to date.
+        if let before = answer(for: watch), before != hardware { handoffLog.forget(for: self.watch) }
+        if watch.watchId == nil {
+            answerForUnnamedWatch = hardware
+        } else {
+            handoffLog.setAnswer(hardware, for: watch)
+        }
+        reevaluate()
+    }
+
+    /// Takes in what is remembered about the watch as it stands now. Writes only what changed:
+    /// a screen watching this model must not be redrawn by its own question.
+    private func readWatch() {
+        let answered = currentWatch().hardware == nil && watch.hardware != nil
+        if answered != isHardwareAnswered { isHardwareAnswered = answered }
+        let handoff = handoffLog.last(for: watch)
+        if handoff != lastHandoff { lastHandoff = handoff }
+    }
 
     /// What this app believes is on the watch, and why.
     ///
@@ -139,7 +185,7 @@ public final class FirmwareUpdateModel {
     /// Information Service. The fallback is this app's memory of what it handed over, which is a
     /// much weaker claim and is labelled as one everywhere.
     public var known: KnownFirmware? {
-        if let reported = watchReportedVersion(), let version = FirmwareVersion(reported) {
+        if let reported = currentWatch().firmwareRevision, let version = FirmwareVersion(reported) {
             return KnownFirmware(version: version, source: .watchReported)
         }
         return lastHandoff?.known
@@ -164,17 +210,13 @@ public final class FirmwareUpdateModel {
         check = .checking
         do {
             let feed = try await fetcher.fetch(from: source)
-            feedRejectedCount = feed.rejectedCount
-            lastFeed = feed
-            check = .loaded(evaluate(feed), checkedAt: Date(), fromCache: false)
+            load(feed, checkedAt: Date(), fromCache: false)
         } catch {
             // Offline is not the same as "there is no firmware". If a feed was read before, show
             // that one, stamped with when it was read, rather than an error the person cannot
             // act on.
             if let entry = cache?.load(sourceURL: source) {
-                feedRejectedCount = entry.feed.rejectedCount
-                lastFeed = entry.feed
-                check = .loaded(evaluate(entry.feed), checkedAt: entry.fetchedAt, fromCache: true)
+                load(entry.feed, checkedAt: entry.fetchedAt, fromCache: true)
             } else {
                 feedRejectedCount = 0
                 check = .failed(FirmwareFailure(error))
@@ -182,18 +224,38 @@ public final class FirmwareUpdateModel {
         }
     }
 
-    private func evaluate(_ feed: FirmwareFeed) -> FirmwareAvailability {
-        FirmwareUpdateCheck.evaluate(feed: feed, board: nil, installed: known?.version)
+    private func load(_ feed: FirmwareFeed, checkedAt: Date, fromCache: Bool) {
+        lastFeed = feed
+        readWatch()
+        let watch = watch
+        let rejected = feed.rejectedCount(for: watch.hardware)
+        if rejected != feedRejectedCount { feedRejectedCount = rejected }
+        let decided = FirmwareUpdateCheck.evaluate(
+            feed: feed, hardware: watch.hardware, installed: known?.version
+        )
+        let next = FirmwareCheckState.loaded(decided, checkedAt: checkedAt, fromCache: fromCache)
+        if next != check { check = next }
+        dropDownloadForAnotherRelease()
     }
 
-    /// Decides again against the feed already read. For when the watch reports its build after
-    /// the feed arrived — the usual order on a fresh connection — or reports a new one after a
-    /// flash. A no-op until a feed has been read.
+    /// Decides again against the feed already read. For when the watch reports its build or its
+    /// hardware after the feed arrived — the usual order on a fresh connection — reports a new
+    /// build after a flash, or is not the same watch any more. Without a feed only what is
+    /// remembered about the watch changes.
     public func reevaluate() {
-        guard let lastFeed, case .loaded(_, let checkedAt, let fromCache) = check else { return }
-        let decided = evaluate(lastFeed)
-        guard decided != availability else { return }
-        check = .loaded(decided, checkedAt: checkedAt, fromCache: fromCache)
+        guard let lastFeed, case .loaded(_, let checkedAt, let fromCache) = check else {
+            readWatch()
+            return
+        }
+        load(lastFeed, checkedAt: checkedAt, fromCache: fromCache)
+    }
+
+    /// A file fetched for one watch must not be what the next one is sent. The verified file
+    /// stays on disk under its own name, so coming back to that watch does not fetch it again.
+    private func dropDownloadForAnotherRelease() {
+        guard download != .idle, let requested, requested.release.id != availability?.release?.id
+        else { return }
+        cancelDownload()
     }
 
     // MARK: Downloading
@@ -202,6 +264,7 @@ public final class FirmwareUpdateModel {
     /// second, explicit action.
     public func startDownload() {
         guard let release = availability?.release, downloadTask == nil else { return }
+        requested = (release, watch)
         // A verified copy from an earlier visit is still verified: `FirmwareStagingArea`'s
         // invariant is that nothing unverified is ever left there.
         if let existing = staging.existingDownload(for: release) {
@@ -276,16 +339,15 @@ public final class FirmwareUpdateModel {
     /// file is kept: iOS copies it into the receiving app, and deleting it here would break a
     /// retry when the watch was out of range.
     public func recordHandoff(
-        of release: FirmwareRelease,
         at date: Date = Date(),
         destination: FirmwareHandoffDestination = .openedInApp,
         openedIn: String? = nil
     ) {
+        guard let requested else { return }
         let handoff = FirmwareHandoff(
-            release: release, at: date, destination: destination, openedIn: openedIn
+            release: requested.release, at: date, destination: destination, openedIn: openedIn
         )
-        handoffLog.record(handoff)
-        lastHandoff = handoff
+        handoffLog.record(handoff, for: requested.watch)
         // Re-decide against the new belief, so the screen stops offering what was just sent.
         // A Files export forms no belief (`FirmwareHandoff.known`), so it correctly leaves the
         // offer standing — and so does a watch that is still reporting the old build, because
@@ -296,7 +358,7 @@ public final class FirmwareUpdateModel {
     /// Drops the memory of the last hand-off — for when it is wrong (the install was cancelled,
     /// or the watch was flashed from a Mac instead).
     public func forgetHandoff() {
-        handoffLog.forget()
-        lastHandoff = nil
+        handoffLog.forget(for: watch)
+        reevaluate()
     }
 }

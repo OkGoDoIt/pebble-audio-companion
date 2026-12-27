@@ -67,7 +67,7 @@ enum Copy {
     enum Status {
         // green dot · no action (live minute renders below on Today)
         static let recording = "Recording"
-        /// Today status card sub-line: "Pebble Time 2 · connected".
+        /// Today status card sub-line: "Pebble 4F21 · connected".
         static func connected(device: String) -> String { "\(device) · connected" }
         /// Same line before the watch's advertised name has arrived. Says only what is known
         /// rather than naming a device we cannot name (the card used to render the constant
@@ -165,7 +165,8 @@ enum Copy {
         /// The prerequisite, and that setup takes care of it: the firmware step installs it when
         /// the watch turns out not to have it.
         static let connectFootnote =
-            "Works with Pebble Time 2. Setup installs the audio firmware if your watch needs it."
+            "Works with Pebble Time 2 and Pebble Round 2. Setup installs the audio firmware if "
+            + "your watch needs it."
         /// The firmware step's back bar names the step it returns to (B15).
         static let firmwareBack = "Connect"
 
