@@ -12,8 +12,11 @@ import WireProtocol
     private let w2 = TwoWatchPhone.w2
 
     /// A phone whose one watch records, asking a second one that is in reach and says this.
-    private func asking(verdict: AuthStatus?) async throws -> TwoWatchPhone {
+    private func asking(
+        verdict: AuthStatus?, prepare: (TwoWatchPhone) -> Void = { _ in }
+    ) async throws -> TwoWatchPhone {
         let phone = try TwoWatchPhone(watches: 1)
+        prepare(phone)
         await phone.watches.start()
         phone.watch(.first).comesIntoReach()
         await phone.pass(2_000)
@@ -54,6 +57,55 @@ import WireProtocol
         await phone.watches.stopLooking()
         #expect(phone.watches.adding.value == .notAdding)
         #expect(phone.watches.list.value.count == 2)
+    }
+
+    /// The one in use has the firmware its owner loaded before any of this: it knows nothing of
+    /// presence, and does not say which board it is.
+    @Test("a watch on older firmware records on while a newer one is added, refused, used, and removed",
+        arguments: [AuthStatus.ok, .invalid, .deniedMismatch])
+    func besideOlderFirmware(verdict: AuthStatus) async throws {
+        let phone = try await asking(verdict: verdict) { phone in
+            var older = WatchHardware()
+            older.note(revision: "")
+            phone.links.link(.first).watchHardware.value = older
+            phone.links.link(.first).infoBytes = FakeAudioGattLink.defaultInfo(watchCapabilities: 0x1FF).encode()
+            var newer = WatchHardware()
+            newer.note(revision: "getafix_dvt2")
+            phone.links.link(w2).watchHardware.value = newer
+            phone.links.link(w2).infoBytes = FakeAudioGattLink.defaultInfo(watchCapabilities: 0x5FF).encode()
+        }
+        let (first, second) = (phone.watch(.first), phone.watch(w2))
+        #expect(phone.watches.face.watch.value.hardware.revision == "obelix_pvt")
+        if verdict == .ok {
+            #expect(phone.watches.adding.value == .added(w2))
+            await phone.watches.stopLooking()
+            await phone.watches.record(from: w2)
+            await phone.pass(1_000)
+            second.sends(8)
+            await phone.pass(20_000)
+            #expect(phone.watches.face.watch.value.hardware.revision == "getafix_dvt2")
+            #expect(second.isRecording && !first.isRecording)
+            await phone.watches.record(from: .first)
+            await phone.pass(1_000)
+            first.sends(8)
+            await phone.pass(20_000)
+            #expect(first.isRecording && !second.isRecording)
+            async let removed: Void = phone.watches.remove(w2)
+            await phone.pass(2_000)
+            await removed
+            #expect(phone.registry.watches.value.map(\.id) == [.first])
+        } else {
+            expectNothingLeft(of: phone)
+        }
+        let before = await phone.stored(.first)
+        first.sends(8)
+        await phone.pass(2_000)
+        #expect(await phone.stored(.first) == before + 8)
+        #expect(phone.watches.face.watch.value.hardware.revision == "obelix_pvt")
+        #expect(first.link.linkState.value == .ready)
+        #expect(first.link.resyncCount == 0)
+        #expect(first.count(of: AuthRequest.self) == 1, "never disconnected, never asked again")
+        #expect((first.requests + second.requests).allSatisfy { !($0 is PresenceRequest) })
     }
 
     @Test("a no on the watch ends it")
