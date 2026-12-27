@@ -178,6 +178,7 @@ def moment_mark(mark_id, flags, stream_id, sample_index, wall_ms) -> bytes:
 # Receiver options, watch statistics and stream time (Sections 4.7-4.9)
 RECEIVER_OPTIONS_FEATURE_WATCH_STATS = 0x1
 RECEIVER_OPTIONS_FEATURE_STREAM_TIME = 0x2
+RECEIVER_OPTIONS_FEATURE_SECOND_MIC = 1 << 2
 
 
 def receiver_options(token, features, max_hold_seconds) -> bytes:
@@ -450,6 +451,15 @@ def frame_payload(seq: int, length: int) -> bytes:
         state = (state * 1103515245 + 12345) & 0xFFFFFFFF
         out.append((state >> 16) & 0xFF)
     return bytes(out)
+
+
+def speex_frame(fill: int) -> bytes:
+    """The shape of a 16.8 kbps wideband Speex frame: its mode bits, narrowband mode 5 (300 bits)
+    and wideband mode 1 (36 bits), over filler. Not decodable audio."""
+    bits = [fill >> (i % 8) & 1 for i in range(336)]
+    bits[0:5] = [0, 0, 1, 0, 1]
+    bits[300:304] = [1, 0, 0, 1]
+    return bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, 336, 8))
 
 
 def stream_data(stream_id, first_sequence, first_sample_index, frames, flags=0) -> bytes:
@@ -1234,6 +1244,19 @@ def build_fixtures():
         "Receiver understands STREAM_TIME and lets the watch hold audio for up to five minutes",
     )
     add(
+        "receiver_options_second_mic",
+        receiver_options(
+            0x33,
+            RECEIVER_OPTIONS_FEATURE_WATCH_STATS | RECEIVER_OPTIONS_FEATURE_STREAM_TIME
+            | RECEIVER_OPTIONS_FEATURE_SECOND_MIC,
+            300,
+        ),
+        "control_in",
+        "parse",
+        {"request_token": 0x33, "features": 0x7, "max_hold_seconds": 300},
+        "Receiver also asks for the second microphone",
+    )
+    add(
         "receiver_options_truncated",
         receiver_options(
             0x32,
@@ -1469,6 +1492,18 @@ def build_fixtures():
         {"stream_id": 0x5EED0001, "first_sequence": 800, "first_sample_index": 256_000,
          "frame_count": 8, "frame_lengths": [22 + i for i in range(8)]},
         "Typical MTU-sized batch of 8 variable-length frames",
+    )
+    add(
+        "stream_data_second_mic",
+        stream_data(
+            0x5EED0001, 1600, 512_000,
+            [speex_frame(1) + speex_frame(2), speex_frame(3)],
+        ),
+        "data",
+        "parse",
+        {"stream_id": 0x5EED0001, "first_sequence": 1600, "first_sample_index": 512_000,
+         "frame_count": 2, "frame_lengths": [84, 42]},
+        "Two frames at 16.8 kbps: the first carries both microphones, the second one alone",
     )
     add(
         "ptt_audio_2frames",

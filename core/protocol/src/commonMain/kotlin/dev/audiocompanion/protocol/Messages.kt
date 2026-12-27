@@ -898,6 +898,11 @@ data class ReceiverOptions(
         const val FEATURE_WATCH_STATS: UInt = 1u
         /** The receiver places audio by STREAM_TIME; the watch may only hold audio for it. */
         const val FEATURE_STREAM_TIME: UInt = 2u
+        /**
+         * Record the second microphone too (Section 5.1). This app's Kotlin side never asks: it
+         * would have to tell the two Speex frames of an entry apart.
+         */
+        const val FEATURE_SECOND_MIC: UInt = 4u
     }
 }
 

@@ -1712,6 +1712,14 @@ public actor AudioReceiverSession {
     private enum HoldStall { case keepalive, verify }
     private var holdStallsNoted: Set<HoldStall> = []
 
+    /// Both microphones are recorded whenever the watch can: the first is what the app plays and
+    /// transcribes, and the second is stored beside it.
+    private var receiverFeatures: UInt32 {
+        let secondMic = (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilitySecondMic != 0
+        return ReceiverOptions.featureWatchStats | ReceiverOptions.featureStreamTime
+            | (secondMic ? ReceiverOptions.featureSecondMic : 0)
+    }
+
     private var watchOffersReceiverOptions: Bool {
         (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilityReceiverOptions != 0
     }
@@ -1755,8 +1763,7 @@ public actor AudioReceiverSession {
         watchShowsHolding = nil
         log("hold \(seconds) s: \(hold.reason)")
         let acknowledged = await sendReceiverOptions(
-            features: ReceiverOptions.featureWatchStats | ReceiverOptions.featureStreamTime,
-            maxHoldSeconds: seconds)
+            features: receiverFeatures, maxHoldSeconds: seconds)
         applyAcknowledgedHold(acknowledged ? seconds : 0)
     }
 
@@ -1978,6 +1985,7 @@ public actor AudioReceiverSession {
             ("trial_verified_kib", String(v.memoryTrialVerifiedKib)),
             ("trial_bad_words", String(v.memoryTrialBadWords)),
             ("battery", String(v.batteryPercent)),
+            ("both_mics", on(WatchStats.flagSecondMic) ? "1" : "0"),
         ]
         return "watch stats v1 " + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
     }
@@ -2498,12 +2506,14 @@ public actor AudioReceiverSession {
         func frames() -> [SegmentFrame] {
             var frames: [SegmentFrame] = []
             frames.reserveCapacity(message.frameCount)
-            for (index, payload) in message.frames.enumerated() {
+            for (index, entry) in message.frames.enumerated() {
+                let (first, second) = SpeexFramePair.split(entry)
                 frames.append(
                     SegmentFrame(
                         sequence: message.sequenceOf(index),
                         sampleIndex: message.sampleIndexOf(index, frameSamples: ctx.start.frameSamples),
-                        payload: payload
+                        payload: first,
+                        secondPayload: second
                     )
                 )
             }

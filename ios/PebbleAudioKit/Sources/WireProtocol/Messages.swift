@@ -1512,6 +1512,9 @@ public struct ReceiverOptions: ControlInMessage, Equatable {
     /// The receiver understands STREAM_TIME and places audio by it; the watch may only hold
     /// audio for a receiver that sets this.
     public static let featureStreamTime: UInt32 = 1 << 1
+    /// Record the second microphone too (Section 5.1). Only for a watch that sets
+    /// `capabilitySecondMic`; it goes on while this receiver is out of reach.
+    public static let featureSecondMic: UInt32 = 1 << 2
 
     public let requestToken: Int
     public let features: UInt32
@@ -1545,6 +1548,8 @@ public struct WatchStats: ControlOutMessage, Equatable {
     public static let flagCapturing: UInt16 = 1 << 3
     public static let flagHolding: UInt16 = 1 << 4
     public static let flagMemoryTrialOn: UInt16 = 1 << 5
+    /// The microphone is capturing both microphones.
+    public static let flagSecondMic: UInt16 = 1 << 6
 
     public let statsVersion: Int
     /// The message as received, msg_id included (for a decoded message, every byte the watch

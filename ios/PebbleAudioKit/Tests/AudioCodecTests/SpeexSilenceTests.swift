@@ -1,6 +1,7 @@
 import AudioCodec
 import Foundation
 import Testing
+import WireProtocol
 
 /// The frame that replaces deleted audio has to be a frame the watch itself could have sent:
 /// the decoder takes it, a run of them decodes to silence, and the real audio on either side
@@ -75,8 +76,18 @@ import Testing
         #expect(old.count == new.count)
         #expect(new.contains { $0 != 0 })
 
+        // The encoder's own frames say how long they are: one is never taken for two, two always
+        // come apart, and a decoder handed both hears the first.
+        for (one, other) in zip(frames + (try fixtureFrames()), frames + frames) {
+            #expect(SpeexFramePair.split([UInt8](one)).second.isEmpty)
+            let both = SpeexFramePair.split([UInt8](one + other))
+            #expect(both.first == [UInt8](one) && both.second == [UInt8](other))
+        }
+        #expect(try SpeexFrameDecoder().decodeAll(frames: frames.map { $0 + frames[0] }) == new)
+
         let silence = try SpeexSilence.frame(bitRateBps: 16_800)
         #expect(silence.count == 42)
+        #expect(SpeexFramePair.split(silence).second.isEmpty)
         for index in 10..<30 { frames[index] = Data(silence) }
         let silenced = try SpeexFrameDecoder().decodeAll(frames: frames)
         #expect(silenced[(15 * 640)..<(30 * 640)].allSatisfy { $0 == 0 })

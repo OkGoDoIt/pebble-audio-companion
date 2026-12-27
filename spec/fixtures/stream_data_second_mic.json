@@ -1,0 +1,17 @@
+{
+  "channel": "data",
+  "description": "Two frames at 16.8 kbps: the first carries both microphones, the second one alone",
+  "expect": "parse",
+  "fields": {
+    "first_sample_index": 512000,
+    "first_sequence": 1600,
+    "frame_count": 2,
+    "frame_lengths": [
+      84,
+      42
+    ],
+    "stream_id": 1592590337
+  },
+  "name": "stream_data_second_mic",
+  "size": 150
+}

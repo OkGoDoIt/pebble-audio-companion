@@ -10,12 +10,18 @@ import WireProtocol
 public struct SegmentFrame: Sendable, Equatable {
     public let sequence: UInt32
     public let sampleIndex: UInt64
+    /// The recording: the first microphone's Speex frame.
     public let payload: [UInt8]
+    /// The second microphone's Speex frame for the same 20 ms; empty when the watch sent one.
+    public let secondPayload: [UInt8]
 
-    public init(sequence: UInt32, sampleIndex: UInt64, payload: [UInt8]) {
+    public init(
+        sequence: UInt32, sampleIndex: UInt64, payload: [UInt8], secondPayload: [UInt8] = []
+    ) {
         self.sequence = sequence
         self.sampleIndex = sampleIndex
         self.payload = payload
+        self.secondPayload = secondPayload
     }
 }
 

@@ -504,8 +504,9 @@ never sends `RECEIVER_OPTIONS` behaves exactly as before, whichever side is olde
 
 `features` bit0 (`0x1`, `WATCH_STATS`): send this receiver `WATCH_STATS`. Bit1 (`0x2`,
 `STREAM_TIME`): the receiver understands `STREAM_TIME` and places audio by it; the watch may only
-hold audio for a receiver that sets this bit. Other bits are reserved: senders write 0, the watch
-ignores them.
+hold audio for a receiver that sets this bit. Bit2 (`0x4`, `SECOND_MIC`): record the second
+microphone too (Section 5.1); set only for a watch whose `watch_capabilities` has bit 10. Other
+bits are reserved: senders write 0, the watch ignores them.
 
 `max_hold_seconds`: 0 means send audio as it is captured (the default for a session that never
 sends this message). Above 0, the watch may hold audio for up to that many seconds before sending
@@ -569,7 +570,8 @@ only to a session that set `features` bit0.
 
 `flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
 after a fault restart; bit3 microphone capturing for the recording; bit4 held delivery is in
-effect (holding, or a burst between holds); bit5 memory trial switched on. Other bits reserved.
+effect (holding, or a burst between holds); bit5 memory trial switched on; bit6 the microphone is
+capturing both microphones (Section 5.1). Other bits reserved.
 
 `reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
 began. Receivers log unknown values as numbers.
@@ -746,6 +748,34 @@ sequence `first_sequence + i` and sample index `first_sample_index + i * frame_s
 Sequence semantics: `sequence` increments per encoded frame within a stream, starting at 0.
 `sample_index` is the cumulative count of 16 kHz samples since stream start, advancing by
 `frame_samples` per delivered frame and by the estimated missed sample count across gaps.
+
+### 5.1 The second microphone
+
+Info `watch_capabilities` bit 10 (`0x00000400`, `SECOND_MIC`): the watch can record its second
+microphone beside the first, for a receiver that sets `RECEIVER_OPTIONS` `features` bit2. The watch
+keeps doing so while that receiver is out of reach, until options without the bit or a forgotten
+receiver end it. Turning it on or off while recording restarts the microphone, which the stream
+reports as a `STREAM_GAP` (mic conflict) for as long as it took.
+
+A frame entry then carries both: the first microphone's Speex frame, padded to a whole byte as
+always, followed directly by the second's. `length` is that of the two together. They cover the
+same 20 ms, under one sequence number and one sample index, so gaps, resends and checkpoints always
+apply to both. The first is the recording, the microphone every other stream carries; the second is
+extra. `STREAM_START` does not change (`channels` stays 1).
+
+Any frame may carry the first alone, and a receiver decides frame by frame. The watch leaves the
+second out while its spool is on the heap or past 60 % full, and while it is too busy to encode
+both. Quiet is judged on the first microphone and skips both.
+
+A Speex wideband frame states its own size, which is how the two are told apart. From its first
+bit, most significant first: one 0 bit, then 4 bits of narrowband mode; the narrowband part is
+43, 119, 160, 220, 300, 364, 492 or 79 bits for modes 1 to 8, those 5 included. Then one 1 bit and
+3 bits of wideband mode; the wideband part is 4, 36, 112, 192 or 352 bits for modes 0 to 4, those 4
+included. The frame is the two parts, rounded up to a whole byte: 42 bytes at 16.8 kbps, 25 at
+9.8 kbps. The entry holds a second frame only when a whole one, by the same rule, fills the rest
+exactly. Anything else after the first frame is not a second one, and the entry is the first's.
+
+A receiver that only decodes the first Speex frame of an entry hears the first microphone.
 
 ## 6. Authorization And Session Flow
 

@@ -8,12 +8,19 @@ import WireProtocol
 public struct FrameRecord: Equatable, Sendable {
     public let sequence: UInt32
     public let sampleIndex: UInt64
+    /// The recording: the first microphone's Speex frame.
     public let payload: [UInt8]
+    /// The second microphone's, for the same 20 ms; empty when the watch recorded one. Kept for
+    /// testing ways to use both (`tools/dual_mic`); nothing in the app listens to it.
+    public let secondPayload: [UInt8]
 
-    public init(sequence: UInt32, sampleIndex: UInt64, payload: [UInt8]) {
+    public init(
+        sequence: UInt32, sampleIndex: UInt64, payload: [UInt8], secondPayload: [UInt8] = []
+    ) {
         self.sequence = sequence
         self.sampleIndex = sampleIndex
         self.payload = payload
+        self.secondPayload = secondPayload
     }
 }
 
@@ -105,7 +112,9 @@ public struct SegmentStoreConfig: Sendable {
 ///
 /// - `segments/<segment_id>.spxlog` — append-only frame log of
 ///   `{u32 seq, u64 sample_index, u16 len, u8 speex[len]}` records, little-endian: the same
-///   record shape as the firmware spool and the STREAM_DATA frame entry.
+///   record shape as the firmware spool and the STREAM_DATA frame entry. `speex` is one frame,
+///   or two when the watch recorded its second microphone as well (`SpeexFramePair`), so both
+///   microphones are kept, moved to iCloud, backed up and deleted as one.
 /// - `segments/<segment_id>.meta.json` — written via temp file + atomic rename.
 /// - `quarantine/` — orphan files swept aside by `recover()`.
 /// - `segments_index.bin` — the recovery index (`RecoveryIndex`): every sidecar as `recover()`
@@ -529,12 +538,15 @@ public actor SegmentStore: SegmentSink {
         if accepted.isEmpty { return [] }
 
         var writer = WireWriter(
-            initialCapacity: accepted.reduce(0) { $0 + $1.payload.count + Self.recordHeaderBytes })
+            initialCapacity: accepted.reduce(0) {
+                $0 + $1.payload.count + $1.secondPayload.count + Self.recordHeaderBytes
+            })
         for frame in accepted {
             writer.u32(frame.sequence)
             writer.u64(frame.sampleIndex)
-            writer.u16(frame.payload.count)
+            writer.u16(frame.payload.count + frame.secondPayload.count)
             writer.bytes(frame.payload)
+            writer.bytes(frame.secondPayload)
         }
         let bytes = writer.toData()
         do {
@@ -999,8 +1011,8 @@ public actor SegmentStore: SegmentSink {
     }
 
     /// Replaces the audio of one stretch of a CLOSED segment with silence, in place: every frame
-    /// whose first instant falls in `mediaRangeMs` gets `silenceFrame` as its payload. Returns
-    /// how many frames that was.
+    /// whose first instant falls in `mediaRangeMs` gets `silenceFrame` as its payload, and what
+    /// the second microphone heard then is removed. Returns how many frames that was.
     ///
     /// This is how part of a segment is deleted. A conversation owns a RANGE of a segment's
     /// stored audio, and the rest of the segment belongs to its neighbours, so the frames
@@ -1082,14 +1094,16 @@ public actor SegmentStore: SegmentSink {
         where mediaRangeMs.contains(Int64(position) * frameMs) {
             silenced[index] = true
             count += 1
-            if records[index].payload != silenceFrame { changed = true }
+            if records[index].payload != silenceFrame || !records[index].secondPayload.isEmpty {
+                changed = true
+            }
         }
         // Nothing in range, or already silent (a delete that is being repeated): no write.
         guard changed else { return count }
 
         var writer = WireWriter(initialCapacity: bytes.count)
         for (index, record) in records.enumerated() {
-            let payload = silenced[index] ? silenceFrame : record.payload
+            let payload = silenced[index] ? silenceFrame : record.payload + record.secondPayload
             writer.u32(record.sequence)
             writer.u64(record.sampleIndex)
             writer.u16(payload.count)

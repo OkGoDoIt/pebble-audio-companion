@@ -46,7 +46,7 @@ import WireProtocol
         + " captured=2500000 sent=2498500 silence=120000 backpressure=17 mic_s=50000"
         + " mic_drop_ms=0 mic_overruns=0 receiver_gone=3 bursts=0 burst_max_ms=0 hold_max_s=0"
         + " trial_sessions=12 trial_written_kib=9000 trial_verified_kib=17000 trial_bad_words=0"
-        + " battery=87"
+        + " battery=87 both_mics=0"
 
     @Test func optionsAskForStatsAfterAuthorizationFromAWatchThatOffersThem() async {
         let fx = FakeSinkSession()
@@ -68,6 +68,38 @@ import WireProtocol
         await fx.clock.advance(by: 3_000)
         #expect(optionLines(fx).isEmpty, "an acknowledged request needs no line")
         #expect(options(fx).count == 1)
+    }
+
+    // A watch that can record both microphones is asked to, and each frame reaches storage as the
+    // recording and what the second microphone heard. The rest of the session sees one stream.
+    @Test func bothMicrophonesAreAskedForAndStoredApart() async throws {
+        let fx = FakeSinkSession()
+        fx.link.infoBytes = FakeAudioGattLink.defaultInfo(
+            watchCapabilities: ProtocolConstants.capabilityReceiverOptions
+                | ProtocolConstants.capabilitySecondMic
+        ).encode()
+        await fx.authorize()
+        #expect(await fx.waitUntil { !options(fx).isEmpty })
+        #expect(options(fx).first?.features == 0x7)
+
+        func speex(_ fill: UInt8) -> [UInt8] {
+            var bytes = [UInt8](repeating: fill, count: 42)
+            (bytes[0], bytes[37]) = (0b0010_1000, 0b1001)
+            return bytes
+        }
+        fx.link.pushData(StreamStart(
+            protocolVersion: 1, streamId: streamId, codecIdRaw: 1, channels: 1, frameSamples: 320,
+            sampleRateHz: 16000, bitRateBps: 16_800, frameDurationMs: 20,
+            startTimeMs: 1_781_000_000_000, startMonotonicMs: 1, flags: 0))
+        fx.link.pushData(StreamData(
+            streamId: streamId, firstSequence: 0, firstSampleIndex: 0, flags: 0,
+            frames: [speex(1) + speex(2), speex(3)]))
+        #expect(await fx.waitUntil { !fx.sink.appends.isEmpty })
+        #expect(fx.sink.appends.flatMap { $0 } == [
+            SegmentFrame(sequence: 0, sampleIndex: 0, payload: speex(1), secondPayload: speex(2)),
+            SegmentFrame(sequence: 1, sampleIndex: 320, payload: speex(3)),
+        ])
+        #expect(fx.sink.gaps.isEmpty)
     }
 
     @Test func aWatchWithoutTheCapabilityIsNeverSentOptions() async {

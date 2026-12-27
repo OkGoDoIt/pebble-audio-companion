@@ -1,0 +1,12 @@
+{
+  "channel": "control_in",
+  "description": "Receiver also asks for the second microphone",
+  "expect": "parse",
+  "fields": {
+    "features": 7,
+    "max_hold_seconds": 300,
+    "request_token": 51
+  },
+  "name": "receiver_options_second_mic",
+  "size": 10
+}
