@@ -13,6 +13,8 @@ final class WatchReceiver: Sendable {
         case inUse
         /// It has been told to record, and is in use as soon as its first audio is stored.
         case takingOver
+        /// It records along with the one in use, because it is not clear which of them is worn.
+        case alongside
         /// Connected, its microphone off, waiting to be picked up.
         case parked
         /// It is being asked whether it accepts this phone.
@@ -113,10 +115,10 @@ final class OneTimePermission: Sendable {
     }
 }
 
-/// Says when audio of a watch that is taking over has been stored. Everything else passes through.
+/// Says when audio of a watch that may be taking over has been stored. Everything else passes through.
 struct StoredAudioSink: SegmentSink {
     let downstream: any SegmentSink
-    let isTakingOver: @Sendable () -> Bool
+    let tells: @Sendable () -> Bool
     let onStored: @Sendable () async -> Void
 
     @discardableResult
@@ -129,7 +131,7 @@ struct StoredAudioSink: SegmentSink {
 
     func appendFrames(streamId: UInt32, frames: [SegmentFrame]) async throws -> [SegmentFrame] {
         let accepted = try await downstream.appendFrames(streamId: streamId, frames: frames)
-        if !accepted.isEmpty, isTakingOver() { await onStored() }
+        if !accepted.isEmpty, tells() { await onStored() }
         return accepted
     }
 

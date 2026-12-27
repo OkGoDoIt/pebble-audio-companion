@@ -232,12 +232,17 @@ public final class WatchRegistry: @unchecked Sendable {
 
     /// Puts another watch in use. One already in use keeps its time and only learns the new
     /// reason, and one that is not here is refused.
-    func activate(_ id: WatchID, because reason: ActiveWatch.Reason) {
+    ///
+    /// `sinceMs`: from when it counts, when that was a little ago: it had been recording along
+    /// with the other until it was clear which was worn. Never before the other one took over.
+    func activate(_ id: WatchID, because reason: ActiveWatch.Reason, sinceMs: Int64? = nil) {
         let now = nowMs()
         mutate { stored in
             guard stored.watches.contains(where: { $0.id == id }) else { return }
+            let since = min(now, max(sinceMs ?? now, stored.active.sinceMs ?? 0))
             stored.active = ActiveWatch(
-                id: id, sinceMs: stored.active.id == id ? stored.active.sinceMs : now, reason: reason)
+                id: id, sinceMs: stored.active.id == id ? stored.active.sinceMs : since,
+                reason: reason)
         }
     }
 

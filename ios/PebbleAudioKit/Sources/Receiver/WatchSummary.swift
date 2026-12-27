@@ -25,6 +25,9 @@ public struct WatchSummary: Equatable, Sendable, Identifiable {
     public var isInUse: Bool
     /// Chosen to take over, and about to: the one in use goes on recording until it does.
     public var isTakingOver: Bool
+    /// Putting it on is enough to have it record: it and the one in use can both say whether they
+    /// are worn.
+    public var recordsWhenWorn: Bool
 }
 
 /// Keeps the list for the screens, from what each watch's link and session say.
@@ -42,6 +45,8 @@ final class WatchList: Sendable {
         var batteryPercent: Int?
         var firmwareRevision: String?
         var isCharging: Bool?
+        /// Its firmware can say whether it is worn.
+        var tellsWhenWorn = false
     }
 
     private struct State: Sendable {
@@ -82,6 +87,8 @@ final class WatchList: Sendable {
                 && live.serviceState == Int(ServiceState.streaming.rawValue),
             isSwitchedOff: live.session.deniedStatus == .deniedDisabled,
             isCharging: live.isCharging, batteryPercent: live.batteryPercent,
-            isInUse: watch.id == state.active.id, isTakingOver: watch.id == state.active.next)
+            isInUse: watch.id == state.active.id, isTakingOver: watch.id == state.active.next,
+            recordsWhenWorn: watch.id != state.active.id && live.tellsWhenWorn
+                && state.live[state.active.id]?.tellsWhenWorn == true)
     }
 }

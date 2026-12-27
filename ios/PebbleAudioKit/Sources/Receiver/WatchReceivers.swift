@@ -9,10 +9,12 @@ import WireProtocol
 /// overlap and never a hole: the new watch is told to record first, and the old one is only told
 /// to stop once audio of the new one is stored here.
 ///
+/// Which one that is follows the wrist (`WatchReceivers+Wrist`), or the person says so in the app.
+///
 /// The registry says which watch is in use, and why, and is the one place to watch for that.
 /// Links, clock, store and resume stores are all handed in, so a test drives a whole change of
 /// watch without a radio. Everything is published only when it changes, and nothing here runs on
-/// a timer except while a watch is taking over or being asked.
+/// a timer except while a watch is taking over, being asked, or compared with another.
 public actor WatchReceivers {
     public nonisolated let registry: WatchRegistry
     /// What the app reads about the watch in use, whichever that is.
@@ -26,14 +28,14 @@ public actor WatchReceivers {
     public nonisolated let outboundControlCount = StateSubject<Int>(0)
 
     private nonisolated let links: any WatchLinks
-    private nonisolated let clock: any ReceiverClock
-    private nonisolated let log: ReceiverLog
-    private nonisolated let captureIntent: @Sendable () -> CaptureIntent
+    nonisolated let clock: any ReceiverClock
+    nonisolated let log: ReceiverLog
+    nonisolated let captureIntent: @Sendable () -> CaptureIntent
     private nonisolated let noteInUse: @Sendable (ActiveWatch) async -> Void
     private nonisolated let make: @Sendable (WatchID, WatchReceivers) -> WatchReceiver
     private nonisolated let receivers = Locked<[WatchID: WatchReceiver]>([:])
     private nonisolated let handlers = Locked(Handlers())
-    private nonisolated let rows = WatchList()
+    nonisolated let rows = WatchList()
     private let observations = Locked<[Observation]>([])
     private nonisolated let controlTotal = Locked(0)
 
@@ -45,7 +47,7 @@ public actor WatchReceivers {
     }
 
     /// Sessions were asked for. They begin once the store is ready for them.
-    private var isStarted = false
+    private(set) var isStarted = false
     private var storeIsReady: Bool
 
     // --- a watch taking over
@@ -53,6 +55,14 @@ public actor WatchReceivers {
     /// How long the watch taking over may say that it records before a quiet room is taken for
     /// the reason why no audio has come.
     private static let quietTakeoverMs: Int64 = 10_000
+
+    /// From when the watch taking over counts, when that was before now. See `takeOver`.
+    private var takeoverSinceMs: Int64?
+
+    // --- following the wrist: see `WatchReceivers+Wrist`
+    var wrist = Wrist()
+    /// The watch that records along with the one in use, if any.
+    nonisolated let alongsideId = Locked<WatchID?>(nil)
 
     // --- a watch being asked
     private struct Asking {
@@ -111,7 +121,8 @@ public actor WatchReceivers {
             let session = AudioReceiverSession(
                 link: link,
                 sink: StoredAudioSink(
-                    downstream: sink(id), isTakingOver: { role.value == .takingOver },
+                    downstream: sink(id),
+                    tells: { role.value == .takingOver || role.value == .alongside },
                     onStored: { [weak owner] in await owner?.noteStored(id) }),
                 policy: policy,
                 resumeStore: resume,
@@ -119,7 +130,7 @@ public actor WatchReceivers {
                 clock: clock,
                 captureIntent: {
                     switch role.value {
-                    case .inUse, .takingOver: captureIntent()
+                    case .inUse, .takingOver, .alongside: captureIntent()
                     case .parked: captureIntent() == .active ? .paused : captureIntent()
                     case .asking: .paused
                     }
@@ -141,6 +152,9 @@ public actor WatchReceivers {
                 dualMicHandler: {
                     if role.value == .inUse { handlers.value.dualMic?($0) }
                 },
+                presenceHandler: { [weak owner] inbound in
+                    Task { await owner?.note(inbound, of: id) }
+                },
                 log: id == .first ? log : ReceiverLog { line in log("\(id) \(line)") })
             return WatchReceiver(
                 id: id, link: link, session: session, resumeStore: resume, role: role,
@@ -159,10 +173,11 @@ public actor WatchReceivers {
     /// registry gives it, and the face on the one in use. Called after every change to it.
     ///
     /// A phone that has not met a watch yet has one receiver, for whichever watch it meets first.
-    private nonisolated func sync() {
+    nonisolated func sync() {
         let known = registry.watches.value
         let active = registry.active.value
         let asked = askingId.value
+        let alongside = alongsideId.value
         let met = known.filter { $0.peripheralId != nil }.map(\.id)
         let ids = met.isEmpty ? [WatchID.first] : met
         rows.set(asking: asked)
@@ -179,6 +194,7 @@ public actor WatchReceivers {
                     id == asked ? .asking
                     : id == active.id ? .inUse
                     : id == active.next ? .takingOver
+                    : id == alongside ? .alongside
                     : .parked
             }
             return receivers[active.id] ?? receivers[ids[0]]
@@ -202,13 +218,17 @@ public actor WatchReceivers {
             }
         }
         receiver.keep(observation)
+        receiver.keep(
+            receiver.session.state.observe { [weak self] _ in
+                Task { await self?.noteReach(of: id) }
+            })
         return receiver
     }
 
-    private nonisolated func receiver(_ id: WatchID) -> WatchReceiver? { receivers.value[id] }
+    nonisolated func receiver(_ id: WatchID) -> WatchReceiver? { receivers.value[id] }
 
     /// Every watch that is on the list. The one being asked is not.
-    private nonisolated var listed: [WatchReceiver] {
+    nonisolated var listed: [WatchReceiver] {
         receivers.value.values.filter { $0.role.value != .asking }
     }
 
@@ -236,6 +256,8 @@ public actor WatchReceivers {
         dial()
         isStarted = true
         startSessions()
+        // What the watches say from here on decides that again.
+        if registry.active.value.nextReason == .worn { callOffTakeover() }
         if registry.active.value.next != nil { watchTakeover() }
     }
 
@@ -256,6 +278,7 @@ public actor WatchReceivers {
         isStarted = false
         takeover?.cancel()
         takeover = nil
+        stopFollowingTheWrist()
         for receiver in listed {
             receiver.stop()
             if disconnecting { receiver.link.disconnect() }
@@ -274,12 +297,16 @@ public actor WatchReceivers {
     /// Pauses the watch in use, after the intent changed. True when it said it did.
     package func pause() async -> Bool {
         settleWithoutRecording()
-        return await inUse.session.requestPause()
+        async let alone: Void = recordAlone()
+        let paused = await inUse.session.requestPause()
+        await alone
+        return paused
     }
 
     /// Resumes the watch in use, after the intent changed. True when it said it did.
     package func resume() async -> Bool {
-        await inUse.session.requestResume()
+        defer { lookAtWrists() }
+        return await inUse.session.requestResume()
     }
 
     /// Allows one prompt on the watch in use to switch its background audio on.
@@ -319,6 +346,12 @@ public actor WatchReceivers {
     /// paused or off there is nothing to hand over, and it is in use at once. Asking for the one
     /// already in use calls off a change that was under way.
     public func record(from id: WatchID, because reason: ActiveWatch.Reason = .chosen) {
+        takeOver(id, because: reason, sinceMs: nil)
+    }
+
+    /// `sinceMs`: from when it counts as the one in use, when it has been recording along with the
+    /// other since then. For those minutes its recording is the one that is shown.
+    func takeOver(_ id: WatchID, because reason: ActiveWatch.Reason, sinceMs: Int64?) {
         guard let target = receiver(id), target.role.value != .asking else { return }
         let before = registry.active.value
         if before.id == id {
@@ -331,6 +364,14 @@ public actor WatchReceivers {
             + (before.next.map { ", \($0) was to take over" } ?? ""))
         // It was taking over already, and only the reason is new.
         guard before.next != id else { return }
+        takeoverSinceMs = sinceMs
+        if alongsideId.value == id {
+            // It goes on recording, and now it is to take over.
+            wrist.both = nil
+            alongsideId.value = nil
+        } else {
+            Task { await recordAlone() }
+        }
         sync()
         takeover?.cancel()
         takeover = nil
@@ -376,8 +417,21 @@ public actor WatchReceivers {
         }
     }
 
+    /// Forgets that a watch was to take over. The one in use goes on as if nothing had been.
+    func callOffTakeover() {
+        guard let id = registry.active.value.next else { return }
+        takeover?.cancel()
+        takeover = nil
+        takeoverSinceMs = nil
+        registry.setNext(nil)
+        sync()
+        log("\(id) is not to take over any more")
+        if let receiver = receiver(id) { Task { await receiver.session.park() } }
+    }
+
     /// Audio of the watch taking over is stored: it is the one in use now, and the other may stop.
     private func noteStored(_ id: WatchID) {
+        noteStoredAlongside(id)
         guard registry.active.value.next == id, let target = receiver(id),
             // What it still held from before can arrive first. It counts once the microphone is on.
             target.session.watchServiceState.value == Int(ServiceState.streaming.rawValue),
@@ -397,7 +451,8 @@ public actor WatchReceivers {
         guard let next = before.next else { return }
         takeover?.cancel()
         takeover = nil
-        registry.activate(next, because: before.nextReason ?? .chosen)
+        registry.activate(next, because: before.nextReason ?? .chosen, sinceMs: takeoverSinceMs)
+        takeoverSinceMs = nil
         sync()
         log("\(next) is in use instead of \(before.id) (\((before.nextReason ?? .chosen).rawValue))")
         let old = receiver(before.id)
@@ -408,6 +463,8 @@ public actor WatchReceivers {
             await old?.session.park()
             await new?.session.refreshDeliveryHold()
         }
+        showCharging()
+        lookAtWrists()
     }
 
     // --- the list ------------------------------------------------------------------------------
@@ -434,7 +491,7 @@ public actor WatchReceivers {
 
     static let reconnectWaitMs: Int64 = 30_000
 
-    private static func isUp(_ state: ReceiverSessionState) -> Bool {
+    static func isUp(_ state: ReceiverSessionState) -> Bool {
         state == .authorized || state.isStreaming
     }
 
@@ -445,6 +502,7 @@ public actor WatchReceivers {
         let before = registry.active.value
         let isOnly = listed.count == 1
         if isOnly { isStarted = false }
+        await forgetWrist(of: id)
         if before.next == id {
             takeover?.cancel()
             takeover = nil
@@ -457,6 +515,7 @@ public actor WatchReceivers {
         takeover = nil
         if captureIntent() == .active { _ = await inUse.session.requestResume() }
         await inUse.session.refreshDeliveryHold()
+        lookAtWrists()
     }
 
     /// Ends everything there is of a watch here, except what it recorded.
@@ -605,6 +664,7 @@ public actor WatchReceivers {
             receiver.stop()
             receiver.link.disconnect()
         }
+        lookAtWrists()
         adding.value = .added(id)
     }
 

@@ -89,7 +89,57 @@ final class FakeWatch: @unchecked Sendable {
         isPaused = false
         isRecording = false
         isAnnounced = false
+        speaksUp = false
         link.linkState.value = .ready
+    }
+
+    // --- being used ------------------------------------------------------------------------------
+
+    /// It was asked to say when something changes.
+    private(set) var speaksUp = false
+    private var isMoving = false
+    private var isOnCharger = false
+    private var movedAtMs: Int64?
+    private var pressedAtMs: Int64?
+    private var chargerAtMs: Int64?
+
+    /// It is on a wrist from now on. The firmware takes two looks a minute apart to be sure, so
+    /// this is what it says after the second.
+    func isPutOn() {
+        isMoving = true
+        change(.startedMoving)
+    }
+
+    /// It was put down three minutes ago, which is when it says so.
+    func hasLainStill() {
+        movedAtMs = nowMs() - 180_000
+        isMoving = false
+        change(.cameToRest)
+    }
+
+    func isPressed() {
+        pressedAtMs = nowMs()
+        change(.button)
+    }
+
+    func goesOnCharger(_ isOn: Bool) {
+        isOnCharger = isOn
+        chargerAtMs = nowMs()
+        change(.power)
+    }
+
+    private func change(_ reason: WatchPresence.Reason) { if speaksUp { tells(reason) } }
+
+    private func tells(_ reason: WatchPresence.Reason) {
+        // A look every minute, so while it moves the last one that found it moved is never old.
+        if isMoving { movedAtMs = nowMs() - nowMs() % 60_000 }
+        func age(_ at: Int64?) -> UInt32 { at.map { UInt32((nowMs() - $0) / 1_000) } ?? WatchPresence.never }
+        link.pushControl(WatchPresence(
+            reasonRaw: reason.rawValue,
+            flags: (isOnCharger ? WatchPresence.flagExternalPower : 0) | WatchPresence.flagMotionKnown
+                | (isMoving ? WatchPresence.flagInMotion : 0),
+            hwPlatform: 0, batteryPercent: 80, motionAge: age(movedAtMs), buttonAge: age(pressedAtMs),
+            powerChangeAge: age(chargerAtMs)))
     }
 
     func goesOutOfReach() {
@@ -127,6 +177,12 @@ final class FakeWatch: @unchecked Sendable {
             case let request as ReceiverHealth: acknowledge(request.requestToken)
             case let request as ReceiverOptions: acknowledge(request.requestToken)
             case let request as EnableRequest: acknowledge(request.requestToken)
+            case let request as PresenceRequest:
+                acknowledge(request.requestToken)
+                if request.modeRaw != PresenceRequest.Mode.once.rawValue {
+                    speaksUp = request.modeRaw == PresenceRequest.Mode.changes.rawValue
+                }
+                tells(.requested)
             default: break
             }
         }

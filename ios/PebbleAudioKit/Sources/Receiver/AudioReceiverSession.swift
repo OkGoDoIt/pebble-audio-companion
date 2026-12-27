@@ -279,6 +279,7 @@ public actor AudioReceiverSession {
         assistantHandler: (@Sendable (AssistantInbound) -> Void)? = nil,
         museSetupHandler: (@Sendable (MuseSetupInbound) -> Void)? = nil,
         dualMicHandler: (@Sendable (DualMicInbound) -> Void)? = nil,
+        presenceHandler: (@Sendable (PresenceInbound) -> Void)? = nil,
         log: ReceiverLog = .silent
     ) {
         self.link = link
@@ -296,6 +297,7 @@ public actor AudioReceiverSession {
         self.assistantHandler = assistantHandler
         self.museSetupHandler = museSetupHandler
         self.dualMicHandler = dualMicHandler
+        self.presenceHandler = presenceHandler
         self.consumeEnableRequestPermission =
             consumeEnableRequestPermission ?? { captureIntent() != .off }
         self.phoneMediaProbe = phoneMediaProbe
@@ -1740,6 +1742,7 @@ public actor AudioReceiverSession {
                 auxTasks.append(Task {
                     await self.reconcileWatchState()
                     await self.sendReceiverOptionsIfSupported()
+                    self.noteReadyForPresence()
                 })
             case .some(.pendingUserConsent):
                 // Token stays in flight: the watch pushes a second AUTH_RESULT with the same
@@ -1783,6 +1786,8 @@ public actor AudioReceiverSession {
             assistantHandler?(.watchActionResult(result))
         case let clip as DualMicState:
             dualMicHandler?(.state(clip))
+        case let said as WatchPresence:
+            presenceHandler?(.said(said, atMs: clock.nowMs))
         case let mark as MomentMark:
             let moment = markedMoment(mark)
             log("moment \(mark.markId) marked on the watch"
@@ -2231,6 +2236,36 @@ public actor AudioReceiverSession {
     /// session's executor: hand the value on and return. Nil while no test is running.
     public func setDualMicHandler(_ handler: (@Sendable (DualMicInbound) -> Void)?) {
         dualMicHandler = handler
+    }
+
+    // --- Presence (protocol Section 4.10) --------------------------------------------------------
+
+    /// What a watch says about being used, for whoever decides which one records.
+    public enum PresenceInbound: Sendable, Equatable {
+        /// The watch accepted this connection and can be asked. It has forgotten what it was asked
+        /// before. `canTell` is false for firmware that knows nothing of this.
+        case ready(canTell: Bool)
+        case said(WatchPresence, atMs: Int64)
+    }
+
+    private let presenceHandler: (@Sendable (PresenceInbound) -> Void)?
+
+    private var watchTellsPresence: Bool {
+        (watchInfo.value?.watchCapabilities ?? 0) & ProtocolConstants.capabilityPresence != 0
+    }
+
+    private func noteReadyForPresence() {
+        guard authorized else { return }
+        presenceHandler?(.ready(canTell: watchTellsPresence))
+    }
+
+    /// Asks the watch what it has seen of being used. True when it took the question; what it has
+    /// to say comes right behind, through the handler.
+    func askPresence(_ mode: PresenceRequest.Mode) async -> Bool {
+        guard authorized, watchTellsPresence else { return false }
+        return await sendControlAwaitAck { token in
+            PresenceRequest(requestToken: token, mode: mode).encode()
+        }
     }
 
     // --- Muse gadget setup relay (protocol Section 4.3) ------------------------------------------
