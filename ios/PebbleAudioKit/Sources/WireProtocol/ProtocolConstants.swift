@@ -62,7 +62,7 @@ public enum ProtocolConstants {
     /// The two-microphone test (Section 4.9), in firmware built for it.
     public static let capabilityDualMicTest: UInt32 = 1 << 9
     /// The watch can record its second microphone beside the first (Section 5.1).
-    public static let capabilitySecondMic: UInt32 = 1 << 10
+    public static let capabilitySecondMic: UInt32 = 1 << 11
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     public static let receiverOptionsBytes: Int = 10

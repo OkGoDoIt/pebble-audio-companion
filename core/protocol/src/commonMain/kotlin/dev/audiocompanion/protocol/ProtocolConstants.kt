@@ -75,7 +75,7 @@ object ProtocolConstants {
     /** The two-microphone test (Section 4.9), in firmware built for it. */
     const val CAPABILITY_DUAL_MIC_TEST: UInt = 512u
     /** The watch can record its second microphone beside the first (Section 5.1). */
-    const val CAPABILITY_SECOND_MIC: UInt = 1024u
+    const val CAPABILITY_SECOND_MIC: UInt = 2048u
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     const val RECEIVER_OPTIONS_BYTES: Int = 10

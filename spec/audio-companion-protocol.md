@@ -505,7 +505,7 @@ never sends `RECEIVER_OPTIONS` behaves exactly as before, whichever side is olde
 `features` bit0 (`0x1`, `WATCH_STATS`): send this receiver `WATCH_STATS`. Bit1 (`0x2`,
 `STREAM_TIME`): the receiver understands `STREAM_TIME` and places audio by it; the watch may only
 hold audio for a receiver that sets this bit. Bit2 (`0x4`, `SECOND_MIC`): record the second
-microphone too (Section 5.1); set only for a watch whose `watch_capabilities` has bit 10. Other
+microphone too (Section 5.1); set only for a watch whose `watch_capabilities` has bit 11. Other
 bits are reserved: senders write 0, the watch ignores them.
 
 `max_hold_seconds`: 0 means send audio as it is captured (the default for a session that never
@@ -751,7 +751,7 @@ Sequence semantics: `sequence` increments per encoded frame within a stream, sta
 
 ### 5.1 The second microphone
 
-Info `watch_capabilities` bit 10 (`0x00000400`, `SECOND_MIC`): the watch can record its second
+Info `watch_capabilities` bit 11 (`0x00000800`, `SECOND_MIC`): the watch can record its second
 microphone beside the first, for a receiver that sets `RECEIVER_OPTIONS` `features` bit2. The watch
 keeps doing so while that receiver is out of reach, until options without the bit or a forgotten
 receiver end it. Turning it on or off while recording restarts the microphone, which the stream
