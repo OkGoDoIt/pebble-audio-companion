@@ -2,6 +2,7 @@ import AppDB
 import CompanionRuntime
 import Contacts
 import EventKit
+import Firmware
 import Foundation
 import Intelligence
 import LiveAudio
@@ -240,8 +241,12 @@ final class LiveWatchStatusSource: WatchStatusSource {
     @ObservationIgnored private let composition: AppComposition
     private(set) var deviceName = StatusCopy.genericDeviceName
     private(set) var batteryPercent: Int?
+    /// Everything about which watch this is and what it runs, as one value, so the build of one
+    /// watch is never shown beside another's name or offered another's update.
+    private(set) var identity = ConnectedWatchIdentity()
     private(set) var firmwareVersion: String?
-    private(set) var firmwareRevision: String?
+    var firmwareRevision: String? { identity.firmwareRevision }
+    @ObservationIgnored private var watchInUse: WatchID?
     private(set) var watchReports = watchServiceStateLabel(nil)
     private(set) var isConnected = false
     private(set) var needsAudioFirmware = false
@@ -251,8 +256,39 @@ final class LiveWatchStatusSource: WatchStatusSource {
         observe()
     }
 
+    private func readWatch() {
+        let build = composition.receiver.watches.face.watch.value
+        let next = Self.identity(build, composition.watches.watch(build.id))
+        if next != identity { identity = next }
+        let version = build.versionPacked.flatMap(Self.firmwareLabel)
+        if version != firmwareVersion { firmwareVersion = version }
+        guard build.id != watchInUse else { return }
+        // What the last watch was missing says nothing about this one.
+        watchInUse = build.id
+        let needs = Self.needsAudioFirmware(composition.receiver.state.value) ?? false
+        if needs != needsAudioFirmware { needsAudioFirmware = needs }
+    }
+
+    /// By Bluetooth identifier rather than `WatchID`, because the first watch's id passes to its
+    /// successor, and what was sent to one was not sent to the other.
+    static func identity(_ build: WatchFace.WatchBuild, _ known: KnownWatch?) -> ConnectedWatchIdentity {
+        ConnectedWatchIdentity(
+            watchId: known?.peripheralId?.uuidString,
+            hardwareRevision: build.hardware.revision,
+            platformByte: build.hardware.platform,
+            firmwareRevision: build.firmwareRevision
+        )
+    }
+
     private func observe() {
         let runtime = composition.runtime
+        readWatch()
+        Task { [weak self, build = composition.receiver.watches.face.watch] in
+            for await _ in build.stream() { self?.readWatch() }
+        }
+        Task { [weak self, watches = composition.watches.watches] in
+            for await _ in watches.stream() { self?.readWatch() }
+        }
         Task { [weak self] in
             for await state in runtime.receiverState.stream() {
                 guard let self else { return }
@@ -272,20 +308,6 @@ final class LiveWatchStatusSource: WatchStatusSource {
                 self?.watchReports = watchServiceStateLabel(raw)
             }
         }
-        Task { [weak self] in
-            let receiver = await runtime.environment.receiver
-            for await info in receiver.watchInfo.stream() {
-                guard let self, let info else { continue }
-                firmwareVersion = Self.firmwareLabel(info.fwVersionPacked)
-            }
-        }
-        Task { [weak self] in
-            let receiver = await runtime.environment.receiver
-            for await revision in receiver.watchFirmwareRevision.stream() {
-                guard let self else { return }
-                if firmwareRevision != revision { firmwareRevision = revision }
-            }
-        }
         // The watch's own battery, from its standard Battery Service. It stays at the last value
         // read across a disconnect, which is the best estimate there is; `isConnected` says
         // separately whether it is current.
@@ -296,7 +318,7 @@ final class LiveWatchStatusSource: WatchStatusSource {
                 batteryPercent = percent
             }
         }
-        // The watch's own advertised name ("Pebble Time 2 4F21"), so someone with two watches
+        // The watch's own advertised name ("Pebble 4F21"), so someone with two watches
         // can tell which one is bound. It falls back to the generic word only while no watch
         // has ever been seen — never as a stand-in for one that has.
         Task { [weak self] in

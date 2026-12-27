@@ -212,6 +212,20 @@ class GoldenFixtureTest {
             "features" to message.features.toString(),
             "max_hold_seconds" to message.maxHoldSeconds.toString(),
         )
+        is PresenceRequest -> mapOf(
+            "request_token" to message.requestToken.toString(),
+            "mode" to message.modeRaw.toString(),
+        )
+        is WatchPresence -> mapOf(
+            "presence_version" to "1",
+            "reason" to message.reasonRaw.toString(),
+            "flags" to message.flags.toString(),
+            "hw_platform" to message.hwPlatform.toString(),
+            "battery_percent" to message.batteryPercent.toString(),
+            "seconds_since_motion" to message.secondsSinceMotionRaw.toString(),
+            "seconds_since_button" to message.secondsSinceButtonRaw.toString(),
+            "seconds_since_power_change" to message.secondsSincePowerChangeRaw.toString(),
+        )
         is WatchStats -> buildMap {
             put("stats_version", message.statsVersion.toString())
             message.v1?.let { v ->

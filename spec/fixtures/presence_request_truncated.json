@@ -1,0 +1,8 @@
+{
+  "channel": "control_in",
+  "description": "PRESENCE_REQUEST one byte short of its 3",
+  "expect": "reject",
+  "fields": {},
+  "name": "presence_request_truncated",
+  "size": 2
+}

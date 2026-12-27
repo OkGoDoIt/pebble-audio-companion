@@ -236,6 +236,19 @@ import Testing
                 "features": String(m.features),
                 "max_hold_seconds": String(m.maxHoldSeconds),
             ]
+        case let m as PresenceRequest:
+            return ["request_token": String(m.requestToken), "mode": String(m.modeRaw)]
+        case let m as WatchPresence:
+            return [
+                "presence_version": "1",
+                "reason": String(m.reasonRaw),
+                "flags": String(m.flags),
+                "hw_platform": String(m.hwPlatform),
+                "battery_percent": String(m.batteryPercent),
+                "seconds_since_motion": String(m.motionAge),
+                "seconds_since_button": String(m.buttonAge),
+                "seconds_since_power_change": String(m.powerChangeAge),
+            ]
         case let m as WatchStats:
             var fields = ["stats_version": String(m.statsVersion)]
             if let v = m.v1 {

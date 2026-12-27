@@ -66,7 +66,7 @@ public protocol AudioGattLink: Sendable {
     /// Last platform BLE failure, if the current disconnected state followed an error.
     var lastFailure: StateSubject<ConnectFailure?> { get }
 
-    /// The advertised name of the watch this link is bound to ("Pebble Time 2 A1B2"), or nil
+    /// The advertised name of the watch this link is bound to ("Pebble 4F21"), or nil
     /// when no watch has ever been seen. Published rather than fetched: the name arrives with
     /// discovery, long after the settings screen has drawn itself. Links that cannot name their
     /// peer (fakes, command-line tools) keep the default and never publish one.

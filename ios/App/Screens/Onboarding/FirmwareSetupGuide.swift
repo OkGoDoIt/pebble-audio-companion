@@ -182,7 +182,12 @@ struct FirmwareSetupGuideSheet: View {
                         .foregroundStyle(Tokens.tint)
                         .buttonStyle(.plain)
                 }
-                FirmwareSetupGuide(install: install)
+                // The page this watch's build is on, which is not the newest one when the last
+                // release was for another watch.
+                FirmwareSetupGuide(
+                    releaseURL: install?.release?.releasePageURL ?? Guide.releaseURL,
+                    install: install
+                )
             }
             .padding(.horizontal, Tokens.screenMargin)
             .padding(.top, 20)

@@ -305,7 +305,7 @@ extension WatchCentral: CBCentralManagerDelegate {
             else { continue }
             return
         }
-        finder.saw(peripheral, peer)
+        finder.saw(peripheral, peer, advertised)
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

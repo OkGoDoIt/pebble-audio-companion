@@ -70,4 +70,29 @@ import Testing
         search.saw(WatchPeer(id: new.id), atMs: 10)
         #expect(search.seen.map(\.peer) == [WatchPeer(id: new.id, name: new.name, serialHash: "aa")])
     }
+
+    @Test("what it said about its board is kept where a later sighting says nothing")
+    func hardwareAddsUp() {
+        var search = WatchSearch()
+        search.saw(new, hardware: WatchHardware(platform: 21), atMs: 0)
+        search.saw(new, atMs: 5)
+        search.saw(new, hardware: WatchHardware(revision: "getafix_dvt2"), atMs: 10)
+        #expect(search.seen.map(\.hardware) == [WatchHardware(revision: "getafix_dvt2", platform: 21)])
+    }
+
+    /// Checking a watch connects to it, which must not make one that is only nearby look like one
+    /// the phone already had.
+    @Test("a watch being checked does not count as connected because of the check")
+    func checkingIsNotConnected() {
+        var search = WatchSearch()
+        search.saw(new, atMs: 0)
+        search.saw(another, atMs: 0)
+        search.connected([another.id], busy: [])
+        #expect(search.seen.map(\.isConnected) == [false, true])
+        #expect(search.next(atMs: 0, known: []) == new.id)
+        search.connected([new.id, another.id], busy: [new.id])
+        #expect(search.seen.map(\.isConnected) == [false, true])
+        search.connected([], busy: [])
+        #expect(search.seen.map(\.isConnected) == [false, false])
+    }
 }

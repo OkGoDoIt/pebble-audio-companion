@@ -155,6 +155,10 @@ object AudioCompanionProtocol {
                 r.u8()
                 ReceiverOptions(requestToken = r.u8(), features = r.u32(), maxHoldSeconds = r.u16())
             }
+            MessageId.PRESENCE_REQUEST -> sized(bytes, ProtocolConstants.PRESENCE_REQUEST_BYTES) { r ->
+                r.u8()
+                PresenceRequest(requestToken = r.u8(), modeRaw = r.u8())
+            }
             MessageId.MOMENT_SAVED -> sized(bytes, 11) { r ->
                 r.u8()
                 MomentSaved(requestToken = r.u8(), markId = r.u8(), wallMs = r.u64())
@@ -241,6 +245,7 @@ object AudioCompanionProtocol {
                 )
             }
             MessageId.WATCH_STATS -> decodeWatchStats(bytes)
+            MessageId.WATCH_PRESENCE -> decodeWatchPresence(bytes)
             MessageId.WATCH_ACTION_RESULT -> {
                 if (bytes.size < 4) return DecodeResult.Malformed("WATCH_ACTION_RESULT too short: ${bytes.size} < 4")
                 var text = ByteArray(0)
@@ -415,6 +420,25 @@ object AudioCompanionProtocol {
     }
 
     /** Version 1 needs its 104 bytes (any beyond are ignored); any other version is kept raw. */
+    private fun decodeWatchPresence(bytes: ByteArray): DecodeResult {
+        if (bytes.size < 2) return DecodeResult.Malformed("WATCH_PRESENCE too short: ${bytes.size}")
+        // A version with another layout says nothing this decoder can read.
+        if (bytes[1].toInt() != 1) return DecodeResult.UnknownMessage(MessageId.WATCH_PRESENCE, bytes.copyOf())
+        return sized(bytes, ProtocolConstants.WATCH_PRESENCE_V1_BYTES) { r ->
+            r.u8()
+            r.u8()
+            WatchPresence(
+                reasonRaw = r.u8(),
+                flags = r.u8(),
+                hwPlatform = r.u8(),
+                batteryPercent = r.u8(),
+                secondsSinceMotionRaw = r.u32(),
+                secondsSinceButtonRaw = r.u32(),
+                secondsSincePowerChangeRaw = r.u32(),
+            )
+        }
+    }
+
     private fun decodeWatchStats(bytes: ByteArray): DecodeResult {
         if (bytes.size < 2) return DecodeResult.Malformed("WATCH_STATS too short: ${bytes.size}")
         val version = bytes[1].toInt() and 0xFF

@@ -13,6 +13,8 @@ import SwiftUI
 ///
 /// ## What it can and cannot know
 ///
+/// - **Which watch it is, once the watch has said.** A build fits one exact kind of watch. One
+///   that has not said (older or official firmware) is asked about, never guessed at.
 /// - **What is installed, once the watch has connected.** The watch states its exact build in
 ///   its Device Information Service. Before that has been read the screen *offers* rather than
 ///   *recommends*, and when this app has handed a build over before, that is shown, labelled as
@@ -45,11 +47,9 @@ struct SettingsFirmwareScreen: View {
     }
 
     /// The model every firmware surface uses: the feed this build is configured with, judged
-    /// against the build the watch itself reports.
+    /// against the hardware and the build the watch itself reports.
     static func makeModel() -> FirmwareUpdateModel {
-        FirmwareUpdateModel(
-            watchReportedVersion: { SettingsDataSources.current.watch.firmwareRevision }
-        )
+        FirmwareUpdateModel(watch: { SettingsDataSources.current.watch.identity })
     }
 
     /// Whether the Watch screen should draw a row leading here.
@@ -116,14 +116,18 @@ struct SettingsFirmwareScreen: View {
             // and two descriptions of one procedure would be two things to keep in step.
             // Passing the selected release turns its first step into a real link rather than
             // "builds are not published yet".
-            SettingsSectionHeader(title: Copy.Firmware.howToHeading)
-            FirmwareSetupGuide(releaseURL: offeredAssetURL)
+            // Not shown to a watch with nothing to install, where its first step could only say so
+            // again.
+            if model.availability != .watchUnknown, model.availability != .noReleases {
+                SettingsSectionHeader(title: Copy.Firmware.howToHeading)
+                FirmwareSetupGuide(releaseURL: offeredAssetURL)
+            }
             footer
         }
         .navigationTitle(Copy.Firmware.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.refresh() }
-        .onChange(of: SettingsDataSources.current.watch.firmwareRevision) { model.reevaluate() }
+        .onChange(of: SettingsDataSources.current.watch.identity) { model.reevaluate() }
         .alert(Copy.Firmware.noOpenerTitle, isPresented: $showNoOpenerAlert) {
             Button(Copy.Common.done, role: .cancel) {}
         } message: {
@@ -174,6 +178,22 @@ struct SettingsFirmwareScreen: View {
             // No Check Again here: the footer already carries one for every loaded state, and
             // two identical buttons a thumb apart is a screen arguing with itself.
             Card { noticeLine(Copy.Firmware.noReleases, color: Tokens.meta) }
+        case .watchUnknown:
+            ListCard {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Copy.FirmwareInstall.whichWatchTitle)
+                        .font(AppFont.cardHead)
+                        .foregroundStyle(Tokens.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(Copy.FirmwareInstall.whichWatchLine)
+                        .font(AppFont.footnote)
+                        .foregroundStyle(Tokens.meta)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                WatchChoiceRows { model.chooseWatch($0) }
+            }
         case .available(let release), .update(let release, _),
             .upToDate(let release, _), .installedIsNewer(let release, _):
             releaseCard(release, standing: availability, fromCache: fromCache)
@@ -203,14 +223,23 @@ struct SettingsFirmwareScreen: View {
                     }
                 }
 
-                // Board, date, size — the three facts someone checks before installing firmware.
-                // The board is stated because this app cannot verify it: the watch tells us no
-                // hardware id. The Pebble app does check it (`performSafetyChecks` refuses a
-                // board mismatch), so a wrong build fails there rather than on the watch.
-                Text(subtitleLine(release))
-                    .font(AppFont.footnote)
-                    .foregroundStyle(Tokens.meta)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Watch, date, size — the three facts someone checks before installing firmware.
+                // The build is the one for this watch's own hardware, or for the watch its owner
+                // said it is, and an owner can have tapped the wrong one.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(subtitleLine(release))
+                        .font(AppFont.footnote)
+                        .foregroundStyle(Tokens.meta)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.isHardwareAnswered {
+                        Button(Copy.FirmwareInstall.changeWatch) {
+                            handoffNote = nil
+                            model.chooseWatch(nil)
+                        }
+                        .font(AppFont.footnote)
+                        .foregroundStyle(Tokens.tint)
+                    }
+                }
 
                 if let standingNote = standingNote(standing) {
                     Text(standingNote)
@@ -265,7 +294,7 @@ struct SettingsFirmwareScreen: View {
         case .available: return Copy.Firmware.judgeForYourself
         case .upToDate: return Copy.Firmware.upToDate
         case .installedIsNewer: return Copy.Firmware.installedIsNewer
-        case .update, .noReleases, .notConfigured: return nil
+        case .update, .noReleases, .notConfigured, .watchUnknown: return nil
         }
     }
 

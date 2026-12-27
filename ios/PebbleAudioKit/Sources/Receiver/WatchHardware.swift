@@ -49,6 +49,12 @@ public struct WatchHardware: Codable, Equatable, Sendable {
         }
     }
 
+    /// A Device Information string: UTF-8, padded with NULs to the firmware's fixed field width.
+    static func text(_ value: [UInt8]) -> String {
+        String(decoding: value.prefix { $0 != 0 }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// A stand-in for a serial number that tells two watches apart without keeping the number.
     /// Nil for a watch that was never given one: it says the same letter twelve times.
     static func hash(serial: String) -> String? {

@@ -1255,6 +1255,13 @@ struct MuseToolsTests {
         let off = Task { await fx.service.runCommand(MuseTools.healthCommand, ["metric": "heart_rate"]) }
         _ = try #require(await fx.answerNextAction(status: .failed, text: WatchActionRequest.heartRateOff))
         #expect((await off.value)["error"]?.string?.hasPrefix("heart_rate_off:") == true)
+
+        // So is a watch that has no sensor, without asking it for the days it cannot have.
+        let asked = fx.link.actions().count
+        let none = Task { await fx.service.runCommand(MuseTools.healthCommand, ["metric": "heart_rate", "days": 7]) }
+        _ = try #require(await fx.answerNextAction(status: .failed, text: WatchActionRequest.heartRateNoSensor))
+        #expect((await none.value)["code"]?.string == "no_heart_rate_sensor")
+        #expect(fx.link.actions().count == asked + 1)
     }
 
     @Test func theFirstUseIsAskedOnTheWatchAndAlwaysAllowIsKept() async throws {

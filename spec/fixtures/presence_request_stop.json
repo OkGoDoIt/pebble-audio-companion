@@ -1,0 +1,11 @@
+{
+  "channel": "control_in",
+  "description": "Receiver asks once more, and for no more changes",
+  "expect": "parse",
+  "fields": {
+    "mode": 2,
+    "request_token": 66
+  },
+  "name": "presence_request_stop",
+  "size": 3
+}

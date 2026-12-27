@@ -75,6 +75,22 @@ import Testing
         #expect(result.ids.isEmpty && !result.needsAudio)
     }
 
+    /// The screen draws the watch while asking it, so a round one has to be known as round by then.
+    @Test("a watch says its shape and whether it is connected, each as far as it is known")
+    func shapeAndConnection() {
+        func only(_ hardware: WatchHardware, connected: Bool = false) -> WatchesToAdd.Candidate? {
+            WatchesToAdd.choose(
+                seen: [SeenWatch(peer: new, hasAudio: true, hardware: hardware, isConnected: connected)],
+                known: []
+            ).candidates.first
+        }
+        #expect(only(WatchHardware())?.shape == nil)
+        #expect(only(WatchHardware())?.isConnected == false)
+        #expect(only(WatchHardware(platform: 21))?.shape == .round)
+        #expect(only(WatchHardware(revision: "getafix_dvt2"), connected: true)?.shape == .round)
+        #expect(only(WatchHardware(revision: "obelix_pvt"), connected: true)?.isConnected == true)
+    }
+
     @Test("two new watches at once are both listed, in the order they turned up")
     func twoNewWatches() {
         #expect(choose([(another, true), (new, true)], known: [registered(mine)]).ids == [another.id, new.id])

@@ -1,4 +1,7 @@
+import Firmware
 import Foundation
+import Receiver
+import SegmentStore
 import Testing
 
 /// Settings · Watch: the firmware-version unpacking, and the two pieces of copy that exist to
@@ -37,6 +40,25 @@ struct WatchSettingsTests {
     /// survive the round trip rather than wrapping.
     @Test func patchUsesTheFullLowHalfWord() {
         #expect(LiveWatchStatusSource.firmwareLabel(0x0409_0101) == "v4.9.257")
+    }
+
+    // MARK: - Which watch it is
+
+    /// What an update is matched against. Everything about a watch comes from the same reading of
+    /// it, and two watches are told apart even when one took the other's place.
+    @Test func anIdentityIsOneWatchs() {
+        let (time, round) = (UUID(), UUID())
+        let first = LiveWatchStatusSource.identity(
+            .init(id: .first, hardware: WatchHardware(revision: "obelix_pvt"), firmwareRevision: "v4.48-1"),
+            KnownWatch(id: .first, peripheralId: time))
+        let successor = LiveWatchStatusSource.identity(
+            .init(id: .first, hardware: WatchHardware(platform: 21)),
+            KnownWatch(id: .first, peripheralId: round))
+        #expect(first.hardware == .obelixPVT)
+        #expect(first.firmwareRevision == "v4.48-1")
+        #expect(successor.hardware == .getafixDVT2)
+        #expect(successor.firmwareRevision == nil)
+        #expect(first.watchId != successor.watchId)
     }
 
     // MARK: - The row that used to say "Find Watch"

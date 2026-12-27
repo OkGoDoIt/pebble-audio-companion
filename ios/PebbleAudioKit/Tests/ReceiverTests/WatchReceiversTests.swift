@@ -251,6 +251,12 @@ import WireProtocol
 
         // What a screen sees of the list in between: each row whole, never half of each watch.
         let mixed = Locked(0)
+        let builds = phone.watches.face.watch.observe { build in
+            let board = build.id == .first ? "obelix_pvt" : "getafix_dvt2"
+            if build.hardware.revision != board || (build.id != .first && build.firmwareRevision == "v4.48-1") {
+                mixed.withLock { $0 += 1 }
+            }
+        }
         let observation = phone.watches.list.observe { rows in
             for row in rows where row.firmwareRevision == "v4.48-1" && row.id != .first {
                 mixed.withLock { $0 += 1 }
@@ -274,8 +280,10 @@ import WireProtocol
         #expect(face.watchBatteryPercent.value == 55)
         #expect(phone.row(w2)?.firmwareRevision == "v4.48-2")
         #expect(phone.row(.first)?.firmwareRevision == "v4.48-3")
+        #expect(face.watch.value.id == w2 && face.watch.value.firmwareRevision == "v4.48-2")
         #expect(mixed.value == 0)
         observation.cancel()
+        builds.cancel()
     }
 
     @Test("with recording paused the change is immediate, and only the new watch records after")

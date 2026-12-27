@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "v4.48.0-1700-g1a2b3c4d5",
+      "board": "obelix",
+      "hwrev": "obelix_pvt",
+      "publishedAt": "2027-01-10T12:00:00Z",
+      "notes": "- services/audio_companion: a change to both watches",
+      "url": "https://example.invalid/releases/download/audio-companion-v4.48.0-1700-g1a2b3c4d5/Pebble-Time-2-AudioCompanion-v4.48.0-1700-g1a2b3c4d5.pbz",
+      "sizeBytes": 3500000,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  ],
+  "boardReleases": [
+    {
+      "version": "v4.48.0-1690-g5d4c3b2a1",
+      "board": "getafix",
+      "hwrev": "getafix_dvt2",
+      "publishedAt": "2027-01-08T12:00:00Z",
+      "notes": "- boards/getafix: a change to the Round 2",
+      "url": "https://example.invalid/releases/download/audio-companion-v4.48.0-1690-g5d4c3b2a1/Pebble-Round-2-dvt2-AudioCompanion-v4.48.0-1690-g5d4c3b2a1.pbz",
+      "sizeBytes": 3300000,
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "version": "v4.48.0-1690-g5d4c3b2a1",
+      "board": "getafix",
+      "hwrev": "getafix_dvt2",
+      "url": "https://example.invalid/no-digest.pbz"
+    },
+    {
+      "version": "v4.48.0-1800-g0f0f0f0f0",
+      "board": "getafix",
+      "url": "https://example.invalid/names-no-hardware.pbz",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  ]
+}

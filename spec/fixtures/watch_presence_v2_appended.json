@@ -1,0 +1,17 @@
+{
+  "channel": "control_out",
+  "description": "Bytes appended after the 18 of presence_version 1 are ignored",
+  "expect": "parse",
+  "fields": {
+    "battery_percent": 76,
+    "flags": 6,
+    "hw_platform": 21,
+    "presence_version": 1,
+    "reason": 2,
+    "seconds_since_button": 95,
+    "seconds_since_motion": 0,
+    "seconds_since_power_change": 5400
+  },
+  "name": "watch_presence_v2_appended",
+  "size": 21
+}

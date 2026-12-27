@@ -33,6 +33,7 @@ import dev.audiocompanion.protocol.StreamGap
 import dev.audiocompanion.protocol.StreamStart
 import dev.audiocompanion.protocol.StreamStop
 import dev.audiocompanion.protocol.StreamTime
+import dev.audiocompanion.protocol.WatchPresence
 import dev.audiocompanion.protocol.WatchStats
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -509,6 +510,8 @@ class AudioReceiverSession(
             is MuseSetupRx, is MuseSetupEvent, is PttEvent, is WatchActionResult -> Unit
             // Only sent to a session that asked with RECEIVER_OPTIONS, which this one never does.
             is WatchStats -> Unit
+            // Only sent to a receiver that asked, which one with a single watch never does.
+            is WatchPresence -> Unit
         }
     }
 

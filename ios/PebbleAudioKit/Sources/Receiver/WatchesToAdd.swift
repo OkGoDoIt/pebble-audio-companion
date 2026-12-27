@@ -6,6 +6,17 @@ public struct WatchesToAdd: Equatable, Sendable {
         /// This phone's Bluetooth identifier for it.
         public let id: UUID
         public let name: String?
+        /// The shape of its screen, or nil when it has not said enough to tell.
+        public let shape: WatchShape?
+        /// The phone already holds a connection to it, rather than having seen it nearby.
+        public let isConnected: Bool
+
+        public init(id: UUID, name: String?, shape: WatchShape? = nil, isConnected: Bool = false) {
+            self.id = id
+            self.name = name
+            self.shape = shape
+            self.isConnected = isConnected
+        }
     }
 
     /// Only watches that can be added right now, in the order they turned up.
@@ -23,6 +34,10 @@ struct SeenWatch: Equatable, Sendable {
     /// Whether it offers the audio service. Nil until it has been asked: neither its being
     /// connected nor its advertisement says, since every watch of its kind looks the same there.
     var hasAudio: Bool?
+    /// What it has said about which watch it is, in passing or when it was asked.
+    var hardware = WatchHardware()
+    /// Whether the phone was connected to it already.
+    var isConnected = false
 }
 
 extension WatchesToAdd {
@@ -36,7 +51,11 @@ extension WatchesToAdd {
         var result = WatchesToAdd()
         for watch in seen where !isKnown(watch.peer, known) {
             switch watch.hasAudio {
-            case true?: result.candidates.append(Candidate(id: watch.peer.id, name: watch.peer.name))
+            case true?:
+                result.candidates.append(
+                    Candidate(
+                        id: watch.peer.id, name: watch.peer.name, shape: watch.hardware.shape,
+                        isConnected: watch.isConnected))
             case false?: result.sawWatchWithoutAudio = true
             case nil: break
             }
