@@ -764,8 +764,9 @@ apply to both. The first is the recording, the microphone every other stream car
 extra. `STREAM_START` does not change (`channels` stays 1).
 
 Any frame may carry the first alone, and a receiver decides frame by frame. The watch leaves the
-second out while its spool is on the heap or past 60 % full, while it is too busy to encode both,
-and while it is short of memory. Quiet is judged on the first microphone and skips both.
+second out while its spool is on the heap or past 60 % full, while the receiver is away and the
+first may need the rest of the spool, while it is too busy to encode both, and while it is short of
+memory. Quiet is judged on the first microphone and skips both.
 
 A Speex wideband frame states its own size, which is how the two are told apart. From its first
 bit, most significant first: one 0 bit, then 4 bits of narrowband mode; the narrowband part is
