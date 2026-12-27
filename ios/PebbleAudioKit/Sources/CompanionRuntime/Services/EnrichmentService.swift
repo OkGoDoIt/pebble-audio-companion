@@ -670,7 +670,7 @@ public actor EnrichmentService {
         cachedContributions = rebuilt.contributions
         cachedBoundaryCandidates = rebuilt.candidates
         guard settling else { return rebuilt }
-        await reconcile(after: rebuilt)
+        await reconcile(after: rebuilt, segments: segments)
         if rebuilt.structureChanged { await withdrawStaleTitles(rebuilt.conversations) }
         await donateReplaced(rebuilt.conversations)
         return rebuilt
@@ -726,9 +726,19 @@ public actor EnrichmentService {
     ///
     /// Never fails the regroup: the grouping is already written, and everything this does is
     /// done again, from the database alone, by the next launch's sweep.
-    private func reconcile(after rebuilt: ConversationGrouper.RebuiltGrouping) async {
+    private func reconcile(
+        after rebuilt: ConversationGrouper.RebuiltGrouping, segments: [SegmentMeta]
+    ) async {
         var superseded = Set<String>()
+        let moves = rebuilt.structureChanged || !sweptThisLaunch
         do {
+            if moves {
+                let outcome = try await reconciler.supersedeCovered(
+                    previous: rebuilt.previous, contributions: rebuilt.contributions,
+                    segments: segments)
+                superseded.formUnion(outcome.superseded.keys)
+                logReconciled(outcome, what: "covered by the other watch")
+            }
             if rebuilt.structureChanged, !rebuilt.previous.isEmpty {
                 let outcome = try await reconciler.reconcile(
                     previous: rebuilt.previous, current: rebuilt.conversations)
@@ -740,6 +750,11 @@ public actor EnrichmentService {
                 sweptThisLaunch = true
                 superseded.formUnion(outcome.superseded.keys)
                 logReconciled(outcome, what: "launch sweep")
+            }
+            if moves {
+                let outcome = try await reconciler.repointCovered(
+                    contributions: rebuilt.contributions, segments: segments)
+                logReconciled(outcome, what: "covered by the other watch")
             }
         } catch {
             log.failure("conversation reconcile", error)
