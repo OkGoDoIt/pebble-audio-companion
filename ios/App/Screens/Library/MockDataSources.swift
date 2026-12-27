@@ -256,38 +256,38 @@ final class MockWorld {
             // conversations each leaving one follow-up the app was unsure of. Clear of
             // "long-day" (9:44–10:48), whose middle the History moment test opens.
             MockConversation(
-                id: "visit-catchup",
-                title: "Catching up about the visit",
-                summary: "When Oliver could visit, and who to ask about the dates.",
+                id: "cabin-catchup",
+                title: "Catching up about the cabin",
+                summary: "When the lake cabin is free, and who to ask about the dates.",
                 start: today(10, 50), end: today(11, 8),
                 tags: [ConversationTag(id: "tag-travel", name: "travel", source: "ai")],
                 transcript: [
                     turn("vn1", "S1", "Roger", .you,
-                         "I should ask his mom when he could actually come over."),
+                         "I should ask his sister when the cabin is actually free."),
                 ],
                 player: PlayerDisplay(durationMs: 19 * 60_000),
                 provenanceProvider: "Soniox", provenanceDate: today(11, 9)
             ),
             MockConversation(
-                id: "clinic-call",
-                title: "Call about the appointment",
-                summary: "Confirming today's clinic appointment and how to pay.",
+                id: "framer-call",
+                title: "Call about the picture frame",
+                summary: "Confirming today's picture frame pickup and how to pay.",
                 start: today(11, 18), end: today(11, 26),
                 transcript: [
                     turn("cc1", "S1", "Roger", .you,
-                         "I'll pay the clinic when I'm there on the twenty-second."),
+                         "I'll pay the framer when I'm there on the twenty-second."),
                 ],
                 player: PlayerDisplay(durationMs: 8 * 60_000),
                 provenanceProvider: "Soniox", provenanceDate: today(11, 27)
             ),
             MockConversation(
-                id: "stage-blacks",
-                title: "Planning stage blacks",
-                summary: "What to wear for the show: plain black, nothing shiny.",
+                id: "picnic",
+                title: "Planning the picnic",
+                summary: "What to bring for the picnic: a plain white tablecloth.",
                 start: today(13, 28), end: today(13, 41),
                 transcript: [
                     turn("sb1", "S1", "Roger", .you,
-                         "Plain black, no logo, nothing that catches the light."),
+                         "Plain white, no print, nothing that shows every crease."),
                 ],
                 player: PlayerDisplay(durationMs: 13 * 60_000),
                 provenanceProvider: "Soniox", provenanceDate: today(13, 42)
@@ -1484,40 +1484,40 @@ extension MockWorld {
         }
         return [
             item(
-                "fu-muse-ptt",
-                "Fix Muse push-to-talk: a quick release should just open the app and keep the conversation",
-                conversation: "app-redesign", at: said(4, 8, 9),
-                quote: "Create a follow-up for this. A quick release should just open the app.",
+                "fu-timer",
+                "Fix the kitchen timer: a quick press should just stop the sound and keep the time that is left",
+                conversation: "app-redesign", at: said(6, 15, 9),
+                quote: "Create a follow-up for this. A quick press should just stop the sound.",
                 stage: .reminder),
             item(
-                "fu-auto-reminders",
-                "Send automatic follow-ups from Pebble Audio conversations to iOS Reminders",
-                conversation: "app-redesign", at: said(4, 8, 40),
-                quote: "Remind me to send the automatic follow-ups to Reminders.",
+                "fu-meal-plan",
+                "Send the weekly meal plan from the shared notes to the family calendar",
+                conversation: "app-redesign", at: said(6, 15, 40),
+                quote: "Remind me to send the meal plan to the family calendar.",
                 stage: .reminder),
             item(
-                "fu-quick-action", "Add a Pebble quick action to mark a moment as important",
-                conversation: "app-redesign", at: said(4, 9, 7),
-                quote: "Remind me to add a quick action that marks a moment.", stage: .reminder),
+                "fu-shelf", "Add a second pantry shelf to keep the tall jars together",
+                conversation: "app-redesign", at: said(6, 16, 7),
+                quote: "Remind me to add a second shelf for the tall jars.", stage: .reminder),
             item(
-                "fu-oliver", "Talk to Oliver’s mother about when Oliver can visit",
-                conversation: "visit-catchup", at: said(10, 55, 11),
-                quote: "I should ask his mom when he could actually come over.",
-                why: "the trip gets planned without the dates that work", stage: .suggested),
+                "fu-cabin", "Ask Oliver’s sister about when the lake cabin is free",
+                conversation: "cabin-catchup", at: said(10, 55, 11),
+                quote: "I should ask his sister when the cabin is actually free.",
+                why: "the weekend gets planned without the dates that work", stage: .suggested),
             item(
-                "fu-clinic", "Pay the clinic at the October 22 appointment",
-                conversation: "clinic-call", at: said(11, 20, 14),
-                quote: "I’ll pay the clinic when I’m there on the twenty-second.",
+                "fu-framer", "Pay the framer at the October 22 picture pickup",
+                conversation: "framer-call", at: said(11, 20, 14),
+                quote: "I’ll pay the framer when I’m there on the twenty-second.",
                 why: "you’ll have to settle the bill separately later", due: startOfToday,
                 stage: .suggested),
             item(
-                "fu-shirt", "Buy a plain black shirt without a logo for stage blacks",
-                conversation: "stage-blacks", at: said(13, 30, 6),
-                quote: "Plain black, no logo, nothing that catches the light.", stage: .suggested),
+                "fu-tablecloth", "Buy a plain white tablecloth without a print for the picnic",
+                conversation: "picnic", at: said(13, 30, 6),
+                quote: "Plain white, no print, nothing that shows every crease.", stage: .suggested),
             item(
-                "fu-dhl", "Look up DHL locations and their mailing details",
+                "fu-bike", "Look up bike shops and their weekend opening hours",
                 conversation: "app-redesign", at: said(14, 41, 5),
-                quote: "Mark this one: DHL locations and their mailing details.", stage: .reminder),
+                quote: "Mark this one: bike shops and their weekend opening hours.", stage: .reminder),
         ]
     }
 }

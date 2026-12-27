@@ -84,7 +84,7 @@ public static class ViewText
 		return List(parts);
 	}
 
-	/// <summary>The city of an IANA zone, the way the app names it: <c>Asia/Ho_Chi_Minh</c> is <c>Ho Chi Minh</c>.</summary>
+	/// <summary>The city of an IANA zone, the way the app names it: <c>America/New_York</c> is <c>New York</c>.</summary>
 	public static string Place(string zoneId)
 	{
 		var city = zoneId.Split('/').Last();

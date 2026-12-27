@@ -45,9 +45,9 @@ struct RemindersReviewTests {
             item("asked-2", said: ms(hour: 14, minute: 41), stage: .reminder,
                 decided: decidedThisMorning),
             item("oliver", said: ms(hour: 10, minute: 5), stage: .suggested),
-            item("clinic", said: ms(hour: 11, minute: 20), stage: .suggested,
+            item("framer", said: ms(hour: 11, minute: 20), stage: .suggested,
                 due: ms(hour: 0, minute: 0)),
-            item("shirt", said: ms(hour: 13, minute: 30), stage: .suggested),
+            item("tablecloth", said: ms(hour: 13, minute: 30), stage: .suggested),
             // Decided at 4 AM today: still yesterday's app day.
             item("yesterday", said: ms(hour: 22, minute: 0, dayOffset: -1), stage: .reminder,
                 decided: ms(hour: 4, minute: 0)),
@@ -67,9 +67,9 @@ struct RemindersReviewTests {
 
         await model.start(.review)
         #expect(model.phase == .cards)
-        #expect(model.queue.map(\.id) == ["oliver", "clinic", "shirt"])
+        #expect(model.queue.map(\.id) == ["oliver", "framer", "tablecloth"])
         #expect(model.counter == "1 of 3")
-        #expect(model.behind.map(\.id) == ["clinic", "shirt"])
+        #expect(model.behind.map(\.id) == ["framer", "tablecloth"])
 
         await model.decide(.skip)?.value
         #expect(model.counter == "2 of 3")
@@ -77,15 +77,15 @@ struct RemindersReviewTests {
         await model.decide(.remind)?.value
 
         #expect(fake.rows.first { $0.id == "oliver" }?.stage == .skipped)
-        #expect(fake.rows.first { $0.id == "clinic" }?.stage == .reminder)
-        #expect(fake.rows.first { $0.id == "shirt" }?.stage == .reminder)
+        #expect(fake.rows.first { $0.id == "framer" }?.stage == .reminder)
+        #expect(fake.rows.first { $0.id == "tablecloth" }?.stage == .reminder)
         // Alerts are asked about once, for the first dated reminder.
         #expect(datedReminders == 1)
 
         // Today's decisions, automatic ones included, in the order they were said; not
         // yesterday's, and not what an assistant added.
         #expect(model.phase == .summary)
-        #expect(model.summary.map(\.id) == ["asked-1", "oliver", "clinic", "shirt", "asked-2"])
+        #expect(model.summary.map(\.id) == ["asked-1", "oliver", "framer", "tablecloth", "asked-2"])
         #expect(model.addedCount == 4)
     }
 
@@ -140,10 +140,10 @@ struct RemindersReviewTests {
         let model = ReminderReviewModel(source: fake, now: { now }) { alerts += 1 }
         await model.start(.review)
         await model.decide(.skip)?.value
-        try await model.saveDetails(id: "clinic", text: "Call clinic", dueAt: nil, priority: .low)
+        try await model.saveDetails(id: "framer", text: "Call framer", dueAt: nil, priority: .low)
         #expect(model.current?.dueAtMs == nil)
         await model.decide(.skip)?.value
-        let saved = try #require(fake.rows.first { $0.id == "clinic" })
+        let saved = try #require(fake.rows.first { $0.id == "framer" })
         #expect(saved.stage == .skipped)
         #expect(saved.dueAtMs == nil)
         #expect(saved.priority == .low)
@@ -182,7 +182,7 @@ struct RemindersReviewTests {
         }
         try await model.saveDetails(id: "oliver", text: "Call Oliver", dueAt: nil, priority: .normal)
         await #expect(throws: (any Error).self) {
-            try await model.saveDetails(id: "clinic", text: "Wrong card", dueAt: nil, priority: .high)
+            try await model.saveDetails(id: "framer", text: "Wrong card", dueAt: nil, priority: .high)
         }
         await #expect(throws: (any Error).self) {
             try await model.saveDetails(id: "oliver", text: "  ", dueAt: nil, priority: .high)
