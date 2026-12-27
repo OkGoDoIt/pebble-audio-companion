@@ -28,6 +28,7 @@ How the app decides which watch records is not here. This is what the person see
 |---|---|---|---|
 | Recording | Recording | `good` | yes |
 | Connected and not recording | Ready | `neutralDot` | yes |
+| Chosen in the app, first audio not here yet | Starting… | `neutralDot` | yes |
 | On its charger | Charging | `neutralDot` | yes |
 | No link | Not connected | `neutralDot` | never: an old number reads as a current one |
 
@@ -85,6 +86,8 @@ This Watch…; the footer about the watch's own menu.
 
 - Ready: "Records when you put it on." and a bordered "Record from This Watch". It is a way to
   overrule, not a step in a swap, so it is bordered and never filled.
+- Starting…: neither. After "Record from This Watch" the other one goes on recording until this one's
+  first audio is here, so nothing says Recording before it is.
 - Recording: neither.
 - Charging, Not connected: the state, and nothing to press in that card.
 - Removing asks first, and says what goes and what stays. The other watch keeps recording. Every
@@ -112,9 +115,12 @@ step on a quiet line at the bottom says so.
 - A Pebble that is connected to the phone but does not run this firmware cannot be added yet, so it
   is not a row.
 - One watch to add is a list with one row. The choice is never skipped.
+- With Bluetooth off, or not allowed, there is no look: onboarding's card for that takes the list's
+  place.
 - "Looking for watches…" stays as the last row for as long as the list is open.
 - When a look has turned up nothing to add, a card under the list says "No watch ready to add" and
-  offers the firmware guide. It is not an error: the dot is neutral, and the list goes on looking. If
+  offers the firmware guide. It comes up at once when a watch without the audio firmware was seen, and
+  after six seconds when nothing was. It is not an error: the dot is neutral, and the list goes on looking. If
   every watch around is already added, it is this same state. When a watch turns up, its row appears
   and the card goes.
 

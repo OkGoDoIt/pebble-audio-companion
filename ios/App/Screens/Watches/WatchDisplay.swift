@@ -1,11 +1,9 @@
 import AppDB
 import Foundation
+import Receiver
 
 // What the screens know about a watch, as plain values. Nothing here touches Bluetooth, the store,
 // or the runtime: an adapter fills these in, and previews, tests, and `-demo-data` make them up.
-
-/// The two outlines a watch is drawn with.
-enum WatchShape: Equatable, Sendable { case rectangular, round }
 
 /// One watch that has been added to this phone.
 struct WatchDisplay: Identifiable, Equatable, Sendable {
