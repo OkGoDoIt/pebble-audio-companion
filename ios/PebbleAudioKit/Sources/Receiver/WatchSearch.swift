@@ -24,15 +24,26 @@ struct WatchSearch {
     static let checkTimeoutMs: Int64 = 10_000
     static let recheckMs: Int64 = 10_000
 
-    /// A watch turned up, or turned up again with more to say about itself.
-    mutating func saw(_ peer: WatchPeer, atMs: Int64) {
-        guard let index = entries.firstIndex(where: { $0.watch.peer.id == peer.id }) else {
+    /// A watch turned up, or turned up again with more to say about itself. What it said before
+    /// is kept where it says nothing now.
+    mutating func saw(_ peer: WatchPeer, hardware: WatchHardware? = nil, atMs: Int64) {
+        let index = entries.firstIndex { $0.watch.peer.id == peer.id } ?? {
             entries.append(Entry(watch: SeenWatch(peer: peer), checkAtMs: atMs))
-            return
-        }
+            return entries.count - 1
+        }()
         let known = entries[index].watch.peer
         entries[index].watch.peer = WatchPeer(
             id: peer.id, name: peer.name ?? known.name, serialHash: peer.serialHash ?? known.serialHash)
+        if let platform = hardware?.platform { entries[index].watch.hardware.platform = platform }
+        if let revision = hardware?.revision { entries[index].watch.hardware.revision = revision }
+    }
+
+    /// Which watches the phone holds a connection to now. `busy` are the ones this search is, or
+    /// was just, connected to itself: they say nothing about how things were before.
+    mutating func connected(_ ids: Set<UUID>, busy: Set<UUID>) {
+        for index in entries.indices where !busy.contains(entries[index].watch.peer.id) {
+            entries[index].watch.isConnected = ids.contains(entries[index].watch.peer.id)
+        }
     }
 
     /// The watch to connect to now, if it is time for one. Never one that is already on the list:
