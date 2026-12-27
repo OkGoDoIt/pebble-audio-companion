@@ -247,11 +247,13 @@ struct AddWatchDone: View {
                 .foregroundStyle(Tokens.label)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            Text(Copy.Watches.addedLine)
-                .font(AppFont.bodyPlain)
-                .foregroundStyle(Tokens.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 300)
+            if WatchesSources.followTheWrist {
+                Text(Copy.Watches.addedLine)
+                    .font(AppFont.bodyPlain)
+                    .foregroundStyle(Tokens.tertiary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 300)
+            }
         } end: {
             Button(Copy.Common.done, action: done).buttonStyle(.primaryFilled)
             if let recording { QuietWatchLine(watch: recording, showsBattery: false) }

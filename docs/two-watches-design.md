@@ -29,6 +29,7 @@ How the app decides which watch records is not here. This is what the person see
 | Recording | Recording | `good` | yes |
 | Connected and not recording | Ready | `neutralDot` | yes |
 | Chosen in the app, first audio not here yet | Starting… | `neutralDot` | yes |
+| Background audio turned off on the watch | Background audio off | `neutralDot` | yes |
 | On its charger | Charging | `neutralDot` | yes |
 | No link | Not connected | `neutralDot` | never: an old number reads as a current one |
 
@@ -60,6 +61,11 @@ Names come from the model and can be changed. Two of one model carry the last fo
 
 They live in `Copy+Watches.swift`; the ones that already existed stay where they were.
 
+**Until the watches switch by themselves.** For now a watch is chosen on its page, so two lines above
+are left out: "Records when you put it on." and "The one you wear does the recording." Both come back
+with `WatchesSources.followTheWrist`, on the day that wearing a watch is enough. Nothing else on these
+screens changes then.
+
 ## The screens
 
 Images are 375 points wide, light. Dark and 430 are beside them in
@@ -84,12 +90,17 @@ a row to read past every day. Quiet Time and Pebble App Plugin stay on the watch
 The title is the watch's name. In order: its state and battery; Name and Firmware; Reconnect; Remove
 This Watch…; the footer about the watch's own menu.
 
-- Ready: "Records when you put it on." and a bordered "Record from This Watch". It is a way to
-  overrule, not a step in a swap, so it is bordered and never filled.
+- Ready: a bordered "Record from This Watch". It is a way to overrule, not a step in a swap, so it is
+  bordered and never filled. Above it goes "Records when you put it on.", once that is so (see
+  "Until the watches switch by themselves").
+- Background audio off: the button without that line. The watch asks to turn it on.
 - Starting…: neither. After "Record from This Watch" the other one goes on recording until this one's
   first audio is here, so nothing says Recording before it is.
 - Recording: neither.
 - Charging, Not connected: the state, and nothing to press in that card.
+- Firmware: the watch in use has a row that leads to the firmware screen, and an "Update Watch" row
+  when a newer build is out, as with one watch. The other one's row only says what it runs, because
+  the firmware screens speak for the watch in use.
 - Removing asks first, and says what goes and what stays. The other watch keeps recording. Every
   recording stays.
 

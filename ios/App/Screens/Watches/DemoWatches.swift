@@ -13,11 +13,15 @@ import Observation
 @Observable
 final class DemoWatches: WatchesSource {
     enum Scenario: String, CaseIterable {
-        case two, away, swap, idle
+        case two, switching, away, swap, idle
 
         var watches: [WatchDisplay] {
             switch self {
             case .two: return [DemoWatches.time2, DemoWatches.round2]
+            case .switching:
+                var other = DemoWatches.round2
+                other.state = .starting
+                return [DemoWatches.time2, other]
             case .away:
                 var other = DemoWatches.round2
                 other.state = .notConnected

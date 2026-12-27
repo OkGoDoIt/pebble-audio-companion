@@ -1,3 +1,4 @@
+import Firmware
 import SwiftUI
 
 /// One watch's own page, once there is more than one. With one watch, `SettingsWatchScreen` is
@@ -10,6 +11,9 @@ struct WatchPageScreen: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @State private var link: WatchLinkAttempt = .idle
+    /// About the watch in use, as everything about firmware is.
+    @State private var firmware = SettingsFirmwareScreen.makeModel()
+    @State private var opensFirmware = false
 
     init(id: WatchDisplay.ID, source: any WatchesSource) {
         _id = State(initialValue: id)
@@ -38,14 +42,37 @@ struct WatchPageScreen: View {
                     SettingsPushRow(
                         title: Copy.Settings.Watch.firmware, value: source.firmware(of: id)
                     ) {
-                        SettingsFirmwareScreen()
+                        SettingsFirmwareScreen(model: firmware)
+                    }
+                    if let update {
+                        TintActionRow(
+                            title: Copy.Firmware.updateWatch,
+                            subtitle: Copy.Firmware.updateAvailable(update.version.label)
+                        ) {
+                            opensFirmware = true
+                        }
                     }
                 } else if let version = source.firmware(of: id) {
                     SettingsRow(
                         title: Copy.Settings.Watch.firmware, value: version, showsChevron: false)
                 }
             }
+            .navigationDestination(isPresented: $opensFirmware) {
+                SettingsFirmwareScreen(model: firmware)
+            }
+            .task(id: isInUse) {
+                if isInUse, firmware.availability == nil { await firmware.refresh() }
+            }
+            .onChange(of: SettingsDataSources.current.watch.identity) { firmware.reevaluate() }
         }
+    }
+
+    /// A newer build than the one this watch says it runs, as the page for a single watch offers it.
+    private var update: FirmwareRelease? {
+        guard let availability = firmware.availability, availability.isUpdate,
+            firmware.known?.isFromWatch == true
+        else { return nil }
+        return availability.release
     }
 
     private var isInUse: Bool { WatchesInUse(source.watches)?.lead.id == id }
@@ -156,7 +183,7 @@ struct WatchPage<Firmware: View>: View {
                     watch.spoken(instead?.text ?? watch.state.word.lowercased()))
                 if canTakeOver {
                     // Putting on a watch whose background audio is off records nothing.
-                    if watch.state == .ready {
+                    if WatchesSources.followTheWrist, watch.state == .ready {
                         Text(Copy.Watches.recordsWhenWorn)
                             .font(AppFont.subBody)
                             .foregroundStyle(Tokens.tertiary)
