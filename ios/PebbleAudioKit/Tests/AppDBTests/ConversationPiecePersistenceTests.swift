@@ -831,7 +831,8 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         #expect(
             read.inputs
                 == ConversationCutInputs(
-                    splits: ["a": [400_000], "b": [5]], joins: ["a": [800_000]]))
+                    splits: ["a": [400_000], "b": [5]], joins: ["a": [800_000]],
+                    joinPoints: ["a": [800_000]]))
         #expect(read.overrides.isEmpty)
 
         // Changing one's mind at the same place replaces the decision; it does not add a second.

@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import SegmentStore
 
 // Which part of each recording the timeline is made of, when two watches recorded the same minutes.
@@ -49,6 +50,12 @@ public struct SourceContributions: Equatable, Sendable {
 
     /// Nothing of this recording is on the timeline: another watch's covers all of it.
     public func isCovered(_ segmentId: String) -> Bool { partial[segmentId]?.isEmpty == true }
+
+    /// This recording is the one the timeline shows at an instant: whether to show a turn of its
+    /// that starts then, for a reader that goes by the clock and not by a conversation's pieces.
+    public func shows(_ segmentId: String, atMs: Int64) -> Bool {
+        partial[segmentId]?.contains { $0.startWallMs <= atMs && atMs < $0.endWallMs } ?? true
+    }
 
     /// The pieces of the recording that are on the timeline.
     public func pieces(of segmentId: String) -> [ConversationMember] {
@@ -135,6 +142,19 @@ public enum SourceOverlap {
         return out
     }
 
+    /// The same, for the watch in use and the deleted minutes as the database has them now.
+    public static func contributions(
+        segments: [SegmentMeta], openSegmentId: String?,
+        evidence: [String: SegmentSpeechEvidence] = [:], memo: SourceOverlapMemo? = nil,
+        in db: Database
+    ) throws -> SourceContributions {
+        contributions(
+            segments: segments, use: try WatchUseJournal.fetchTimeline(db),
+            openSegmentIds: ConversationGrouper.openSegmentIds(
+                among: segments, stored: openSegmentId),
+            deleted: try DeletedMinutesStore.fetchAll(db), evidence: evidence, memo: memo)
+    }
+
     /// Everything one group's answer depends on.
     private static func hash(
         _ metas: [SegmentMeta], from: Int64, to: Int64, use: WatchUseTimeline,
@@ -166,9 +186,16 @@ public enum SourceOverlap {
         return hasher.finalize()
     }
 
+    /// Where an instant is in a recording's stored audio. A recording whose records do not say
+    /// where in its span the audio is holds it from its start, which is where its words are placed.
+    static func media(atWall wallMs: Int64, startMs: Int64, clock: SegmentMediaClock) -> Int64 {
+        let offset = max(wallMs - startMs, 0)
+        return clock.isExact ? clock.media(fromWall: offset) : min(offset, clock.mediaSpanMs)
+    }
+
     // MARK: - One group of overlapping recordings
 
-    private struct Track {
+    fileprivate struct Track {
         var meta: SegmentMeta
         var clock: SegmentMediaClock
         var startMs: Int64
@@ -218,8 +245,7 @@ public enum SourceOverlap {
         }
 
         func media(atWall wallMs: Int64) -> Int64 {
-            let offset = max(wallMs - startMs, 0)
-            return clock.isExact ? clock.media(fromWall: offset) : min(offset, clock.mediaSpanMs)
+            SourceOverlap.media(atWall: wallMs, startMs: startMs, clock: clock)
         }
     }
 
@@ -525,6 +551,136 @@ public enum SourceOverlap {
 
     /// How far from a sentence the edge would like to be.
     private static let edgeInsetMs: Int64 = 1_000
+}
+
+// MARK: - Decisions about positions inside recordings
+
+extension SourceContributions {
+    /// The standing decisions about where conversations start, moved to where their moments are on
+    /// this timeline.
+    ///
+    /// A decision names an offset into one recording. Where another watch covers that offset, the
+    /// moment is in the other watch's recording now, and what the person decided about it goes
+    /// there. An offset beside the edge a recording's slice starts at is about that edge, which
+    /// moves a little as the words around it become known. The segmenter's own cuts are only
+    /// carried to an edge: one about covered talk is decided again from the copy that is heard.
+    func placing(
+        overrides: [String: BoundaryDecision], cutInputs: ConversationCutInputs,
+        segments: [SegmentMeta]
+    ) -> (overrides: [String: BoundaryDecision], cutInputs: ConversationCutInputs) {
+        var overrides = overrides
+        var out = cutInputs
+
+        func beside(_ cut: ConversationCut) -> ConversationCut? {
+            guard let slices = partial[cut.segmentId] else { return cut }
+            for low in slices.compactMap(\.piece.startMediaMs)
+            where abs(low - cut.mediaMs) <= SourceOverlap.maxEdgeMoveMs {
+                return ConversationCut(segmentId: cut.segmentId, mediaMs: low)
+            }
+            return slices.contains { $0.piece.contains(mediaMs: cut.mediaMs) } ? cut : nil
+        }
+        func moved(_ cut: ConversationCut) -> ConversationCut? {
+            if let here = beside(cut) { return here }
+            guard cut.mediaMs < .max, let meta = segments.first(where: { $0.segmentId == cut.segmentId })
+            else { return nil }
+            let at =
+                ConversationGrouper.segmentStartMs(meta)
+                + SegmentMediaClock(meta).wallOffset(ofMedia: cut.mediaMs)
+            for other in segments where other.watch != meta.watch {
+                let start = ConversationGrouper.segmentStartMs(other)
+                let holds =
+                    partial[other.segmentId]?.contains { $0.startWallMs <= at && at < $0.endWallMs }
+                    ?? (start <= at && at < ConversationGrouper.segmentEndMs(other))
+                guard holds else { continue }
+                return beside(
+                    ConversationCut(
+                        segmentId: other.segmentId,
+                        mediaMs: SourceOverlap.media(
+                            atWall: at, startMs: start, clock: SegmentMediaClock(other))))
+            }
+            return nil
+        }
+
+        for (segmentId, decision) in overrides
+        where partial[segmentId] != nil && partial[segmentId]?.first?.piece.startMediaMs != nil
+            || partial[segmentId]?.isEmpty == true
+        {
+            overrides[segmentId] = nil
+            guard let cut = moved(ConversationCut(segmentId: segmentId, mediaMs: 0)) else { continue }
+            if cut.mediaMs == 0 {
+                overrides[cut.segmentId] = overrides[cut.segmentId] ?? decision
+            } else if decision == .split {
+                out.splits[cut.segmentId, default: []].insert(cut.mediaMs)
+            } else {
+                out.joins[cut.segmentId, default: []].insert(cut.mediaMs)
+                out.joinPoints[cut.segmentId, default: []].insert(cut.mediaMs)
+            }
+        }
+        for (segmentId, offsets) in cutInputs.committed where partial[segmentId] != nil {
+            out.committed[segmentId] = nil
+            for (mediaMs, reason) in offsets {
+                if let cut = beside(ConversationCut(segmentId: segmentId, mediaMs: mediaMs)) {
+                    out.committed[segmentId, default: [:]][cut.mediaMs] = reason
+                }
+            }
+        }
+        for table in [\ConversationCutInputs.splits, \.joins, \.joinPoints] {
+            for (segmentId, offsets) in cutInputs[keyPath: table] where partial[segmentId] != nil {
+                for mediaMs in offsets {
+                    out[keyPath: table][segmentId]?.remove(mediaMs)
+                }
+                for mediaMs in offsets {
+                    if let cut = moved(ConversationCut(segmentId: segmentId, mediaMs: mediaMs)) {
+                        out[keyPath: table][cut.segmentId, default: []].insert(cut.mediaMs)
+                    }
+                }
+            }
+        }
+        out.joinSpans = cutInputs.joinSpans.map { span in
+            ConversationCutInputs.JoinSpan(
+                from: moved(span.from) ?? span.from, to: span.to.map { moved($0) ?? $0 })
+        }
+        return (overrides, out)
+    }
+}
+
+// MARK: - Holes the other watch filled
+
+/// For a conversation whose pieces come from two watches: how much of a hole in one recording is
+/// still a hole. A recording's gap records are about that recording; where the other watch was
+/// listening the conversation is missing nothing, and anything that lists a conversation's holes
+/// asks here before it says so. With one watch every hole is exactly itself.
+public struct HoleFilling: Sendable {
+    /// When each watch was listening, within its pieces. Empty for one watch.
+    private var heard: [String: [Range<Int64>]] = [:]
+
+    public init(_ pieces: [(meta: SegmentMeta, member: ConversationMember)]) {
+        guard let first = pieces.first?.meta.watch,
+            pieces.contains(where: { $0.meta.watch != first })
+        else { return }
+        for (watch, own) in Dictionary(grouping: pieces, by: \.meta.watch) {
+            heard[watch] = Spans.merged(
+                own.flatMap { meta, member in
+                    let track = SourceOverlap.Track(meta)
+                    let media = member.mediaRange(mediaSpanMs: track.clock.mediaSpanMs)
+                    guard !media.isEmpty else { return [Range<Int64>]() }
+                    let from = track.startMs + track.clock.wallOffset(ofMedia: media.lowerBound)
+                    let to = track.startMs + track.clock.wallOffset(ofMedia: media.upperBound - 1) + 1
+                    return track.heard.compactMap { span in
+                        let lower = max(span.lowerBound, from)
+                        let upper = min(span.upperBound, to)
+                        return upper > lower ? lower..<upper : nil
+                    }
+                })
+        }
+    }
+
+    /// The parts of a hole in `meta`'s recording, on the wall clock, that no other watch heard.
+    public func unfilled(_ hole: Range<Int64>, in meta: SegmentMeta) -> [Range<Int64>] {
+        guard !heard.isEmpty, !hole.isEmpty else { return [hole] }
+        let elsewhere = Spans.merged(heard.filter { $0.key != meta.watch }.flatMap(\.value))
+        return Spans.subtract(elsewhere, from: [hole])
+    }
 }
 
 /// Sorted, separate, half-open stretches of the wall clock.
