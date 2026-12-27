@@ -531,10 +531,11 @@ final class RuntimeFixture: @unchecked Sendable {
             captureIsActive: { settingsBox.captureIntent == .active }
         )
         receiver = ReceiverService(
-            link: link,
+            registry: WatchRegistry(defaults: UserDefaults(suiteName: root.lastPathComponent)!),
+            links: OneWatchLink(link),
             store: store,
             retention: retention,
-            resumeStore: FileReceiverResumeStore(root: root),
+            resumeStore: { [root] in FileReceiverResumeStore(root: root, watch: $0) },
             config: Fixture.receiverConfig(),
             clock: clock,
             initialIntent: settings.captureIntent,

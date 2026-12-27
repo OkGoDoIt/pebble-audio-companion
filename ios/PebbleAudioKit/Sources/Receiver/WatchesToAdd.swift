@@ -44,6 +44,10 @@ extension WatchesToAdd {
         return result
     }
 
+    /// Whether this is a watch already on the list.
+    ///
+    /// Two watches the person gave the same name count as one while the serial number of either is
+    /// not known, so the second is not offered. The names watches come with differ.
     static func isKnown(_ peer: WatchPeer, _ known: [KnownWatch]) -> Bool {
         known.compactMap(\.peer).contains { WatchPeerChoice.accepts(peer, bound: $0) }
     }

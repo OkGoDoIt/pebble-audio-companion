@@ -137,6 +137,18 @@ public struct ReceiverConfig: Sendable {
         self.keepaliveAudioWindowMs = keepaliveAudioWindowMs
         self.idleKeepaliveIntervalMs = idleKeepaliveIntervalMs
     }
+
+    /// The same receiver, for another watch.
+    func `for`(_ watch: WatchID) -> ReceiverConfig {
+        ReceiverConfig(
+            receiverId: receiverId, receiverName: receiverName, watch: watch,
+            protoVersion: protoVersion, checkpointAudioMs: checkpointAudioMs,
+            checkpointMinIntervalMs: checkpointMinIntervalMs,
+            keepaliveIntervalMs: keepaliveIntervalMs, keepaliveMaxFailures: keepaliveMaxFailures,
+            streamVerifyIntervalMs: streamVerifyIntervalMs,
+            keepaliveAudioWindowMs: keepaliveAudioWindowMs,
+            idleKeepaliveIntervalMs: idleKeepaliveIntervalMs)
+    }
 }
 
 /// How long the watch may hold audio before sending it in one burst (`RECEIVER_OPTIONS`
@@ -222,6 +234,10 @@ public actor AudioReceiverSession {
     /// were written against.
     private let deliveryHold: @Sendable () -> DeliveryHold
 
+    /// Whether this watch is kept connected only so that it can be picked up, while another one
+    /// records. Its microphone is off, and the session asks it nothing: it speaks up by itself.
+    private let isParked: @Sendable () -> Bool
+
     /// One-shot permission for asking the watch to enable Background Audio. Lifecycle reconnects
     /// may still want recording, but they must not surprise the user with a watch prompt.
     private let consumeEnableRequestPermission: @Sendable () -> Bool
@@ -256,8 +272,12 @@ public actor AudioReceiverSession {
         captureIntent: @escaping @Sendable () -> CaptureIntent = { .active },
         stayAwake: @escaping @Sendable () -> Bool = { true },
         deliveryHold: @escaping @Sendable () -> DeliveryHold = { .live },
+        isParked: @escaping @Sendable () -> Bool = { false },
         consumeEnableRequestPermission: (@Sendable () -> Bool)? = nil,
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil,
+        momentHandler: (@Sendable (MarkedMoment) async -> Bool)? = nil,
+        assistantHandler: (@Sendable (AssistantInbound) -> Void)? = nil,
+        museSetupHandler: (@Sendable (MuseSetupInbound) -> Void)? = nil,
         log: ReceiverLog = .silent
     ) {
         self.link = link
@@ -270,6 +290,10 @@ public actor AudioReceiverSession {
         self.captureIntent = captureIntent
         self.stayAwake = stayAwake
         self.deliveryHold = deliveryHold
+        self.isParked = isParked
+        self.momentHandler = momentHandler
+        self.assistantHandler = assistantHandler
+        self.museSetupHandler = museSetupHandler
         self.consumeEnableRequestPermission =
             consumeEnableRequestPermission ?? { captureIntent() != .off }
         self.phoneMediaProbe = phoneMediaProbe
@@ -792,7 +816,7 @@ public actor AudioReceiverSession {
         // receive is part of what kept a backgrounded app from ever sleeping.
         let lastReport = streamEvidence.value.lastWatchReportAtMs ?? 0
         let recentCalmReport = !stayAwake()
-            && clock.nowMs - lastReport < config.idleKeepaliveIntervalMs
+            && clock.nowMs - lastReport < idleIntervalMs()
             && !streamEvidence.value.watchReportedStreaming
         if heardOrphanAudio || !recentCalmReport {
             _ = await verifyWatchState()
@@ -969,8 +993,16 @@ public actor AudioReceiverSession {
         if lastAudioAtMs > 0, clock.nowMs - lastAudioAtMs < config.keepaliveAudioWindowMs {
             return true
         }
-        return quietMs >= config.idleKeepaliveIntervalMs
+        return quietMs >= idleIntervalMs()
     }
+
+    /// The slowest the timed checks run. A parked watch is owed nothing, and its link is one more
+    /// that would keep the phone awake, so it is only looked at now and then for having gone stale.
+    private func idleIntervalMs() -> Int64 {
+        isParked() ? Self.parkedIdleIntervalMs : config.idleKeepaliveIntervalMs
+    }
+
+    private static let parkedIdleIntervalMs: Int64 = 15 * 60_000
 
     /// The keepalive while the watch holds audio. It sends nothing between bursts and needs
     /// nothing from us (a burst re-arms its own liveness window, and our checkpoints answer it),
@@ -1000,7 +1032,7 @@ public actor AudioReceiverSession {
     /// idle bound otherwise, so a backgrounded app beside a quiet watch — whose own probe
     /// reports once a minute — reads only when that probe is late.
     private func watchReportMaxAgeMs() -> Int64 {
-        stayAwake() ? config.streamVerifyIntervalMs : config.idleKeepaliveIntervalMs
+        stayAwake() ? config.streamVerifyIntervalMs : idleIntervalMs()
     }
 
     /// Per-connection checkpoint tick: flushes a due CHECKPOINT on a CLOCK, not only when data
@@ -1037,10 +1069,42 @@ public actor AudioReceiverSession {
             if let open = burst, clock.nowMs - open.lastAtMs >= Self.burstEndQuietMs {
                 closeBurst()
             }
+            if authorized, isParked() { await parkIfDue() }
             guard authorized, let ctx = stream else { continue }
             guard clock.nowMs - lastInboundMs >= Self.checkpointStallMs else { continue }
             await maybeSendCheckpoint(ctx)
         }
+    }
+
+    // --- a watch that is not in use -------------------------------------------------------------
+
+    /// When the watch was last asked to stop its microphone on this connection, and whether it
+    /// said it would.
+    private var parkAskedAtMs: Int64 = 0
+    private var parkAcknowledged = false
+    /// The watch gives a pause two minutes to send what it still holds, then keeps the rest for
+    /// when it records again (`PAUSE_FLUSH_MAX_S`). A little under that is a flush cut short.
+    private static let parkFlushLimitMs: Int64 = 110_000
+    private static let parkRetryMs: Int64 = 5_000
+
+    /// Turns the watch's microphone off because another watch records. It first sends what it
+    /// still holds, and stays connected.
+    public func park() async {
+        guard authorized, isParked() else { return }
+        parkAskedAtMs = clock.nowMs
+        parkAcknowledged = await requestPause()
+    }
+
+    /// Asks again when the first time did not reach the watch, and when it had more to send than
+    /// one pause gives it time for: a watch that was away for an hour comes back with all of it,
+    /// and what it does not send now would wait there until it is worn again.
+    private func parkIfDue() async {
+        let now = clock.nowMs
+        guard now - parkAskedAtMs >= Self.parkRetryMs else { return }
+        let lastAudio = streamEvidence.value.lastAudioAtMs ?? 0
+        let cutShort = lastAudio - parkAskedAtMs >= Self.parkFlushLimitMs
+            && now - lastAudio >= Self.parkRetryMs
+        if !parkAcknowledged || cutShort { await park() }
     }
 
     /// Sequence/contiguity tracker for the open stream.
@@ -2231,6 +2295,7 @@ public actor AudioReceiverSession {
     /// Plan 6.1: `wantPaused = (intent != .active) || policyFlags != 0`.
     private func reconcileWatchState() async {
         if !authorized { return }
+        if isParked() { return await park() }
         let pausedOnWatch = watchServiceState.value == Int(ServiceState.pausedPolicy.rawValue)
         let intent = captureIntent()
         let wantPaused = intent != .active || policy.receiverFlags() != 0
@@ -2747,6 +2812,7 @@ public actor AudioReceiverSession {
         lastDataInboundMs = 0
         reauthorizingAfterEnable = false
         lastPolicyResumeAtMs = nil
+        parkAcknowledged = false
         inFlightToken = nil
         inFlightSinceMs = 0
         lastOutboundControlMs = 0

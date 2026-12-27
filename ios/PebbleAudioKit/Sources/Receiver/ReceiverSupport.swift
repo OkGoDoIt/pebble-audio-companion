@@ -60,6 +60,7 @@ public final class StateSubject<Value: Equatable & Sendable>: @unchecked Sendabl
     private let lock = NSLock()
     private var current: Value
     private var subscribers: [UUID: AsyncStream<Value>.Continuation] = [:]
+    private var observers: [UUID: @Sendable (Value) -> Void] = [:]
 
     public init(_ initial: Value) {
         current = initial
@@ -74,6 +75,7 @@ public final class StateSubject<Value: Equatable & Sendable>: @unchecked Sendabl
                 return
             }
             current = newValue
+            for observer in observers.values { observer(newValue) }
             let continuations = Array(subscribers.values)
             lock.unlock()
             for continuation in continuations {
@@ -99,6 +101,52 @@ public final class StateSubject<Value: Equatable & Sendable>: @unchecked Sendabl
                 self.lock.unlock()
             }
         }
+    }
+
+    /// Calls `body` with the current value now, and with every change before the change is visible
+    /// to anyone else, until the observation is cancelled or let go.
+    ///
+    /// For values that have to follow this one without a moment in between; anything that can wait
+    /// takes a `stream()`. `body` runs under this subject's lock: it may set other subjects, but
+    /// must not touch this one. Once `cancel()` has returned, `body` is not running and never will.
+    func observe(_ body: @escaping @Sendable (Value) -> Void) -> Observation {
+        let id = UUID()
+        lock.withLock {
+            observers[id] = body
+            body(current)
+        }
+        return Observation { [weak self] in
+            guard let self else { return }
+            lock.withLock { observers[id] = nil }
+        }
+    }
+}
+
+/// Ends an observation when cancelled, or when nothing holds it any more.
+final class Observation: Sendable {
+    private let end: @Sendable () -> Void
+
+    init(end: @escaping @Sendable () -> Void) { self.end = end }
+
+    func cancel() { end() }
+
+    deinit { end() }
+}
+
+/// A value behind a lock, for what the session's synchronous closures share with their owner.
+final class Locked<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    func withLock<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+        try lock.withLock { try body(&stored) }
     }
 }
 
