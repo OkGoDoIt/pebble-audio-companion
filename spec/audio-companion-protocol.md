@@ -570,8 +570,8 @@ only to a session that set `features` bit0.
 
 `flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
 after a fault restart; bit3 microphone capturing for the recording; bit4 held delivery is in
-effect (holding, or a burst between holds); bit5 memory trial switched on; bit6 the microphone is
-capturing both microphones (Section 5.1). Other bits reserved.
+effect (holding, or a burst between holds); bit5 memory trial switched on; bit6 the second
+microphone is being recorded too (Section 5.1). Other bits reserved.
 
 `reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
 began. Receivers log unknown values as numbers.
@@ -764,8 +764,8 @@ apply to both. The first is the recording, the microphone every other stream car
 extra. `STREAM_START` does not change (`channels` stays 1).
 
 Any frame may carry the first alone, and a receiver decides frame by frame. The watch leaves the
-second out while its spool is on the heap or past 60 % full, and while it is too busy to encode
-both. Quiet is judged on the first microphone and skips both.
+second out while its spool is on the heap or past 60 % full, while it is too busy to encode both,
+and while it is short of memory. Quiet is judged on the first microphone and skips both.
 
 A Speex wideband frame states its own size, which is how the two are told apart. From its first
 bit, most significant first: one 0 bit, then 4 bits of narrowband mode; the narrowband part is
