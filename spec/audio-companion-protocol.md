@@ -92,6 +92,7 @@ flight; the watch answers every request with a response notification carrying th
 | `0x0F` | `MOMENT_SAVED` | 11 |
 | `0x10` | `PHONE_FOCUS_STATE` | 3 (Section 4.7) |
 | `0x11` | `RECEIVER_OPTIONS` | 10 (Section 4.8) |
+| `0x13` | `PRESENCE_REQUEST` | 3 (Section 4.9) |
 
 `AUTH_REQUEST` (`0x01`):
 
@@ -157,6 +158,7 @@ already on, the watch may return `ACK(ok)` immediately.
 | `0x4A` | `WATCH_ACTION_RESULT` | 4 |
 | `0x4B` | `MOMENT_MARK` | 24 |
 | `0x4C` | `WATCH_STATS` | 104 for `stats_version` 1 (Section 4.8) |
+| `0x4E` | `WATCH_PRESENCE` | 18 for `presence_version` 1 (Section 4.9) |
 
 `AUTH_RESULT` (`0x41`): `u8 msg_id`, `u8 request_token`, `u8 status`, `u8 granted_proto_version`.
 Status: 0 ok, 1 pending-user-consent, 2 denied-mismatch, 3 denied-disabled, 4 invalid.
@@ -173,7 +175,7 @@ Unsolicited (no request token).
 `ACK` (`0x43`): `u8 msg_id`, `u8 request_token`, `u8 status` (0 ok, 1 rejected, 2 bad-state,
 3 busy — the watch could not send right now, try again shortly). Response to `CHECKPOINT`,
 `PAUSE_REQUEST`, `RESUME_REQUEST`, `RECEIVER_HEALTH`, `ENABLE_REQUEST`, `PHONE_MEDIA_STATE`,
-`RECEIVER_OPTIONS`, and the `MUSE_SETUP_*` requests.
+`RECEIVER_OPTIONS`, `PRESENCE_REQUEST`, and the `MUSE_SETUP_*` requests.
 
 `STATE_CHANGED` (`0x44`): `u8 msg_id`, `u8 service_state` (Section 7). Pushed on every service
 state transition while a control subscription exists.
@@ -359,7 +361,8 @@ Joined payload: `u8 kind`, then (strings are `u8 length` + UTF-8):
   comma-separated, today first, `-1` for a day without data; for heart rate, `bpm,age_seconds` of
   the latest reading; for heart rate by day, each day's `average/lowest/highest` bpm from the
   watch's minute history. Failed: no activity data; for heart rate, the text `off` when
-  background heart rate is turned off on the watch. Heart rate by day is read a slice at a time
+  background heart rate is turned off on the watch, and `no_sensor` on a watch without a heart
+  rate sensor. Heart rate by day is read a slice at a time
   and can take a few seconds.
 - `9 Notice`: `str text` (≤ 120). A short message from the receiver itself (not the assistant),
   shown on the watch until dismissed or for 15 s.
@@ -410,7 +413,8 @@ Joined payload: `u8 kind`, then (strings are `u8 length` + UTF-8):
   seven-bit weekday mask, Sunday bit 0; days are otherwise 255. Sound/vibrate are 0/1;
   tone is 0–3. Create may be disabled. Operation 4 gets one alarm. List/get/create/update
   return verified rows `iHHMMsekDDsvt\n` (13 characters plus newline): kind-10's row
-  plus sound, vibration, and tone. Ten rows fit. Invalid or duplicate rows invalidate
+  plus sound, vibration, and tone. A watch without a speaker stores sound as
+  off, and turns vibration on when sound was asked for. Ten rows fit. Invalid or duplicate rows invalidate
   the entire snapshot. The new kind prevents older firmware from ignoring options.
 - `14 Inspect`: `u8 section`, 0 status, 1 Quiet Time, 2 music. Status returns
   `revision,utc_seconds,utc_offset_seconds,capture_state\ntimezone_abbreviation`.
@@ -601,6 +605,56 @@ receiver then places the audio by arrival time, as it does without this message.
 
 A watch with room to hold minutes of audio (its spool in external RAM) does so only for a
 receiver that set bit1, since audio placed by arrival would be filed at the wrong time.
+
+### 4.9 Presence: which watch is being used
+
+For a receiver with more than one watch. Each watch says what it has seen of being used; which
+one to record from is the receiver's decision. A receiver with one watch has no reason to ask,
+and until it is asked a watch does none of this.
+
+Info `watch_capabilities` bit 10 (`0x00000400`, `PRESENCE`): the watch understands
+`PRESENCE_REQUEST`. A receiver sends it only to a watch that sets this bit. Ids `0x12` and
+`0x4D`, and capability bit 9, are reserved for two-microphone capture.
+
+`PRESENCE_REQUEST` (`0x13`, phone → watch, 3 bytes): `u8 msg_id`, `u8 request_token`, `u8 mode`.
+
+| mode | meaning |
+|---|---|
+| 0 | send one `WATCH_PRESENCE` now; changes go on as they were |
+| 1 | send one now, and one at each change, for this session |
+| 2 | send one now, and stop sending changes |
+
+The watch answers with `ACK` (ok, or rejected for another mode), then the `WATCH_PRESENCE`, or
+with `ERROR` unauthorized if the session is not authorized. Sending changes belongs to the
+session, like the receiver options: it ends when the link drops, when Control is unsubscribed,
+and when the receiver is revoked.
+
+`WATCH_PRESENCE` (`0x4E`, watch → phone, 18 bytes for `presence_version` 1):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | msg_id = 0x4E |
+| 1 | 1 | `presence_version` = 1 |
+| 2 | 1 | `reason` — 0 requested, 1 external power came or went, 2 started moving, 3 came to rest, 4 a button was pressed |
+| 3 | 1 | `flags` — bit0 on external power, bit1 in motion, bit2 motion is known |
+| 4 | 1 | `hw_platform` — the board, as in the firmware's metadata |
+| 5 | 1 | `battery_percent` |
+| 6 | 4 | `seconds_since_motion` |
+| 10 | 4 | `seconds_since_button` |
+| 14 | 4 | `seconds_since_power_change` |
+
+The three ages are `0xFFFFFFFF` for something that has not happened since the watch began to
+look, which is at the first `PRESENCE_REQUEST` after it starts. They are ages, not times, so the
+watches' clocks do not have to agree.
+
+The watch compares its position once a minute with the one a minute before. Two checks in a row
+that moved put it in motion, and three in a row that did not put it at rest; `seconds_since_motion`
+counts from the last check that moved, even a single one. A check made within 5 s of the watch
+vibrating is dropped, since a notification shakes every watch it reaches. Until two checks have
+been compared, bit2 is clear and bit1 means nothing. Button presses are reported at most once a
+minute. A change the link could not take is sent with the next check.
+
+A decoder requires at least 18 bytes for `presence_version` 1 and ignores any beyond.
 
 ## 5. Data Channel
 

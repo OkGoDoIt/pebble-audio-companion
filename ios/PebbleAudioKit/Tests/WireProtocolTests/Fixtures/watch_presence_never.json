@@ -1,0 +1,17 @@
+{
+  "channel": "control_out",
+  "description": "A watch that has only begun to look: motion is not known, and nothing has happened yet",
+  "expect": "parse",
+  "fields": {
+    "battery_percent": 100,
+    "flags": 0,
+    "hw_platform": 18,
+    "presence_version": 1,
+    "reason": 0,
+    "seconds_since_button": 4294967295,
+    "seconds_since_motion": 4294967295,
+    "seconds_since_power_change": 4294967295
+  },
+  "name": "watch_presence_never",
+  "size": 18
+}

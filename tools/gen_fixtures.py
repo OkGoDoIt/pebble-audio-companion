@@ -36,6 +36,7 @@ MSG_MUSE_SETUP_DISCONNECT = 0x0C
 MSG_ASSISTANT_UPDATE = 0x0D
 MSG_WATCH_ACTION = 0x0E
 MSG_RECEIVER_OPTIONS = 0x11
+MSG_PRESENCE_REQUEST = 0x13
 
 # Control message ids (watch -> phone)
 MSG_AUTH_RESULT = 0x41
@@ -50,6 +51,7 @@ MSG_PTT_EVENT = 0x49
 MSG_WATCH_ACTION_RESULT = 0x4A
 MSG_MOMENT_MARK = 0x4B
 MSG_WATCH_STATS = 0x4C
+MSG_WATCH_PRESENCE = 0x4E
 
 # Data message ids (watch -> phone)
 MSG_STREAM_START = 0x80
@@ -224,6 +226,25 @@ def watch_stats_v1(values) -> bytes:
 
 def stream_time(stream_id, sequence, sample_index, wall_ms, flags=0) -> bytes:
     return struct.pack("<BIIQQB", MSG_STREAM_TIME, stream_id, sequence, sample_index, wall_ms, flags)
+
+
+# Presence: which watch is being used (Section 4.9)
+PRESENCE_NEVER = 0xFFFFFFFF
+PRESENCE_FLAG_EXTERNAL_POWER = 0x1
+PRESENCE_FLAG_IN_MOTION = 0x2
+PRESENCE_FLAG_MOTION_KNOWN = 0x4
+
+
+def presence_request(token, mode) -> bytes:
+    return struct.pack("<BBB", MSG_PRESENCE_REQUEST, token, mode)
+
+
+def watch_presence(reason, flags, platform, battery, motion_s, button_s, power_s) -> bytes:
+    out = struct.pack(
+        "<BBBBBBIII", MSG_WATCH_PRESENCE, 1, reason, flags, platform, battery, motion_s, button_s,
+        power_s)
+    assert len(out) == 18
+    return out
 
 
 WATCH_STATS_V1_VALUES = {
@@ -1239,6 +1260,83 @@ def build_fixtures():
         "reject",
         {},
         "WATCH_STATS version 1 one byte short of its 104",
+    )
+    for mode, label in ((0, "once"), (1, "changes"), (2, "stop")):
+        add(
+            f"presence_request_{label}",
+            presence_request(0x40 + mode, mode),
+            "control_in",
+            "parse",
+            {"request_token": 0x40 + mode, "mode": mode},
+            {
+                0: "Receiver asks once what the watch has seen of being used",
+                1: "Receiver asks now, and at each change for this session",
+                2: "Receiver asks once more, and for no more changes",
+            }[mode],
+        )
+    add(
+        "presence_request_truncated",
+        presence_request(0x41, 1)[:-1],
+        "control_in",
+        "reject",
+        {},
+        "PRESENCE_REQUEST one byte short of its 3",
+    )
+    worn = watch_presence(
+        2, PRESENCE_FLAG_IN_MOTION | PRESENCE_FLAG_MOTION_KNOWN, 21, 76, 0, 95, 5400)
+    worn_fields = {
+        "presence_version": 1, "reason": 2, "flags": 0x6, "hw_platform": 21, "battery_percent": 76,
+        "seconds_since_motion": 0, "seconds_since_button": 95, "seconds_since_power_change": 5400,
+    }
+    add(
+        "watch_presence_moving",
+        worn,
+        "control_out",
+        "parse",
+        worn_fields,
+        "A watch that started moving, a button pressed a minute and a half before, and off the "
+        "charger for an hour and a half",
+    )
+    add(
+        "watch_presence_charging",
+        watch_presence(1, PRESENCE_FLAG_EXTERNAL_POWER | PRESENCE_FLAG_MOTION_KNOWN, 18, 41, 600,
+                       700, 0),
+        "control_out",
+        "parse",
+        {
+            "presence_version": 1, "reason": 1, "flags": 0x5, "hw_platform": 18,
+            "battery_percent": 41, "seconds_since_motion": 600, "seconds_since_button": 700,
+            "seconds_since_power_change": 0,
+        },
+        "A watch at rest that was just put on its charger",
+    )
+    add(
+        "watch_presence_never",
+        watch_presence(0, 0, 18, 100, PRESENCE_NEVER, PRESENCE_NEVER, PRESENCE_NEVER),
+        "control_out",
+        "parse",
+        {
+            "presence_version": 1, "reason": 0, "flags": 0, "hw_platform": 18,
+            "battery_percent": 100, "seconds_since_motion": PRESENCE_NEVER,
+            "seconds_since_button": PRESENCE_NEVER, "seconds_since_power_change": PRESENCE_NEVER,
+        },
+        "A watch that has only begun to look: motion is not known, and nothing has happened yet",
+    )
+    add(
+        "watch_presence_v2_appended",
+        worn + b"\xAA\xBB\xCC",
+        "control_out",
+        "parse",
+        worn_fields,
+        "Bytes appended after the 18 of presence_version 1 are ignored",
+    )
+    add(
+        "watch_presence_truncated",
+        worn[:-1],
+        "control_out",
+        "reject",
+        {},
+        "WATCH_PRESENCE version 1 one byte short of its 18",
     )
     add(
         "watch_action_result_text_truncated",

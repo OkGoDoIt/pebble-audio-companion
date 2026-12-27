@@ -1155,6 +1155,8 @@ public enum WatchActionRequest: Equatable, Sendable {
 
     /// The result text of a heart rate read that failed because background heart rate is off.
     public static let heartRateOff = "off"
+    /// The same for a watch that has no heart rate sensor.
+    public static let heartRateNoSensor = "no_sensor"
 
     public enum Invalid: Error, Equatable, Sendable {
         case outOfRange(String)
@@ -1701,6 +1703,114 @@ public struct StreamTime: DataMessage, Equatable {
         w.u64(sampleIndex)
         w.u64(wallMs)
         w.u8(Int(flags))
+        return w.toBytes()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presence: which of a person's watches is being used (Section 4.9). Requires
+// `capabilityPresence`.
+// ---------------------------------------------------------------------------------------------
+
+/// Asks a watch what it has seen of being used. A phone with one watch never does.
+public struct PresenceRequest: ControlInMessage, Equatable {
+    public enum Mode: UInt8, Sendable {
+        /// One report now; whether changes are sent stays as it was.
+        case once = 0
+        /// One report now, and one at each change for this session.
+        case changes = 1
+        /// One report now, and no more changes.
+        case stop = 2
+    }
+
+    public let requestToken: Int
+    public let modeRaw: UInt8
+
+    public init(requestToken: Int, modeRaw: UInt8) {
+        self.requestToken = requestToken
+        self.modeRaw = modeRaw
+    }
+
+    public init(requestToken: Int, mode: Mode) {
+        self.init(requestToken: requestToken, modeRaw: mode.rawValue)
+    }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.presenceRequestBytes)
+        w.u8(MessageId.presenceRequest)
+        w.u8(requestToken)
+        w.u8(Int(modeRaw))
+        return w.toBytes()
+    }
+}
+
+/// What a watch has seen of being used.
+///
+/// Everything it says may be unknown, and unknown is not "no": it begins to look at the first
+/// request after it starts, so a watch on a wrist can have nothing to tell yet.
+public struct WatchPresence: ControlOutMessage, Equatable {
+    public enum Reason: UInt8, Sendable {
+        case requested = 0
+        /// It came to be on external power, or no longer is.
+        case power = 1
+        case startedMoving = 2
+        case cameToRest = 3
+        case button = 4
+    }
+
+    public static let never: UInt32 = 0xFFFF_FFFF
+    public static let flagExternalPower: UInt8 = 1 << 0
+    public static let flagInMotion: UInt8 = 1 << 1
+    public static let flagMotionKnown: UInt8 = 1 << 2
+
+    public let reasonRaw: UInt8
+    public let flags: UInt8
+    /// The board, as in the firmware's metadata (`WatchHardware` reads it).
+    public let hwPlatform: UInt8
+    public let batteryPercent: Int
+    /// The ages as sent, in seconds, `never` included.
+    public let motionAge: UInt32
+    public let buttonAge: UInt32
+    public let powerChangeAge: UInt32
+
+    public init(
+        reasonRaw: UInt8, flags: UInt8, hwPlatform: UInt8, batteryPercent: Int,
+        motionAge: UInt32 = never, buttonAge: UInt32 = never, powerChangeAge: UInt32 = never
+    ) {
+        self.reasonRaw = reasonRaw
+        self.flags = flags
+        self.hwPlatform = hwPlatform
+        self.batteryPercent = batteryPercent
+        self.motionAge = motionAge
+        self.buttonAge = buttonAge
+        self.powerChangeAge = powerChangeAge
+    }
+
+    public var reason: Reason? { Reason(rawValue: reasonRaw) }
+    public var onExternalPower: Bool { flags & Self.flagExternalPower != 0 }
+    /// Nil until the watch has looked for long enough to know.
+    public var inMotion: Bool? {
+        flags & Self.flagMotionKnown == 0 ? nil : flags & Self.flagInMotion != 0
+    }
+    /// Seconds since it last moved, or nil when it has not since it began to look. The same for
+    /// the other two.
+    public var secondsSinceMotion: Int? { Self.seconds(motionAge) }
+    public var secondsSinceButton: Int? { Self.seconds(buttonAge) }
+    public var secondsSincePowerChange: Int? { Self.seconds(powerChangeAge) }
+
+    private static func seconds(_ age: UInt32) -> Int? { age == never ? nil : Int(age) }
+
+    public func encode() -> [UInt8] {
+        var w = WireWriter(initialCapacity: ProtocolConstants.watchPresenceV1Bytes)
+        w.u8(MessageId.watchPresence)
+        w.u8(1)
+        w.u8(Int(reasonRaw))
+        w.u8(Int(flags))
+        w.u8(Int(hwPlatform))
+        w.u8(batteryPercent)
+        w.u32(motionAge)
+        w.u32(buttonAge)
+        w.u32(powerChangeAge)
         return w.toBytes()
     }
 }

@@ -59,10 +59,15 @@ public enum ProtocolConstants {
     public static let capabilityPhoneFocus: UInt32 = 1 << 7
     /// RECEIVER_OPTIONS is understood, and WATCH_STATS / STREAM_TIME can be sent (Section 4.8).
     public static let capabilityReceiverOptions: UInt32 = 1 << 8
+    /// PRESENCE_REQUEST is understood, and answered with WATCH_PRESENCE (Section 4.9). Bit 9 is
+    /// reserved.
+    public static let capabilityPresence: UInt32 = 1 << 10
 
     // RECEIVER_OPTIONS, WATCH_STATS and STREAM_TIME sizes (Section 4.8).
     public static let receiverOptionsBytes: Int = 10
     public static let watchStatsV1Bytes: Int = 104
+    public static let presenceRequestBytes: Int = 3
+    public static let watchPresenceV1Bytes: Int = 18
     public static let streamTimeBytes: Int = 26
 
     // Push-to-talk and watch actions (Sections 4.4, 4.5).
@@ -113,6 +118,7 @@ public enum MessageId {
     public static let momentSaved: Int = 0x0F
     public static let phoneFocusState: Int = 0x10
     public static let receiverOptions: Int = 0x11
+    public static let presenceRequest: Int = 0x13
 
     // Watch -> phone control notifications (0x41-0x7F).
     public static let authResult: Int = 0x41
@@ -127,6 +133,7 @@ public enum MessageId {
     public static let watchActionResult: Int = 0x4A
     public static let momentMark: Int = 0x4B
     public static let watchStats: Int = 0x4C
+    public static let watchPresence: Int = 0x4E
 
     // Watch -> phone data notifications (0x80-0x9F).
     public static let streamStart: Int = 0x80

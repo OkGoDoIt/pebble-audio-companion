@@ -1,0 +1,11 @@
+{
+  "channel": "control_in",
+  "description": "Receiver asks now, and at each change for this session",
+  "expect": "parse",
+  "fields": {
+    "mode": 1,
+    "request_token": 65
+  },
+  "name": "presence_request_changes",
+  "size": 3
+}
