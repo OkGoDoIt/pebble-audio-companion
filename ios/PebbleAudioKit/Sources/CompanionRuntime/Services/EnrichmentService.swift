@@ -662,10 +662,12 @@ public actor EnrichmentService {
             openSegmentId: openId,
             evidence: evidence,
             memo: groupingMemo,
+            overlapMemo: overlapMemo,
             nowMs: clock.nowMs,
             db: database
         )
         cachedGrouping = rebuilt.conversations
+        cachedContributions = rebuilt.contributions
         cachedBoundaryCandidates = rebuilt.candidates
         guard settling else { return rebuilt }
         await reconcile(after: rebuilt)
@@ -781,6 +783,10 @@ public actor EnrichmentService {
     /// Each run's conversations, remembered between passes: regroup runs over the whole
     /// library every pass, and a run whose evidence has not moved must not be searched again.
     private let groupingMemo = GroupingMemo()
+    /// The same for which watch's copy counts, over the stretches two watches both recorded.
+    private let overlapMemo = SourceOverlapMemo()
+    /// Which part of each recording the last regroup made conversations from.
+    private var cachedContributions = SourceContributions.whole
     /// Boundary candidates from the last regroup — the semantic layer's work list.
     private var cachedBoundaryCandidates: [BoundaryCandidate] = []
 
@@ -931,8 +937,26 @@ public actor EnrichmentService {
     public func owners(ofSegment segmentId: String) async
         -> [(conversationId: String, piece: ConversationMember)]
     {
-        (await grouping()).compactMap { conversation in
-            conversation.member(segmentId).map { (conversation.id, $0) }
+        (await grouping()).flatMap { conversation in
+            // More than one where another watch filled a hole in the middle of the segment.
+            conversation.members.filter { $0.segmentId == segmentId }
+                .map { (conversation.id, $0) }
         }
+    }
+
+    /// The minutes a delete of these pieces deletes, for the copies another watch has of them.
+    public func deletedMinutes(of pieces: [ConversationMember]) async -> [DeletedMinutes] {
+        let conversations = await grouping()
+        let segments = Dictionary(
+            (await store.listSegments()).map { ($0.segmentId, $0) },
+            uniquingKeysWith: { _, latest in latest })
+        return DeletedMinutes.of(
+            pieces, conversations: conversations, segments: segments,
+            contributions: cachedContributions)
+    }
+
+    /// The pieces of a segment that are in any conversation: none of one another watch covers.
+    public func shownPieces(ofSegment segmentId: String) async -> [ConversationMember] {
+        await owners(ofSegment: segmentId).map(\.piece)
     }
 }

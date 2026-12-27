@@ -1,8 +1,10 @@
 import AppDB
+import AudioCodec
 import Foundation
 import Receiver
 import SegmentStore
 import Transcription
+import WireProtocol
 
 /// The transcription half of the pipeline: queue + processor + mode router + cloud health +
 /// the background upload hand-off. Provider *selection* is settings-driven — the router reads
@@ -41,6 +43,9 @@ public actor TranscriptionService {
     private var lastClosedReconciliationMs: Int64?
     private var lastFullClosedReconciliationMs: Int64?
     static let closedReconciliationIntervalMs: Int64 = 15 * 60_000
+    /// More than one watch has recorded something: a recording may be covered by another's.
+    private var hasSecondWatch = false
+    private let overlapMemo = SourceOverlapMemo()
 
     public init(
         queue: TranscriptionQueue,
@@ -181,7 +186,7 @@ public actor TranscriptionService {
 
     /// Enqueues every closed, not-yet-transcribed segment. Safe to call repeatedly.
     public func enqueueClosedSegments() async throws {
-        let closed = await store.listSegments()
+        let closed = try await onTimeline(await store.listSegments())
             // `frameCount > 0` is not fussiness: a segment with no audio cannot produce a
             // transcript, so enqueuing one buys a task that fails, retries its whole ladder, and
             // then sits in Diagnostics as a permanent failure — noise in exactly the list a person
@@ -296,8 +301,11 @@ public actor TranscriptionService {
     func enqueueNewlyClosedSegments() async throws -> Int {
         let recent = await store.takeNewlyClosedSegments()
         let reconcile = reconciliationDue(lastClosedReconciliationMs)
-        let candidates = reconcile ? await store.listSegments() : recent
+        guard reconcile || !recent.isEmpty else { return 0 }
         do {
+            let candidates = try await onTimeline(
+                reconcile ? await store.listSegments() : recent)
+            let candidateIds = Set(candidates.map(\.segmentId))
             let fresh = try candidates
                 .filter { !$0.isOpen && $0.frameCount > 0 && !$0.isFullyTranscribed }
                 .map(\.segmentId)
@@ -308,13 +316,112 @@ public actor TranscriptionService {
             // requeued here rather than left for the next full reconciliation, which could be a
             // quarter of an hour away and would show its stale prefix as final meanwhile.
             let stale = try Self.settledBeforeLastClose(
-                recent.filter { $0.frameCount > 0 }, task: { try queue.load($0) })
+                recent.filter { $0.frameCount > 0 && candidateIds.contains($0.segmentId) },
+                task: { try queue.load($0) })
             let requeued = try await requeueStale(stale)
             if reconcile { lastClosedReconciliationMs = clock.nowMs }
             return fresh.count + requeued.count
         } catch {
             await store.restoreNewlyClosedSegments(recent.map(\.segmentId))
             throw error
+        }
+    }
+
+    // --- two watches ---------------------------------------------------------------------------
+
+    /// The recordings there is a reason to transcribe: those the timeline is made from.
+    ///
+    /// For one watch that is what was asked about, and finding that out is one small read. Once a
+    /// second has recorded, a recording is weighed against everything it overlaps
+    /// (`SourceOverlap`), and the answer is about the whole library rather than `recordings`:
+    /// when one closes, another it was covering may no longer be covered. A copy that is covered
+    /// stays on disk and out of the queue, also when it was already waiting there, until
+    /// something stops covering it.
+    ///
+    /// Minutes deleted from one watch are taken out of the other's recordings first, so a copy
+    /// that arrived after the delete is never heard. One that could not be cleaned is left out
+    /// too, and tried again next time.
+    private func onTimeline(_ recordings: [SegmentMeta]) async throws -> [SegmentMeta] {
+        let use = try await WatchUseJournal(db: database).timeline()
+        let deleted = try await DeletedMinutesStore(db: database).all()
+        guard
+            !use.isFirstWatchOnly || recordings.contains(where: { $0.watchId != nil })
+                || deleted.contains(where: { $0.watchId != SegmentMeta.firstWatchId })
+        else { return recordings }
+        hasSecondWatch = true
+        let library = await store.listSegments()
+        let contributions = try await contributions(of: library)
+
+        var out = Set<String>()
+        for removal in DeletedMinutes.removals(
+            from: library, rows: deleted, contributions: contributions,
+            alreadyRemoved: transcriptStore.redactions)
+        where await !remove(removal) || removal.isWhole {
+            out.insert(removal.segmentId)
+        }
+        let covered = Set(library.map(\.segmentId).filter(contributions.isCovered))
+        for state in [TaskState.pending, .failed, .disabled] {
+            for segmentId in try queue.segmentIds(in: state) where covered.contains(segmentId) {
+                try queue.delete(segmentId)
+            }
+        }
+        out.formUnion(covered)
+        return library.filter { !out.contains($0.segmentId) }
+    }
+
+    /// Takes deleted minutes out of another watch's recording that arrived since. Nothing was made
+    /// from those minutes of it (they are in no conversation), so what there is to remove is the
+    /// audio, any words, and an upload waiting to go. False when the audio could not be removed.
+    ///
+    /// The audio goes first, as in `DeleteCascade.deleteRange`: the record of what was removed is
+    /// what stops this from being tried again.
+    private func remove(_ removal: DeletedMinutes.Removal) async -> Bool {
+        let segmentId = removal.segmentId
+        do {
+            if removal.isWhole {
+                try await store.deleteSegment(segmentId)
+                try deleteTranscriptionData(segmentId)
+                discardStagedUpload(segmentId, forgetJob: true)
+            } else {
+                guard let meta = await store.readMeta(segmentId),
+                    meta.codecIdRaw == CodecId.speexWideband.rawValue
+                else { return false }
+                let silence = try SpeexSilence.frame(
+                    sampleRateHz: Int(meta.sampleRateHz), bitRateBps: Int(meta.bitRateBps))
+                for range in removal.ranges {
+                    try await store.silenceAudio(
+                        segmentId, mediaRangeMs: range, silenceFrame: silence)
+                }
+                for range in removal.ranges {
+                    try redactCopy(segmentId, mediaRangeMs: range)
+                }
+                discardStagedUpload(segmentId, forgetJob: false)
+            }
+            log.write("removed deleted minutes from \(segmentId), another watch's copy of them")
+            return true
+        } catch {
+            log.failure("deleted minutes in another watch's recording", error)
+            return false
+        }
+    }
+
+    /// What `rows` have still to take from the other watches' recordings on this phone.
+    func removals(for rows: [DeletedMinutes]) async throws -> [DeletedMinutes.Removal] {
+        guard !rows.isEmpty else { return [] }
+        let library = await store.listSegments()
+        guard library.contains(where: { meta in rows.contains { $0.watchId != meta.watch } })
+        else { return [] }
+        return DeletedMinutes.removals(
+            from: library, rows: rows, contributions: try await contributions(of: library),
+            alreadyRemoved: transcriptStore.redactions)
+    }
+
+    private func contributions(of library: [SegmentMeta]) async throws -> SourceContributions {
+        let openSegmentId = await store.openSegmentId
+        let memo = overlapMemo
+        return try await database.reader.read {
+            try SourceOverlap.contributions(
+                segments: library, openSegmentId: openSegmentId, memo: memo, in: $0)
         }
     }
 
@@ -616,6 +723,8 @@ public actor TranscriptionService {
     // --- cascade support ------------------------------------------------------------------------
 
     public func deleteTranscriptionData(_ segmentId: String) throws {
+        // Another watch's copy may have been waiting behind this recording.
+        if hasSecondWatch { lastClosedReconciliationMs = nil }
         try queue.delete(segmentId)
         try transcriptStore.delete(segmentId)
     }
@@ -633,6 +742,17 @@ public actor TranscriptionService {
     /// arrive at the same turns.
     public func redactTranscript(_ segmentId: String, mediaRangeMs: Range<Int64>) throws {
         try transcriptStore.redact(segmentId, mediaRangeMs: mediaRangeMs)
+    }
+
+    /// The same for another watch's copy of deleted minutes. The range was placed by the other
+    /// recording's clock, not between two of this one's sentences, so a turn that runs into it goes
+    /// too: its last words were said in the deleted minutes.
+    public func redactCopy(_ segmentId: String, mediaRangeMs: Range<Int64>) throws {
+        let lower = mediaRangeMs.lowerBound
+        let start =
+            transcriptStore.load(segmentId)?.segments
+            .filter { $0.startMs < lower && $0.endMs > lower }.map(\.startMs).min() ?? lower
+        try transcriptStore.redact(segmentId, mediaRangeMs: start..<mediaRangeMs.upperBound)
     }
 
     /// Delete cascade: destroys the upload body staged for this segment, which holds its audio
