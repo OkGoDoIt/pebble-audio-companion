@@ -266,6 +266,7 @@ struct QuietWatchLine: View {
 
 // MARK: - Previews
 
+#if DEBUG
 #Preview("Settings rows") {
     ScrollView {
         VStack(alignment: .leading, spacing: Tokens.blockGap) {
@@ -296,3 +297,4 @@ struct QuietWatchLine: View {
     .padding(Tokens.screenMargin)
     .background(Tokens.ground)
 }
+#endif
