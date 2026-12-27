@@ -136,6 +136,8 @@ public actor SegmentStore {
     /// IANA id of the phone's time zone right now, stamped on every newly opened segment.
     private let timeZoneId: @Sendable () -> String
     private let config: SegmentStoreConfig
+    /// Which watch was in use when. What a gap is about depends on it (`labelled`).
+    private let watchUse: @Sendable () -> WatchUseTimeline
     private let log: @Sendable (String) -> Void
 
     private let segmentsDir: URL
@@ -202,12 +204,14 @@ public actor SegmentStore {
         nowMs: @escaping @Sendable () -> Int64,
         timeZoneId: @escaping @Sendable () -> String = { TimeZone.current.identifier },
         config: SegmentStoreConfig = SegmentStoreConfig(),
+        watchUse: @escaping @Sendable () -> WatchUseTimeline = { .firstWatchOnly },
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.root = root
         self.nowMs = nowMs
         self.timeZoneId = timeZoneId
         self.config = config
+        self.watchUse = watchUse
         self.log = log
         self.segmentsDir = root.appendingPathComponent("segments", isDirectory: true)
         self.quarantineDir = root.appendingPathComponent("quarantine", isDirectory: true)
@@ -757,7 +761,23 @@ public actor SegmentStore {
         // backup only 15 sequence-skip records survived.
         segment.meta.gaps = normalizedSegmentGaps(
             segment.meta.gaps + [incoming], frameSamples: segment.meta.frameSamples)
+        segment.meta.gaps = labelled(segment.meta)
         try writeMetaAtomically(segment.meta)
+    }
+
+    /// The gaps of an open recording, with the time another watch was in use marked as that. From
+    /// the first write on, because an unmarked one is missing audio to everyone who reads it.
+    ///
+    /// Only once the watch has said how its clock stands. A watch back from being away reports
+    /// what it lost ahead of the audio it held, and by arrival alone that would be placed hours
+    /// late: another watch's time by mistake, and real loss hidden for good.
+    private func labelled(_ meta: SegmentMeta) -> [GapMeta] {
+        var placed = meta
+        if placed.firstSampleIndex == nil {
+            placed.firstSampleIndex = meta.gaps.first?.firstMissingSampleIndex
+        }
+        guard placed.isPlacedByWatchClock else { return meta.gaps }
+        return watchUse().labelled(meta.gaps, in: placed)
     }
 
     /// The newest STREAM_TIME reading per the SegmentSink contract. It goes on the open recording
@@ -768,12 +788,16 @@ public actor SegmentStore {
         streamId: UInt32, sampleIndex: UInt64, wallMs: Int64, watch: WatchID = .first
     ) throws {
         guard wallMs >= SegmentMeta.earliestPlausibleWallMs else { return }
-        let reading = WatchClockMeta(sampleIndex: sampleIndex, wallMs: wallMs)
+        // It was sent as it was taken, so the phone's clock now is what the watch's is checked by.
+        let reading = WatchClockMeta(sampleIndex: sampleIndex, wallMs: wallMs, phoneMs: nowMs())
         streamClocks[watch] = (streamId, reading)
         guard let segment = openByWatch[watch], segment.meta.streamId == streamId,
-            segment.meta.watchClock != reading
+            segment.meta.watchClock?.sampleIndex != sampleIndex
+                || segment.meta.watchClock?.wallMs != wallMs
         else { return }
+        let wasUnplaced = segment.meta.watchClock == nil
         segment.meta.watchClock = reading
+        if wasUnplaced { segment.meta.gaps = labelled(segment.meta) }
         try writeMetaAtomically(segment.meta)
     }
 
@@ -800,6 +824,16 @@ public actor SegmentStore {
         try segment.handle.close()
         segment.meta.closeReason = reason
         segment.meta.closedAtMs = nowMs()
+        if reason == .handedOver, segment.meta.frameCount == 0, segment.meta.gaps.isEmpty {
+            // A watch that is not in use announces its stream each time it connects, and most
+            // times has nothing to add to it.
+            return try deleteSegment(segment.meta.segmentId)
+        }
+        // Once more, now that the recording is placed by all of its audio, or by its arrival when
+        // the watch never said how its clock stands.
+        if segment.meta.firstSampleIndex != nil {
+            segment.meta.gaps = watchUse().labelled(segment.meta.gaps, in: segment.meta)
+        }
         do {
             try writeMetaAtomically(segment.meta)
         } catch {
@@ -1743,7 +1777,9 @@ extension GapMeta {
 ///  1. A receiver-synthesized sequence skip is cut back to the frames no watch record accounts
 ///     for. The watch's account of a frame — its reason, or that it was deliberately quiet — is
 ///     always the better one, and the receiver only ever guessed the skip from a jump in
-///     sequence numbers. A skip the watch fully accounts for disappears.
+///     sequence numbers. A skip the watch fully accounts for disappears. Frames already known to
+///     be another watch's time are taken out of every other record first: the watch may well
+///     report the same stretch again.
 ///  2. Records are ordered by first missing sequence, whatever order they arrived in.
 ///  3. A record that tells the same story as the one before it in its lane and overlaps or
 ///     touches it is merged into it, so one period stays one record however many notices
@@ -1840,10 +1876,16 @@ func normalizedSegmentGaps(_ gaps: [GapMeta], frameSamples: Int) -> [GapMeta] {
     // (1) Everything the watch accounts for, quiet included: a skip over frames the watch says
     // it chose not to send is not loss the phone discovered.
     let watchAccounted = coverage(gaps.filter { $0.origin == GapMeta.originWatch })
+    let otherWatch = coverage(gaps.filter { $0.origin == GapMeta.originOtherWatch })
     var loss: [GapMeta] = []
     var quiet: [GapMeta] = []
-    for gap in gaps {
-        if !gap.countsAsLoss {
+    for gap in otherWatch.isEmpty
+        ? gaps
+        : gaps.flatMap({ $0.origin == GapMeta.originOtherWatch ? [$0] : uncovered($0, by: otherWatch) })
+    {
+        if gap.origin == GapMeta.originOtherWatch {
+            loss.append(gap)
+        } else if !gap.countsAsLoss {
             quiet.append(gap)
         } else if gap.origin == GapMeta.originSequenceSkip {
             loss += uncovered(gap, by: watchAccounted)

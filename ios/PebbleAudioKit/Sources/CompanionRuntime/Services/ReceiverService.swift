@@ -158,6 +158,7 @@ public actor ReceiverService {
         liveMonitor: LiveAudioMonitor? = nil,
         liveAudioTap: LiveAudioTap? = nil,
         pauseJournal: PauseJournal? = nil,
+        watchUse: WatchUseRecorder? = nil,
         lossEvaluator: LossEventEvaluator? = nil,
         residency: BackgroundResidency? = nil,
         backgroundWake: BackgroundWake = .bluetooth,
@@ -242,6 +243,7 @@ public actor ReceiverService {
             stayAwake: { backgroundWake == .audioSession || stayAwake() },
             deliveryHold: { holdPolicy.choose() },
             phoneMediaProbe: { PhoneMediaProbe.read() },
+            noteInUse: { await watchUse?.note($0) },
             waitsForStore: sessionWaitsForStoreRecovery,
             log: sessionLog
         )

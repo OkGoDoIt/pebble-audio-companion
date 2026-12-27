@@ -297,8 +297,11 @@ final class AppComposition {
         // The store's log is the ONLY explanation of why a RESUME reattach failed and a
         // recording was split into a new Library row. Without it the segment-churn question is
         // unanswerable from a support report.
+        let watchUse = WatchUseRecorder(
+            journal: WatchUseJournal(db: database), nowMs: nowMs, log: AppRuntimeLog.runtimeLog)
         let store = SegmentStore(
             root: containerRoot, nowMs: nowMs,
+            watchUse: { watchUse.timeline },
             log: { AppRuntimeLog.shared.record($0) }
         )
         self.store = store
@@ -1076,6 +1079,7 @@ final class AppComposition {
             liveMonitor: monitor,
             liveAudioTap: liveTap,
             pauseJournal: pauseJournal,
+            watchUse: watchUse,
             lossEvaluator: lossEvaluator,
             residency: residency,
             // Awake on its own account only while on screen, while a timed pause has to end,
@@ -1254,7 +1258,10 @@ final class AppComposition {
                     await MainActor.run { settings.reloadFromDefaults() }
                     return imported
                 },
-                recoverStore: { try await store.recover() },
+                recoverStore: {
+                    await watchUse.load(watches.active.value)
+                    try await store.recover()
+                },
                 sweepQuarantine: {
                     let swept = await store.sweepQuarantine()
                     guard swept.removed > 0 || swept.retainedWithAudio > 0 else { return }

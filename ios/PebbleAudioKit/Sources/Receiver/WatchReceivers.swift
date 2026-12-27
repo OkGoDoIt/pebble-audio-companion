@@ -29,6 +29,7 @@ public actor WatchReceivers {
     private nonisolated let clock: any ReceiverClock
     private nonisolated let log: ReceiverLog
     private nonisolated let captureIntent: @Sendable () -> CaptureIntent
+    private nonisolated let noteInUse: @Sendable (ActiveWatch) async -> Void
     private nonisolated let make: @Sendable (WatchID, WatchReceivers) -> WatchReceiver
     private nonisolated let receivers = Locked<[WatchID: WatchReceiver]>([:])
     private nonisolated let handlers = Locked(Handlers())
@@ -75,6 +76,8 @@ public actor WatchReceivers {
     ///   - sink: where a watch's audio goes. Called once for each watch.
     ///   - captureIntent: what the person wants of the watch in use.
     ///   - deliveryHold: how long the watch in use may hold audio before sending it.
+    ///   - noteInUse: told each time another watch is in use, before the last one is told to stop,
+    ///     so that whoever keeps a record of it has it by the time that one's recording ends.
     ///   - waitsForStore: no session begins before `storeRecovered()`.
     public init(
         registry: WatchRegistry,
@@ -88,6 +91,7 @@ public actor WatchReceivers {
         stayAwake: @escaping @Sendable () -> Bool = { true },
         deliveryHold: @escaping @Sendable () -> DeliveryHold = { .live },
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil,
+        noteInUse: @escaping @Sendable (ActiveWatch) async -> Void = { _ in },
         waitsForStore: Bool = false,
         log: ReceiverLog = .silent
     ) {
@@ -96,6 +100,7 @@ public actor WatchReceivers {
         self.clock = clock
         self.log = log
         self.captureIntent = captureIntent
+        self.noteInUse = noteInUse
         self.storeIsReady = !waitsForStore
         self.make = { id, owner in
             let role = Locked(WatchReceiver.Role.parked)
@@ -122,7 +127,8 @@ public actor WatchReceivers {
                 stayAwake: { role.value != .parked && stayAwake() },
                 // Live until it is the one in use, so that a change of watch is short.
                 deliveryHold: { role.value == .inUse ? deliveryHold() : .live },
-                isParked: { role.value == .parked },
+                // One that is being asked is not in use either, until it has said yes and is.
+                isParked: { role.value == .parked || role.value == .asking },
                 consumeEnableRequestPermission: { enablePrompt.consume() },
                 phoneMediaProbe: phoneMediaProbe,
                 momentHandler: { await handlers.value.moment?($0) ?? false },
@@ -396,7 +402,9 @@ public actor WatchReceivers {
         log("\(next) is in use instead of \(before.id) (\((before.nextReason ?? .chosen).rawValue))")
         let old = receiver(before.id)
         let new = receiver(next)
+        let active = registry.active.value
         Task {
+            await noteInUse(active)
             await old?.session.park()
             await new?.session.refreshDeliveryHold()
         }
@@ -442,6 +450,7 @@ public actor WatchReceivers {
             takeover = nil
         }
         await drop(gone)
+        if registry.active.value.id != before.id { await noteInUse(registry.active.value) }
         log("\(id) removed" + (isOnly ? "" : "; \(registry.active.value.id) is in use"))
         guard !isOnly, before.id == id else { return }
         takeover?.cancel()

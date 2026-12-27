@@ -29,6 +29,7 @@ import WireProtocol
         #expect(watch.count(of: ResumeRequest.self) == 0)
         #expect(phone.row(.first)?.isRecording == true)
         #expect(phone.registry.active.value == ActiveWatch(id: .first))
+        #expect(phone.onRecord.value.isEmpty)
     }
 
     @Test("a phone that has met no watch has a receiver for the first one, and lists none")
@@ -144,6 +145,102 @@ import WireProtocol
         #expect(phone.watches.face.deviceName.value == phone.links.link(w2).deviceName.value)
         #expect(phone.row(w2)?.isInUse == true)
         #expect(phone.row(.first)?.isInUse == false)
+    }
+
+    /// A person's own stop ends the conversation. This one must not: the other watch is recording
+    /// the rest of it. And the watch goes on with the same stream when it is worn again, so what
+    /// it was not recording is a gap in it, and that gap is the other watch's time.
+    @Test("the old recording ends as a hand-over, after the change is on record, and there and back")
+    func handOverIsOnRecord() async throws {
+        let phone = try TwoWatchPhone(startingAtMs: 1_781_082_000_000)
+        await phone.wearsTheFirst()
+        let (first, second) = (phone.watch(.first), phone.watch(w2))
+        first.tellsTheTime()
+        await phone.pass(500)
+        #expect(phone.onRecord.value.isEmpty)
+        await phone.watches.record(from: w2)
+        await phone.pass(1_000)
+        second.sends(8)
+        await phone.pass(1_000)
+        #expect(phone.onRecord.value.map(\.active) == [phone.registry.active.value])
+        #expect(phone.onRecord.value.map(\.firstIsOpen) == [true])
+        first.sends(4) // what it still held
+        await phone.pass(8_000)
+        #expect(await phone.endings(.first) == [nil], "there may be more to come")
+        await phone.pass(8_000)
+        #expect(await phone.endings(.first) == [CloseReasonMeta.kindHandedOver])
+        #expect(await phone.endings(w2) == [nil])
+        #expect(await phone.stored(.first) == 12)
+        #expect(phone.row(.first)?.isRecording == false)
+
+        await phone.pass(3_600_000, step: 10_000)
+        await phone.watches.record(from: .first)
+        await phone.pass(2_000)
+        first.sends(8)
+        await phone.pass(20_000)
+        #expect(phone.onRecord.value.map(\.active.id) == [w2, .first])
+        #expect(await phone.endings(.first) == [CloseReasonMeta.kindHandedOver, nil])
+        #expect(await phone.endings(w2) == [CloseReasonMeta.kindHandedOver])
+        #expect(await phone.stored(.first) == 20)
+        #expect(await phone.stored(w2) == 8)
+        let gaps = await phone.recordings(.first).map(\.gaps)
+        #expect(gaps.first?.isEmpty == true)
+        #expect(gaps.last?.map(\.origin) == [GapMeta.originOtherWatch])
+        #expect(try #require(gaps.last?.first).missingFrameCount > 3_600_000 / 20)
+    }
+
+    @Test("worn again in a quiet room, a watch records from the start, though it sends nothing")
+    func backInAQuietRoom() async throws {
+        let phone = try TwoWatchPhone()
+        await phone.wearsTheFirst()
+        await phone.watches.record(from: w2)
+        await phone.pass(1_000)
+        phone.watch(w2).sends(8)
+        await phone.pass(30_000)
+        #expect(await phone.endings(.first) == [CloseReasonMeta.kindHandedOver])
+        await phone.watches.record(from: .first)
+        await phone.pass(3_000)
+        #expect(phone.watch(.first).isRecording)
+        #expect(await phone.endings(.first) == [CloseReasonMeta.kindHandedOver, nil])
+        await phone.pass(60_000, step: 1_000)
+        #expect(phone.registry.active.value.id == .first)
+        #expect(phone.watches.face.state.value.isStreaming)
+        #expect(phone.watch(.first).link.resyncCount == 0)
+        phone.watch(.first).sends(4)
+        await phone.pass(1_000)
+        #expect(await phone.stored(.first) == 12)
+    }
+
+    @Test("a watch not in use that comes and goes with nothing to send leaves no recordings behind")
+    func comingAndGoing() async throws {
+        let phone = try TwoWatchPhone()
+        await phone.wearsTheFirst()
+        for _ in 0..<5 {
+            await phone.pass(20_000, step: 1_000)
+            phone.watch(w2).goesOutOfReach()
+            await phone.pass(5_000)
+            phone.watch(w2).comesIntoReach()
+        }
+        await phone.pass(20_000, step: 1_000)
+        #expect(await phone.recordings(w2).isEmpty)
+        #expect(await phone.endings(.first) == [nil])
+    }
+
+    @Test("a person's own pause still ends the recording as theirs", arguments: [1, 2])
+    func ownPause(watches: Int) async throws {
+        let phone = try TwoWatchPhone(watches: watches)
+        let first = phone.watch(.first)
+        await phone.watches.start()
+        first.comesIntoReach()
+        await phone.pass(2_000)
+        first.sends(8)
+        await phone.pass(500)
+        phone.intent.value = .paused
+        async let paused = phone.watches.pause()
+        await phone.pass(1_000)
+        #expect(await paused)
+        #expect(await phone.endings(.first) == [CloseReasonMeta.kindStopped])
+        #expect(phone.onRecord.value.isEmpty)
     }
 
     @Test("what the new watch still held from before does not count as recording now")
