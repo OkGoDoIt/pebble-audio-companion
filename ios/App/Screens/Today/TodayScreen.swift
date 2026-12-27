@@ -159,8 +159,11 @@ struct TodayScreen: View {
     /// give; and a link has one meaning, while the switch's off position now means the same
     /// `.off` on both screens, leaving `.paused` free to mean the temporary thing the "Pause
     /// for…" menu arms.
+    ///
+    /// With two watches, the line is the watch in use, and the other is a line at the bottom.
     private func recordingCard(_ status: StatusModel) -> some View {
-        Card {
+        let watches = WatchesSources.inUse
+        return Card {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     StatusDot(color: Tokens.good, size: .status)
@@ -170,7 +173,9 @@ struct TodayScreen: View {
                     Spacer(minLength: 8)
                     captureToggle
                 }
-                if let detail = status.detail {
+                if let watches {
+                    WatchInUseLine(watch: watches.lead)
+                } else if let detail = status.detail {
                     Text(detail)
                         .font(AppFont.footnote)
                         .foregroundStyle(Tokens.meta)
@@ -179,8 +184,10 @@ struct TodayScreen: View {
                     WaveformView(slots: viewModel.snapshot.liveMinute)
                     WaveformLegend()
                 }
+                if let watches { OtherWatchesLines(watches: watches.others) }
             }
         }
+        .motionAware(.snappy(duration: 0.25), value: watches?.lead.id)
     }
 
     /// The Paused card. Same shape as Recording, because it is the same control in a different
