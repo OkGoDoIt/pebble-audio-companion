@@ -691,7 +691,7 @@ One-byte `msg_id` (`0x80–0x9F`) plus packed struct per notification.
 | 7 | 1 | `channels` (1) |
 | 8 | 2 | `frame_samples` (320) |
 | 10 | 4 | `sample_rate_hz` (16000) |
-| 14 | 4 | `bit_rate_bps` (9800) |
+| 14 | 4 | `bit_rate_bps` — the encoder's rate: 16800, or 9800 from older firmware |
 | 18 | 2 | `frame_duration_ms` (20) |
 | 20 | 8 | `start_time_ms` — watch wall clock at stream birth, UTC ms |
 | 28 | 8 | `start_monotonic_ms` — watch monotonic ms at stream birth |
