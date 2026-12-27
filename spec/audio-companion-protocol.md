@@ -829,7 +829,12 @@ Codec ids: `0x01` Speex wideband, `0x02` PCM16 debug, `0x03` Opus (reserved), `0
 
 Gap reasons: `0x01` spool overflow, `0x02` mic conflict, `0x03` user disabled,
 `0x04` low battery, `0x05` codec error, `0x06` transport reset, `0x07` power save,
-`0x08` silence suppressed.
+`0x08` silence suppressed, `0x09` watch busy.
+
+Watch busy is audio lost because the watch was doing something else, which comes before recording.
+It can happen many times a second, so the watch adds such losses up and reports them at most every
+30 s: the first where it happened, those after it together, up to 30 s late. The missing time is
+exact.
 
 Stop reasons: `0x01` user disabled, `0x02` policy, `0x03` error, `0x04` shutdown.
 

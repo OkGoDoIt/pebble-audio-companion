@@ -125,7 +125,7 @@ conversation the way the phone shows it:
 - A `lost` row's `cause` is the app's words for why ("watch buffer filled while disconnected",
   "connection was interrupted", "phone briefly missed audio", …), or "2 reasons" with `causes`
   listing each, largest first: a stable `code` (`spoolOverflow`, `micConflict`, `userDisabled`,
-  `lowBattery`, `codecError`, `transportReset`, `powerSave`, `phoneMissed`, `unknown`), the
+  `lowBattery`, `codecError`, `transportReset`, `powerSave`, `watchBusy`, `phoneMissed`, `unknown`), the
   words, the milliseconds, and how many records.
 - `shown: false` marks an interruption too brief for a transcript row of its own (its stretch is
   under 10 seconds). It still counts in `missingMs`, and the app still ticks its scrubber for it.

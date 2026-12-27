@@ -1,0 +1,15 @@
+{
+  "channel": "data",
+  "description": "Gap with reason watch_busy",
+  "expect": "parse",
+  "fields": {
+    "first_missing_sample_index": 1602880,
+    "first_missing_sequence": 5009,
+    "missing_frame_count": 250,
+    "reason": 9,
+    "stream_id": 1592590337,
+    "watch_drop_counter": 250
+  },
+  "name": "stream_gap_watch_busy",
+  "size": 26
+}

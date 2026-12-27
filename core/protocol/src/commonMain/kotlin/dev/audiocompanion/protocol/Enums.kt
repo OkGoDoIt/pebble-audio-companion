@@ -40,7 +40,8 @@ enum class GapReason(val raw: Int) {
     CodecError(0x05),
     TransportReset(0x06),
     PowerSave(0x07),
-    SilenceSuppressed(0x08);
+    SilenceSuppressed(0x08),
+    WatchBusy(0x09);
 
     /**
      * True when the "gap" is audio the watch intentionally skipped because it was below the

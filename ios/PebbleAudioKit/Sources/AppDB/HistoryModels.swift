@@ -267,6 +267,8 @@ public enum HistoryLossCause: String, Sendable, CaseIterable {
     case watchAudioFault
     /// The connection was reset.
     case connectionReset
+    /// The watch was doing something else, which comes before recording.
+    case watchBusy
     /// Frames the phone never received, with no report from the watch.
     case phoneMissedAudio
 }

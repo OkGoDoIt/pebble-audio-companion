@@ -281,6 +281,7 @@ fun gapDescription(gap: GapMeta): String {
         reason == GapReason.TransportReset -> "connection was interrupted"
         reason == GapReason.PowerSave -> "watch was saving power"
         reason == GapReason.SilenceSuppressed -> "quiet audio was skipped"
+        reason == GapReason.WatchBusy -> "watch was busy"
         else -> "audio missing"
     }
 }
