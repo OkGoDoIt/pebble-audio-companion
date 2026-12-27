@@ -186,10 +186,8 @@ final class LiveWatches: WatchesSource {
                     // An added watch goes by its own id, so the list knows it for one.
                     id: added.first { $0.peripheralId == candidate.id }?.id.rawValue
                         ?? candidate.id.uuidString,
-                    name: name,
-                    // What it calls itself is all a candidate says about its shape so far.
-                    shape: name.hasPrefix("Pebble Round") ? .round : nil,
-                    reach: nil)
+                    name: name, shape: candidate.shape,
+                    reach: candidate.isConnected ? .connectedToPhone : .nearby)
             },
             needsFirmware: toAdd.sawWatchWithoutAudio)
     }

@@ -343,7 +343,7 @@ struct SettingsScreen: View {
         switch route {
         case .settings(.watch):
             if let watches, let source = WatchesSources.current {
-                WatchPageScreen(id: watches.lead.id, source: source)
+                WatchPageScreen(id: WatchesSources.pageOpened(watches), source: source)
             } else {
                 SettingsWatchScreen()
             }

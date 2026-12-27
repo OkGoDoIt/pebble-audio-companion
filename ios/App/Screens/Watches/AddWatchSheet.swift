@@ -32,8 +32,7 @@ struct AddWatchSheet: View {
                     act(on: why)
                 }
             case .added(let watch):
-                // No Cancel: it is over. The space stays, so nothing jumps.
-                Color.clear.frame(height: 44)
+                // No Cancel: it is over.
                 AddWatchDone(watch: watch, recording: model.recording) { dismiss() }
             }
         }
@@ -130,7 +129,7 @@ struct AddWatchList: View {
 
     private var looking: some View {
         HStack(spacing: 12) {
-            ProgressView().frame(width: 36)
+            ProgressView().controlSize(.small).frame(width: 36)
             Text(Copy.Watches.looking)
                 .font(AppFont.subBody)
                 .foregroundStyle(Tokens.meta)
@@ -147,7 +146,7 @@ private struct AddWatchRow: View {
     var body: some View {
         HStack(spacing: 12) {
             WatchTile(shape: watch.shape ?? .rectangular, side: 36)
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(watch.title)
                     .font(AppFont.rowTitle)
                     .foregroundStyle(Tokens.label)

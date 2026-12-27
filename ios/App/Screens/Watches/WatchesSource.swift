@@ -50,6 +50,15 @@ enum WatchesSources {
         return live
     }
 
+    /// The page the app's own links to the watch open: the one in use. A screenshot can ask for the
+    /// other one's.
+    static func pageOpened(_ watches: WatchesInUse) -> WatchDisplay.ID {
+        #if DEBUG
+        if AppComposition.usesDemoData, DemoWatches.opensOther { return watches.others[0].id }
+        #endif
+        return watches.lead.id
+    }
+
     /// Review builds can open Settings with the Add a Watch sheet already up.
     static var opensAdding: Bool {
         #if DEBUG

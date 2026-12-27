@@ -86,7 +86,7 @@ struct LiveWatchesTests {
         var toAdd = WatchesToAdd()
         toAdd.candidates = [
             .init(id: mine, name: "Pebble Time 2 7B4E"),
-            .init(id: new, name: "Pebble Round 2 4C1D"),
+            .init(id: new, name: "Pebble Round 2 4C1D", shape: .round, isConnected: true),
         ]
         let known = KnownWatch(
             id: .first, peripheralId: mine, name: "Pebble Time 2 7B4E", hasAccepted: true)
@@ -103,6 +103,7 @@ struct LiveWatchesTests {
         #expect(rows.map(\.id) == [new.uuidString])
         #expect(rows.map(\.name) == ["Pebble Round 2"])
         #expect(rows.map(\.shape) == [.round])
+        #expect(rows.map(\.reach) == [.connectedToPhone])
     }
 
     /// Each way of ending keeps its own words.

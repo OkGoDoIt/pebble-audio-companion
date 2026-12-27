@@ -56,6 +56,7 @@ final class DemoWatches: WatchesSource {
             ?? [Self.time2]
     }
 
+    static var opensOther: Bool { argument("-demo.page") == "other" }
     static var opensAdding: Bool { argument("-demo.adding") != nil }
     static var askedAtOnce: FoundWatch? { argument("-demo.adding") == "ask" ? foundRound2 : nil }
 

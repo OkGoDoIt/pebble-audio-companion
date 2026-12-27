@@ -51,7 +51,7 @@ struct WatchSubjectRow: View {
             } else {
                 HStack(spacing: 12) {
                     tile
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
                         name
                         HStack(alignment: instead == nil ? .center : .firstTextBaseline, spacing: 6) {
                             StatusDot(color: dotColor, size: .lifecycle)
@@ -147,7 +147,7 @@ private struct WatchStackedRow<Picture: View, Words: View>: View {
                 Spacer()
                 RowChevron()
             }
-            VStack(alignment: .leading, spacing: 0) { words }
+            VStack(alignment: .leading, spacing: 2) { words }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -195,7 +195,7 @@ struct WatchInUseLine: View {
     var body: some View {
         HStack(spacing: 12) {
             WatchTile(shape: watch.shape, side: 44, inUse: true, face: .sound)
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(watch.title)
                     .font(AppFont.headline)
                     .foregroundStyle(Tokens.label)
