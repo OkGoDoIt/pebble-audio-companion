@@ -3,13 +3,15 @@ import Foundation
 /// Everything the two-watch screens ask of the app, in plain values.
 @MainActor
 protocol WatchesSource: AnyObject {
-    /// The watches added to this phone. When none is recording, the first is the one that did last.
+    /// The watches added to this phone, the one in use first. It is the one recording, and when none
+    /// is, the one that did last.
     var watches: [WatchDisplay] { get }
 
     /// The build a watch reports, for the Firmware row on its page. Nil when it has not said.
     func firmware(of id: WatchDisplay.ID) -> String?
     /// Overrules which watch records.
     func record(from id: WatchDisplay.ID)
+    /// An empty name goes back to what the watch calls itself.
     func rename(_ id: WatchDisplay.ID, to name: String)
     /// Rebuilds that watch's link. True when it is connected at the end.
     func reconnect(_ id: WatchDisplay.ID) async -> Bool
@@ -38,8 +40,7 @@ enum WatchAnswer: Equatable, Sendable {
 /// Where the screens find their watches.
 @MainActor
 enum WatchesSources {
-    /// The real one. Nil until the watch registry has an adapter to this protocol, and while it is
-    /// nil the app is what it is with one watch, without a link to add another.
+    /// The real one, `LiveWatches`, set when the app's parts are put together.
     static var live: (any WatchesSource)?
 
     static var current: (any WatchesSource)? {

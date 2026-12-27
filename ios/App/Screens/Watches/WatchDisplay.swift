@@ -14,6 +14,8 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
         case ready
         /// Chosen in the app, and its first audio is not here yet. The other one records until then.
         case starting
+        /// Background audio is off on the watch, so it cannot record until that is turned on.
+        case switchedOff
         case charging
         case notConnected
 
@@ -22,6 +24,7 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
             case .recording: return Copy.Watches.recording
             case .ready: return Copy.Watches.ready
             case .starting: return Copy.Watches.starting
+            case .switchedOff: return Copy.Watches.switchedOff
             case .charging: return Copy.Watches.charging
             case .notConnected: return Copy.Watches.notConnected
             }
@@ -86,15 +89,15 @@ struct WatchDisplay: Identifiable, Equatable, Sendable {
 ///
 /// Nil for one watch or none, which is what keeps every screen as it was until a second is added.
 struct WatchesInUse: Equatable, Sendable {
-    /// The watch recording. When none is, the first in the list, which is the last that did.
+    /// The watch in use: the first in the list. It is the one recording, and when none is, the one
+    /// that did last.
     let lead: WatchDisplay
     let others: [WatchDisplay]
 
     init?(_ watches: [WatchDisplay]) {
         guard watches.count > 1 else { return nil }
-        let lead = watches.first { $0.state == .recording } ?? watches[0]
-        self.lead = lead
-        others = watches.filter { $0.id != lead.id }
+        lead = watches[0]
+        others = Array(watches.dropFirst())
     }
 }
 

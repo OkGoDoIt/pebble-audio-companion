@@ -1537,6 +1537,7 @@ final class AppComposition {
             SettingsDataSources.current = LiveSettingsDataSources.make(
                 composition: self, capture: today
             )
+            WatchesSources.live = LiveWatches(receiver.watches)
             OnboardingDataSources.current = OnboardingDataSources(
                 pairing: LiveWatchPairingSource(composition: self)
             )

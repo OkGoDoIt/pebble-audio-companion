@@ -1,136 +1,172 @@
+import Firmware
 import Foundation
 import Observation
 import Receiver
 import SegmentStore
 import StatusUI
 
-/// The watches the receiver knows, for the screens. The one file that knows both sides: the
-/// registry and the central on one, `WatchDisplay` and `FoundWatch` on the other.
-///
-/// Not in use yet. `WatchesSources.live` takes one of these once the receiver can say what each
-/// watch is doing and do what `Actions` asks; until then the app has no way to add a watch and
-/// shows none.
+/// The receiver's watches, for the screens. The one file that knows both sides: `WatchReceivers`
+/// on one, `WatchDisplay` and `FoundWatch` on the other.
 @MainActor
 @Observable
 final class LiveWatches: WatchesSource {
-    /// What a watch is doing, from the receiver.
-    struct Facts: Equatable, Sendable {
-        var state: WatchDisplay.State = .notConnected
-        var battery: Int?
-        var firmware: String?
-    }
-
-    /// What the screens can ask of the receiver.
-    struct Actions {
-        var record: (WatchID) -> Void
-        var rename: (WatchID, String) -> Void
-        var reconnect: (WatchID) async -> Bool
-        var remove: (WatchID) -> Void
-        /// By this phone's Bluetooth identifier: it has no other before it is added.
-        var ask: (UUID) -> AsyncStream<WatchAnswer>
-    }
-
     private(set) var watches: [WatchDisplay] = []
 
-    @ObservationIgnored private let registry: WatchRegistry
-    @ObservationIgnored private let central: WatchCentral
-    @ObservationIgnored private let actions: Actions
-    @ObservationIgnored private var facts: [WatchID: Facts] = [:]
-    @ObservationIgnored private var following: [Task<Void, Never>] = []
+    @ObservationIgnored private let receivers: WatchReceivers
+    @ObservationIgnored private var firmware: [WatchDisplay.ID: String] = [:]
+    /// What the last look offered, by the id its row has.
+    @ObservationIgnored private var offered: [FoundWatch.ID: WatchesToAdd.Candidate] = [:]
 
-    init(registry: WatchRegistry, central: WatchCentral, actions: Actions) {
-        self.registry = registry
-        self.central = central
-        self.actions = actions
+    init(_ receivers: WatchReceivers) {
+        self.receivers = receivers
         refresh()
-        following = [
-            Task { [weak self] in
-                guard let stream = self?.registry.watches.stream() else { return }
-                for await _ in stream { self?.refresh() }
-            },
-            Task { [weak self] in
-                guard let stream = self?.registry.active.stream() else { return }
-                for await _ in stream { self?.refresh() }
-            },
-        ]
+        Task { [weak self] in
+            for await _ in receivers.list.stream() { self?.refresh() }
+        }
+        Task { [weak self] in
+            for await _ in receivers.registry.active.stream() { self?.refresh() }
+        }
     }
 
-    deinit { following.forEach { $0.cancel() } }
-
-    /// What one watch is doing, whenever the receiver has news of it.
-    func note(_ new: Facts, of id: WatchID) {
-        guard facts[id] != new else { return }
-        facts[id] = new
-        refresh()
-    }
-
-    /// Publishes only a change: the registry says more often than anything on screen moves.
+    /// Publishes only a change to what is on screen.
     private func refresh() {
-        let now = Self.displays(
-            of: registry.watches.value, active: registry.active.value, facts: facts)
+        let rows = receivers.list.value
+        firmware = Dictionary(
+            uniqueKeysWithValues: rows.compactMap { row in
+                row.firmwareRevision.map {
+                    (row.id.rawValue, FirmwareVersion($0)?.label ?? $0)
+                }
+            })
+        let now = Self.displays(of: rows, active: receivers.registry.active.value)
         if watches != now { watches = now }
     }
 
     // MARK: Asked by the screens
 
-    func firmware(of id: WatchDisplay.ID) -> String? { facts[WatchID(rawValue: id)]?.firmware }
-    func record(from id: WatchDisplay.ID) { actions.record(WatchID(rawValue: id)) }
+    func firmware(of id: WatchDisplay.ID) -> String? { firmware[id] }
+
+    func record(from id: WatchDisplay.ID) {
+        Task { [receivers] in
+            await receivers.record(from: WatchID(rawValue: id), because: .chosen)
+        }
+    }
+
+    /// Nothing typed goes back to what the watch calls itself.
     func rename(_ id: WatchDisplay.ID, to name: String) {
-        actions.rename(WatchID(rawValue: id), name)
+        receivers.rename(WatchID(rawValue: id), to: name.isEmpty ? nil : name)
     }
+
     func reconnect(_ id: WatchDisplay.ID) async -> Bool {
-        await actions.reconnect(WatchID(rawValue: id))
+        await receivers.reconnect(WatchID(rawValue: id))
     }
-    func remove(_ id: WatchDisplay.ID) { actions.remove(WatchID(rawValue: id)) }
+
+    func remove(_ id: WatchDisplay.ID) {
+        Task { [receivers] in await receivers.remove(WatchID(rawValue: id)) }
+    }
 
     func look() -> AsyncStream<WatchLook> {
-        let central = self.central
-        let registry = self.registry
+        let receivers = self.receivers
         let (looks, continuation) = AsyncStream.makeStream(of: WatchLook.self)
-        let say: @Sendable () -> Void = {
-            continuation.yield(
-                LiveWatches.look(
-                    central.watchesToAdd.value, fault: central.radioFault.value,
-                    known: registry.watches.value))
+        let found = Task { [weak self] in
+            await receivers.startLooking()
+            for await state in receivers.adding.stream() {
+                guard case .looking(let toAdd) = state else { continue }
+                self?.offer(toAdd, to: continuation)
+            }
         }
-        let found = Task { for await _ in central.watchesToAdd.stream() { say() } }
-        let radio = Task { for await _ in central.radioFault.stream() { say() } }
+        let radio = Task { [weak self] in
+            for await _ in receivers.radioFault.stream() {
+                guard case .looking(let toAdd) = receivers.adding.value else {
+                    self?.offer(WatchesToAdd(), to: continuation)
+                    continue
+                }
+                self?.offer(toAdd, to: continuation)
+            }
+        }
         continuation.onTermination = { _ in
             found.cancel()
             radio.cancel()
-            central.stopLooking()
+            Task { await receivers.stopLooking() }
         }
-        central.startLooking()
         return looks
     }
 
+    private func offer(_ toAdd: WatchesToAdd, to looks: AsyncStream<WatchLook>.Continuation) {
+        offered = Dictionary(
+            uniqueKeysWithValues: toAdd.candidates.map { ($0.id.uuidString, $0) })
+        looks.yield(
+            Self.look(
+                toAdd, fault: receivers.radioFault.value, known: receivers.registry.watches.value))
+    }
+
     func ask(_ watch: FoundWatch) -> AsyncStream<WatchAnswer> {
-        guard let peripheral = UUID(uuidString: watch.id) else {
-            return AsyncStream { $0.finish() }
+        let receivers = self.receivers
+        let (answers, continuation) = AsyncStream.makeStream(of: WatchAnswer.self)
+        guard let candidate = offered[watch.id] else {
+            continuation.yield(.stopped(.lost))
+            continuation.finish()
+            return answers
         }
-        return actions.ask(peripheral)
+        let work = Task {
+            // One just taken back is still being put away, and only one can be asked at a time.
+            for await state in receivers.adding.stream() {
+                guard case .asking = state else { break }
+            }
+            guard !Task.isCancelled else { return }
+            // From here on `adding` is about this question: what is left of an earlier one, which
+            // a second try would take for its answer, is gone once `ask` returns.
+            await receivers.ask(candidate)
+            for await state in receivers.adding.stream() {
+                switch state {
+                case .looking, .asking:
+                    continue
+                case .notAdding:
+                    continuation.finish()
+                case .added:
+                    continuation.yield(.added)
+                    continuation.finish()
+                case .failed(_, let why):
+                    continuation.yield(.stopped(Self.stop(why)))
+                    continuation.finish()
+                }
+                return
+            }
+        }
+        continuation.onTermination = { ending in
+            guard case .cancelled = ending else { return }
+            work.cancel()
+            Task { await receivers.cancelAsking() }
+        }
+        return answers
     }
 
     // MARK: From one side to the other
 
-    /// The watches that accepted this phone, the one in use first. The registry also keeps an empty
-    /// first place, and one still being asked; neither has been added.
+    /// The one in use first.
     nonisolated static func displays(
-        of known: [KnownWatch], active: ActiveWatch, facts: [WatchID: Facts]
+        of rows: [WatchSummary], active: ActiveWatch
     ) -> [WatchDisplay] {
-        let added = known.filter(\.hasAccepted)
-        let ordered = added.filter { $0.id == active.id } + added.filter { $0.id != active.id }
-        let names = shortNames(ordered.map(\.name))
-        return zip(ordered, names).map { watch, name in
-            let facts = facts[watch.id] ?? Facts()
-            return WatchDisplay(
-                id: watch.id.rawValue, name: name, shape: watch.hardware?.shape ?? .rectangular,
-                state: facts.state, battery: facts.battery,
-                // Nil until one watch has taken over from another: not on a first launch, and not
-                // on the first one after an update.
-                since: watch.id == active.id
+        let ordered = rows.filter(\.isInUse) + rows.filter { !$0.isInUse }
+        return zip(ordered, shortNames(ordered.map(\.name))).map { row, name in
+            WatchDisplay(
+                id: row.id.rawValue, name: name, shape: row.hardware.shape ?? .rectangular,
+                state: state(of: row), battery: row.batteryPercent,
+                // Neither is set until one watch has taken over from another: not on a first
+                // launch, and not on the first one after an update.
+                since: row.id == active.id && active.reason != nil
                     ? active.sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil)
         }
+    }
+
+    /// Facts only, and in this order. One that is taking over is not called recording before it is
+    /// the one in use, even while its microphone is already on: the other one still is too.
+    nonisolated static func state(of row: WatchSummary) -> WatchDisplay.State {
+        if !row.isConnected { return .notConnected }
+        if row.isTakingOver { return .starting }
+        if row.isRecording { return .recording }
+        if row.isSwitchedOff { return .switchedOff }
+        if row.isCharging == true { return .charging }
+        return .ready
     }
 
     nonisolated static func look(
@@ -141,7 +177,7 @@ final class LiveWatches: WatchesSource {
         case .bluetoothUnauthorized: return .blocked(.bluetoothDenied)
         default: break
         }
-        // Against the added ones too, so two of a kind can be told apart here as well.
+        // Named against the added ones too, so two of a kind can be told apart here as well.
         let added = known.filter(\.hasAccepted)
         let names = shortNames(toAdd.candidates.map(\.name) + added.map(\.name))
         return .found(
@@ -150,9 +186,21 @@ final class LiveWatches: WatchesSource {
                     // An added watch goes by its own id, so the list knows it for one.
                     id: added.first { $0.peripheralId == candidate.id }?.id.rawValue
                         ?? candidate.id.uuidString,
-                    name: name, shape: nil, reach: nil)
+                    name: name,
+                    // What it calls itself is all a candidate says about its shape so far.
+                    shape: name.hasPrefix("Pebble Round") ? .round : nil,
+                    reach: nil)
             },
             needsFirmware: toAdd.sawWatchWithoutAudio)
+    }
+
+    nonisolated static func stop(_ why: AddingWatch.Failure) -> AddWatchStop {
+        switch why {
+        case .declined: return .refused(.declined)
+        case .boundToAnotherPhone: return .refused(.boundElsewhere)
+        case .noAnswer: return .refused(.timedOut)
+        case .lost: return .lost
+        }
     }
 
     /// A watch calls itself "Pebble Round 2 4C1D". The last four characters are there to tell two

@@ -66,21 +66,22 @@ final class DemoWatches: WatchesSource {
         watches[next].state = .starting
         Task {
             try? await Task.sleep(for: .seconds(2))
-            for index in watches.indices {
-                if watches[index].id == id {
-                    watches[index].state = .recording
-                    watches[index].since = Date()
-                } else if watches[index].state == .recording {
-                    watches[index].state = .ready
-                    watches[index].since = nil
-                }
+            guard let taker = watches.firstIndex(where: { $0.id == id }) else { return }
+            var now = watches.remove(at: taker)
+            now.state = .recording
+            now.since = Date()
+            for index in watches.indices where watches[index].state == .recording {
+                watches[index].state = .ready
+                watches[index].since = nil
             }
+            watches.insert(now, at: 0)
         }
     }
 
     func rename(_ id: WatchDisplay.ID, to name: String) {
         guard let index = watches.firstIndex(where: { $0.id == id }) else { return }
-        watches[index].name = name
+        watches[index].name =
+            name.isEmpty ? (id == Self.time2.id ? Self.time2.name : Self.round2.name) : name
     }
 
     func reconnect(_ id: WatchDisplay.ID) async -> Bool {

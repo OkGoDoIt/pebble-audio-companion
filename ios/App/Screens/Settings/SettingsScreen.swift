@@ -31,7 +31,8 @@ struct SettingsScreen: View {
         SettingsScroll {
             titleRow
             watchCard
-            if let source = WatchesSources.current {
+            // With no watch at all, setup is where one is added.
+            if let source = WatchesSources.current, !source.watches.isEmpty {
                 AddWatchLink { addsWatch = true }
                     .sheet(isPresented: $addsWatch) { AddWatchSheet(source: source) }
             }

@@ -16,6 +16,7 @@ extension Copy {
         static let recording = Copy.Status.recording
         static let ready = "Ready"
         static let starting = "Starting…"
+        static let switchedOff = "Background audio off"
         static let charging = "Charging"
         static let notConnected = "Not connected"
 

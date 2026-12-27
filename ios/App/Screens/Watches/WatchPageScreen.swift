@@ -20,7 +20,8 @@ struct WatchPageScreen: View {
         if let watch = source.watches.first(where: { $0.id == id }) {
             WatchPage(
                 watch: watch,
-                instead: isLead ? WatchStateWords(CaptureStatus(settings)) : nil,
+                instead: isInUse ? WatchStateWords(CaptureStatus(settings)) : nil,
+                isInUse: isInUse,
                 recordingIsOn: settings.captureIntent == .active,
                 link: link,
                 record: { source.record(from: id) },
@@ -32,16 +33,22 @@ struct WatchPageScreen: View {
                     source.remove(id)
                 }
             ) {
-                SettingsPushRow(
-                    title: Copy.Settings.Watch.firmware, value: source.firmware(of: id)
-                ) {
-                    SettingsFirmwareScreen()
+                // The firmware screen speaks for the watch in use, so only that one's row opens it.
+                if isInUse {
+                    SettingsPushRow(
+                        title: Copy.Settings.Watch.firmware, value: source.firmware(of: id)
+                    ) {
+                        SettingsFirmwareScreen()
+                    }
+                } else if let version = source.firmware(of: id) {
+                    SettingsRow(
+                        title: Copy.Settings.Watch.firmware, value: version, showsChevron: false)
                 }
             }
         }
     }
 
-    private var isLead: Bool { WatchesInUse(source.watches)?.lead.id == id }
+    private var isInUse: Bool { WatchesInUse(source.watches)?.lead.id == id }
 
     /// Says what came of it, then lets it go: "Connected" is about that attempt, not about now.
     private func reconnect() {
@@ -64,6 +71,8 @@ enum WatchLinkAttempt: Equatable { case idle, connecting, connected, notFound }
 struct WatchPage<Firmware: View>: View {
     let watch: WatchDisplay
     var instead: WatchStateWords?
+    /// The one in use has nothing to take over.
+    var isInUse = false
     /// Off while a person has paused recording or turned it off: nothing here may promise that
     /// putting the watch on records then.
     var recordingIsOn = true
@@ -116,9 +125,13 @@ struct WatchPage<Firmware: View>: View {
             Button(Copy.Common.cancel, role: .cancel) {}
             Button(Copy.Common.save) {
                 let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !name.isEmpty, name != watch.name { rename(name) }
+                if name != watch.name { rename(name) }
             }
         }
+    }
+
+    private var canTakeOver: Bool {
+        !isInUse && recordingIsOn && (watch.state == .ready || watch.state == .switchedOff)
     }
 
     private var stateCard: some View {
@@ -141,11 +154,14 @@ struct WatchPage<Firmware: View>: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(
                     watch.spoken(instead?.text ?? watch.state.word.lowercased()))
-                if watch.state == .ready, recordingIsOn {
-                    Text(Copy.Watches.recordsWhenWorn)
-                        .font(AppFont.subBody)
-                        .foregroundStyle(Tokens.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if canTakeOver {
+                    // Putting on a watch whose background audio is off records nothing.
+                    if watch.state == .ready {
+                        Text(Copy.Watches.recordsWhenWorn)
+                            .font(AppFont.subBody)
+                            .foregroundStyle(Tokens.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Button(Copy.Watches.recordFromThis) {
                         Haptics.captureStarted()
                         record()

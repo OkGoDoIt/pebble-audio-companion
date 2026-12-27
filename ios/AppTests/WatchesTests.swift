@@ -125,12 +125,12 @@ struct WatchesTests {
         #expect(WatchesInUse([added("mine", .recording)]) == nil)
     }
 
-    @Test func theWatchRecordingIsTheSubject() {
-        let inUse = WatchesInUse([added("a"), added("b", .recording), added("c", .charging)])
-        #expect(inUse?.lead.id == "b")
-        #expect(inUse?.others.map(\.id) == ["a", "c"])
-        // None recording: the one that did last, which the source lists first.
-        #expect(WatchesInUse([added("a"), added("b")])?.lead.id == "a")
+    /// The first is the one in use, whatever the others are doing: while a watch takes over, both
+    /// have their microphones on, and the first still is the one that records.
+    @Test func theWatchInUseIsTheSubject() {
+        let inUse = WatchesInUse([added("a"), added("b", .starting), added("c", .charging)])
+        #expect(inUse?.lead.id == "a")
+        #expect(inUse?.others.map(\.id) == ["b", "c"])
     }
 
     // MARK: Words
