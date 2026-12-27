@@ -207,7 +207,7 @@ private typealias Member = ConversationMember
             minutes: 180,
             talk: [.dialogue(0, 30), .dictation(34, 80), .dialogue(140, 180, cookingWords)])
         let rebuilt = try await ConversationGrouper.rebuild(
-            segments: talk.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: talk.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: talk.evidence, policy: frozenPolicy, db: db)
         #expect(rebuilt.map(\.startReason) == [nil, .lull, .quiet, .quiet])
         expectPiecesTile(rebuilt, segments: talk.segments)

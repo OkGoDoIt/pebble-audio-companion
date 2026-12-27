@@ -117,7 +117,7 @@ enum PieceLibrary {
         -> [GroupedConversation]
     {
         try await ConversationGrouper.rebuild(
-            segments: Array(metas.values), pauses: [], openSegmentId: nil, evidence: evidence,
+            segments: Array(metas.values), pauses: [], openSegmentIds: [], evidence: evidence,
             policy: policy, db: db)
     }
 

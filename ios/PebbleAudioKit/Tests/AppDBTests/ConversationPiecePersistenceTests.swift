@@ -195,7 +195,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
             settledEvidence("s2", minutes: []), settledEvidence("s3", minutes: [(18, 20)]),
         ])
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly, db: db)
         let after = minutesMs(18) + ConversationRunPlanner.postRollMs
         let at = minutesMs(18) - ConversationRunPlanner.preRollMs
@@ -222,12 +222,12 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         var unsettled = evidence
         unsettled["s3"] = unsettledEvidence("s3")
         _ = try await ConversationGrouper.rebuildDetailed(
-            segments: waiting, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: waiting, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: unsettled, policy: .quietOnly, db: db)
         try await ConversationCutStore(db: db).setOverride(
             at: ConversationCut(segmentId: "s3", mediaMs: 300_000), decision: .split)
         _ = try await ConversationGrouper.rebuildDetailed(
-            segments: waiting, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: waiting, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: unsettled, policy: .quietOnly, db: db)
         #expect(
             try await storedPieces(db).filter { $0[1] == "s3" }.map { [$0[0], $0[3], $0[4], $0[5]] }
@@ -247,7 +247,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
             segmentId: "s2", mediaMs: minutesMs(4) - ConversationRunPlanner.preRollMs)
         func rebuild(_ day: Day = talk, nowMs: Int64) async throws -> ConversationGrouper.RebuiltGrouping {
             try await ConversationGrouper.rebuildDetailed(
-                segments: day.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: day.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 evidence: day.evidence, policy: frozenPolicy, nowMs: nowMs, db: db)
         }
         func committedRows() async throws -> [[String]] {
@@ -302,7 +302,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         let talk = day(minutes: 45, talk: [.dialogue(0, 45)])
         func rebuild() async throws -> [GroupedConversation] {
             try await ConversationGrouper.rebuild(
-                segments: talk.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: talk.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 evidence: talk.evidence, policy: .quietOnly, db: db)
         }
         #expect(try await rebuild().map(\.id) == ["conv-s0"])
@@ -337,7 +337,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         }
         func rebuild() async throws -> [GroupedConversation] {
             try await ConversationGrouper.rebuild(
-                segments: talk.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: talk.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 evidence: talk.evidence, policy: .quietOnly, db: db)
         }
         #expect(try await rebuild().map(\.id) == ["conv-s0", "conv-s1-m400000"])
@@ -462,7 +462,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         let talk = day(minutes: 45, talk: [.dialogue(0, 45)])
         func rebuild(_ segments: [SegmentMeta]) async throws -> [GroupedConversation] {
             try await ConversationGrouper.rebuild(
-                segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 evidence: talk.evidence, policy: .quietOnly, db: db)
         }
         #expect(try await rebuild(talk.segments).map(\.id) == ["conv-s0"])
@@ -483,7 +483,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
 
         // Through `group(previous:)` directly, the same.
         let direct = ConversationGrouper.group(
-            segments: trimmed, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: trimmed, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             previous: [
                 conversation("conv-s0", [Member(segmentId: "s0"), Member(segmentId: "s1", endMediaMs: 400_000)])
             ],
@@ -506,7 +506,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
         async throws -> ConversationGrouper.RebuiltGrouping
     {
         let rebuilt = try await ConversationGrouper.rebuildDetailed(
-            segments: day.segments, pauses: [], openSegmentId: day.open, fallbackTimeZoneID: "UTC",
+            segments: day.segments, pauses: [], openSegmentIds: Set([day.open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
             evidence: day.evidence, policy: policy, db: db)
         expectPiecesTile(rebuilt.conversations, segments: day.segments)
         return rebuilt
@@ -773,7 +773,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
             recording: true)
         // Unjoined: the morning's two conversations, the hour of silence, the afternoon's two.
         let unjoined = ConversationGrouper.group(
-            segments: later.segments, pauses: [], openSegmentId: later.open,
+            segments: later.segments, pauses: [], openSegmentIds: Set([later.open].compactMap { $0 }),
             fallbackTimeZoneID: "UTC", evidence: later.evidence, policy: frozenPolicy)
         #expect(unjoined.map(\.startReason) == [nil, .lull, .quiet, .quiet, .lull])
 
@@ -945,7 +945,7 @@ private func storedPieces(_ db: AppDatabase) async throws -> [[String?]] {
                 arguments: [ConversationCutStore.algorithm + 1])
         }
         let rebuilt = try await ConversationGrouper.rebuild(
-            segments: talk.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: talk.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: talk.evidence, policy: .quietOnly, db: db)
         #expect(rebuilt.map(\.id) == ["conv-s0"])
     }

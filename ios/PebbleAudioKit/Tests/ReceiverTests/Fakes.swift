@@ -111,6 +111,12 @@ final class FakeAudioGattLink: AudioGattLink, @unchecked Sendable {
         lock.withLock { _resyncCount += 1 }
     }
 
+    /// Times the session has told the link its watch authorized this phone.
+    var acceptedCount: Int { lock.withLock { _acceptedCount } }
+    private var _acceptedCount = 0
+
+    func watchAcceptedPhone() { lock.withLock { _acceptedCount += 1 } }
+
     var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
     var dataNotifications: AsyncStream<[UInt8]> { dataChannel.stream() }
 

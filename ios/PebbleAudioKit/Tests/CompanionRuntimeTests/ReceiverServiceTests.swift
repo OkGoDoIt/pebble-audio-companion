@@ -308,5 +308,6 @@ import WireProtocol
         #expect(await resumeStore.load() == nil)
         #expect(!fixture.receiver.isRunning)
         #expect(fixture.link.disconnectCount == 1)
+        #expect(fixture.link.forgetCount == 1, "or the next setup could only ever be this watch")
     }
 }

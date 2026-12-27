@@ -90,7 +90,7 @@ public actor DeleteCascade {
     /// BEFORE anything is deleted, so the deletes below reach the server as an expiry.
     @discardableResult
     public func deleteSegment(_ segmentId: String, reason: DeleteReason = .user) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         if reason == .expired {
             do { try await ArchiveOutbox(db: annotations.db).markExpiring(segmentId: segmentId) } catch {
                 log.failure("archive expiry", error)
@@ -149,7 +149,7 @@ public actor DeleteCascade {
             log.failure("archive delete", error)
         }
         let pieces = await enrichment.pieces(ofConversation: conversationId)
-        let openSegmentId = await store.openSegmentId
+        let openSegmentIds = await store.openSegmentIds
         // Conversations that share a segment with this one: what search holds for them was
         // built from that segment's transcript and may quote what is about to go.
         var neighbours: [String] = []
@@ -158,7 +158,7 @@ public actor DeleteCascade {
         // The conversation that starts where one of this one's pieces ends, in the same
         // segment: the one whose identity the regroup below has to keep.
         var follower: (conversationId: String, after: ConversationMember)?
-        for piece in pieces where piece.segmentId != openSegmentId {
+        for piece in pieces where !openSegmentIds.contains(piece.segmentId) {
             let affected = (try? await SpeakerCorrectionStore(db: annotations.db).affectedConversationIds(
                 segmentId: piece.segmentId, startMediaMs: piece.startMediaMs ?? 0,
                 endMediaMs: piece.endMediaMs ?? Int64.max)) ?? []
@@ -291,7 +291,7 @@ public actor DeleteCascade {
     /// Everything that hangs off one segment, without the regroup. False when the audio could
     /// not be deleted, in which case nothing else was touched.
     private func destroySegment(_ segmentId: String, reason: DeleteReason) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         // Read before the delete: the classification cascade needs the segment's wall span.
         let meta = await store.readMeta(segmentId)
 
@@ -384,7 +384,7 @@ public actor DeleteCascade {
     private func deleteRange(
         segmentId: String, mediaRangeMs: Range<Int64>, conversationId: String?
     ) async -> Bool {
-        if await store.openSegmentId == segmentId { return false }
+        if await store.openSegmentIds.contains(segmentId) { return false }
         guard let meta = await store.readMeta(segmentId), !meta.isOpen else { return false }
         // Clamped to the audio the segment holds NOW, never "to the end": an interrupted
         // segment can be reattached and grow, and what is recorded after the delete is not

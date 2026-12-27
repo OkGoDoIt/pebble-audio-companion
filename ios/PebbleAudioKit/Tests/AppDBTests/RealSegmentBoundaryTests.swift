@@ -112,7 +112,7 @@ private var backupAvailable: Bool { RealLibrary.isAvailable(segmentsPath: segmen
             #expect(library.group(policy) == first)
             // The order the metas are read in is not part of the input.
             let shuffled = ConversationGrouper.group(
-                segments: library.metas.reversed(), pauses: [], openSegmentId: nil,
+                segments: library.metas.reversed(), pauses: [], openSegmentIds: [],
                 fallbackTimeZoneID: "UTC", evidence: library.evidence, policy: policy)
             #expect(shuffled == first)
         }
@@ -139,7 +139,7 @@ private var backupAvailable: Bool { RealLibrary.isAvailable(segmentsPath: segmen
     func anUntranscribedLibraryIsOnlyEverDividedByLength() throws {
         let library = try RealLibrary.load(segmentsPath: segmentsPath)
         let grouping = ConversationGrouper.groupDetailed(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: [:], policy: .default)
         expectPiecesTile(grouping.conversations, segments: library.metas)
         #expect(grouping.cutsToCommit.isEmpty)
@@ -163,7 +163,7 @@ private var backupAvailable: Bool { RealLibrary.isAvailable(segmentsPath: segmen
     func theShippedPolicyKeepsTheInvariantsOnTheRealLibrary() throws {
         let library = try RealLibrary.load(segmentsPath: segmentsPath)
         let grouping = ConversationGrouper.groupDetailed(
-            segments: library.metas, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: library.metas, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: library.evidence, policy: .default)
         expectPiecesTile(grouping.conversations, segments: library.metas)
         #expect(grouping.conversations.dropFirst().allSatisfy { $0.startReason != nil })

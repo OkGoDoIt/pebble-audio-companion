@@ -188,22 +188,24 @@ public actor ReceiverService {
         self.backgroundWake = backgroundWake
 
         // Sink chain, innermost first.
+        let watch = config.watch
         let durable: any SegmentSink
         if let liveMonitor {
             durable = TeeSegmentSink(
                 store: store,
+                watch: watch,
                 monitor: liveMonitor,
                 nowMs: { clock.nowMs },
                 tap: liveAudioTap,
                 onSegmentClosed: onStoreEvent
             )
         } else {
-            durable = store
+            durable = store.sink(for: watch)
         }
 
         let observed = LossObservingSink(
             downstream: durable,
-            openSegmentId: { await store.openSegmentId },
+            openSegmentId: { await store.openSegmentId(of: watch) },
             onGapPersisted: { segmentId, gap in
                 guard let lossEvaluator, let meta = await store.readMeta(segmentId) else { return }
                 _ = await lossEvaluator.gapPersisted(
@@ -269,6 +271,8 @@ public actor ReceiverService {
     public nonisolated var watchFirmwareRevision: StateSubject<String?> {
         link.watchFirmwareRevision
     }
+    /// Which watch it is, from what it has said about itself. Nothing known until it has.
+    public nonisolated var watchHardware: StateSubject<WatchHardware> { link.watchHardware }
     /// Control messages the session has written to the watch. Telemetry for the heartbeat.
     public nonisolated var outboundControlCount: StateSubject<Int> { session.outboundControlCount }
     public nonisolated var captureIntent: CaptureIntent { intentBox.value }
@@ -727,10 +731,12 @@ public actor ReceiverService {
 
     // --- teardown helpers used by destructive flows --------------------------------------------
 
-    /// Local revoke: forget the binding so the next connection re-consents on the watch.
+    /// Local revoke: forget the binding so the next connection re-consents on the watch, and
+    /// forget which watch it was, so the next setup may be for a different one.
     public func revokeReceiverLocally() async {
         stop()
         link.disconnect()
+        link.forgetWatch()
         await resumeStore.clear()
     }
 
@@ -748,10 +754,10 @@ public actor ReceiverService {
     /// no context and drops STREAM_DATA on the floor (uncheckpointed, so the watch keeps it).
     public func closeOpenSegment() async {
         await session.endOpenSegment()
-        // Belt and braces. The session owns every open segment, so this is a no-op in practice;
+        // Belt and braces. A session owns every open segment, so this is a no-op in practice;
         // if the two ever disagreed, "delete all" leaving a live recording behind is the failure
         // this whole path exists to prevent.
-        try? await store.closeSegment(reason: .interrupted)
+        try? await store.closeAllSegments(reason: .interrupted)
     }
 
     /// Re-establishes the stream after a destructive bulk delete tore the segment down under it.

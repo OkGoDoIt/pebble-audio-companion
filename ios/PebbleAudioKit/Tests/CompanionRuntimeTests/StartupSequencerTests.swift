@@ -132,7 +132,7 @@ import Testing
         await TestClock.settle()
 
         #expect(fixture.diagnostics.snapshot.value.segmentCount == 1)
-        #expect(fixture.diagnostics.snapshot.value.openSegmentId == nil)
+        #expect(fixture.diagnostics.snapshot.value.openSegmentIds.isEmpty)
         // The closed, untranscribed segment reached the queue.
         let tasks = try fixture.queue.all()
         #expect(tasks.count == 1)

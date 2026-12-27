@@ -208,7 +208,7 @@ public enum ConversationGrouper {
     public static func group(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         previous: [GroupedConversation]? = nil,
         evidence: [String: SegmentSpeechEvidence] = [:],
@@ -219,7 +219,7 @@ public enum ConversationGrouper {
         nowMs: Int64 = .max
     ) -> [GroupedConversation] {
         groupDetailed(
-            segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+            segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
             fallbackTimeZoneID: fallbackTimeZoneID, previous: previous, evidence: evidence,
             overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo,
             nowMs: nowMs
@@ -244,7 +244,7 @@ public enum ConversationGrouper {
     public static func groupDetailed(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         previous: [GroupedConversation]? = nil,
         evidence: [String: SegmentSpeechEvidence] = [:],
@@ -314,7 +314,7 @@ public enum ConversationGrouper {
             // recording ended less than a chain window ago is still open-ended. `nowMs` is
             // `.max` for callers with no clock, for whom the library is simply what it is.
             let holdsOpenSegment =
-                openSegmentId != nil && run.members.contains { $0.segmentId == openSegmentId }
+                run.members.contains { openSegmentIds.contains($0.segmentId) }
             let endedAtMs = run.members.last.map { max(segmentEndMs($0), $0.closedAtMs ?? 0) }
             // (A clock that reads EARLIER than the recording's end is not a clock to reason
             // from — a test's, or a badly placed segment's — and says nothing about recency.)
@@ -325,7 +325,7 @@ public enum ConversationGrouper {
             let planned = plannedRun(
                 run.members, reason: run.reason, evidence: evidence, policy: policy,
                 cutInputs: cutInputs, joinedSegments: joined, isOpenEnded: isOpenEnded,
-                openSegmentId: openSegmentId, fallbackTimeZoneID: fallbackTimeZoneID, memo: memo)
+                openSegmentIds: openSegmentIds, fallbackTimeZoneID: fallbackTimeZoneID, memo: memo)
             result.append(contentsOf: planned.conversations)
             cutsToCommit.merge(planned.cutsToCommit) { _, latest in latest }
         }
@@ -344,7 +344,7 @@ public enum ConversationGrouper {
         _ metas: [SegmentMeta], reason: ConversationStartReason?,
         evidence: [String: SegmentSpeechEvidence], policy: BoundaryPolicy,
         cutInputs: ConversationCutInputs, joinedSegments: Set<String>, isOpenEnded: Bool,
-        openSegmentId: String?, fallbackTimeZoneID: String, memo: GroupingMemo?
+        openSegmentIds: Set<String>, fallbackTimeZoneID: String, memo: GroupingMemo?
     ) -> Grouping {
         var key: Int?
         if let memo {
@@ -362,7 +362,7 @@ public enum ConversationGrouper {
                 hasher.combine(meta.gaps.count)
                 hasher.combine(meta.transcriptionState)
                 hasher.combine(meta.recordedTimeZone)
-                hasher.combine(id == openSegmentId)
+                hasher.combine(openSegmentIds.contains(id))
                 hasher.combine(joinedSegments.contains(id))
                 if let item = evidence[id] {
                     hasher.combine(item.isSettled)
@@ -430,7 +430,7 @@ public enum ConversationGrouper {
                     startMs: extent.startMs,
                     endMs: extent.endMs,
                     timeZoneID: first.member.meta.recordedTimeZone ?? fallbackTimeZoneID,
-                    isLive: openSegmentId != nil && last.piece.segmentId == openSegmentId
+                    isLive: openSegmentIds.contains(last.piece.segmentId)
                         && last.piece.endMediaMs == nil,
                     members: pieces.map(\.piece),
                     startReason: unit == 0 ? reason : plan.cuts[unit - 1].reason,
@@ -781,14 +781,14 @@ public enum ConversationGrouper {
     public static func rebuild(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         evidence: [String: SegmentSpeechEvidence] = [:],
         policy: BoundaryPolicy = .default,
         db: AppDatabase
     ) async throws -> [GroupedConversation] {
         try await rebuildDetailed(
-            segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+            segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
             fallbackTimeZoneID: fallbackTimeZoneID, evidence: evidence, policy: policy, db: db
         ).conversations
     }
@@ -830,7 +830,7 @@ public enum ConversationGrouper {
     public static func rebuildDetailed(
         segments: [SegmentMeta],
         pauses: [PauseInterval],
-        openSegmentId: String?,
+        openSegmentIds: Set<String>,
         fallbackTimeZoneID: String = TimeZone.current.identifier,
         evidence: [String: SegmentSpeechEvidence] = [:],
         policy: BoundaryPolicy = .default,
@@ -843,7 +843,7 @@ public enum ConversationGrouper {
             var overrides = try BoundaryOverrideStore.fetchAll(d)
             let cutInputs = try ConversationCutStore.fetchInputs(d, into: &overrides)
             let grouping = groupDetailed(
-                segments: segments, pauses: pauses, openSegmentId: openSegmentId,
+                segments: segments, pauses: pauses, openSegmentIds: openSegmentIds,
                 fallbackTimeZoneID: fallbackTimeZoneID, previous: previous, evidence: evidence,
                 overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo,
                 nowMs: nowMs)

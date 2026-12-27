@@ -191,7 +191,7 @@ private func expectWellFormed(
         sourceLocation: SourceLocation = #_sourceLocation
     ) -> ConversationGrouper.Grouping {
         let grouping = ConversationGrouper.groupDetailed(
-            segments: day.segments, pauses: pauses, openSegmentId: open ?? day.open,
+            segments: day.segments, pauses: pauses, openSegmentIds: Set([open ?? day.open].compactMap { $0 }),
             fallbackTimeZoneID: "UTC", previous: previous, evidence: day.evidence,
             overrides: overrides, policy: policy, cutInputs: cutInputs, memo: memo)
         expectPiecesTile(grouping.conversations, segments: day.segments, sourceLocation: sourceLocation)
@@ -304,7 +304,7 @@ private func expectWellFormed(
             ] {
                 let label = "\(shape.name), \(policyName)"
                 let result = ConversationGrouper.groupDetailed(
-                    segments: shape.day.segments, pauses: [], openSegmentId: shape.open,
+                    segments: shape.day.segments, pauses: [], openSegmentIds: Set([shape.open].compactMap { $0 }),
                     fallbackTimeZoneID: "UTC", evidence: shape.day.evidence,
                     overrides: shape.overrides, policy: policy, cutInputs: shape.inputs)
                 expectWellFormed(
@@ -313,7 +313,7 @@ private func expectWellFormed(
                 // Deterministic, and independent of the order the segments are handed over in.
                 let again = ConversationGrouper.groupDetailed(
                     segments: shape.day.segments.reversed(), pauses: [],
-                    openSegmentId: shape.open, fallbackTimeZoneID: "UTC",
+                    openSegmentIds: Set([shape.open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
                     evidence: shape.day.evidence, overrides: shape.overrides, policy: policy,
                     cutInputs: shape.inputs)
                 #expect(again == result, "\(label)")
@@ -412,7 +412,7 @@ private func expectWellFormed(
             ] {
                 let label = "random day \(scenario), \(policyName)"
                 let result = ConversationGrouper.groupDetailed(
-                    segments: whole.segments, pauses: [], openSegmentId: open,
+                    segments: whole.segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }),
                     fallbackTimeZoneID: "UTC", evidence: whole.evidence, overrides: overrides,
                     policy: policy, cutInputs: inputs)
                 seen.formUnion(result.conversations.compactMap(\.startReason))
@@ -421,7 +421,7 @@ private func expectWellFormed(
                     result, segments: whole.segments, open: open, policy: policy,
                     inputs: inputs, label)
                 let again = ConversationGrouper.groupDetailed(
-                    segments: whole.segments, pauses: [], openSegmentId: open,
+                    segments: whole.segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }),
                     fallbackTimeZoneID: "UTC", evidence: whole.evidence, overrides: overrides,
                     policy: policy, cutInputs: inputs)
                 #expect(again == result, "\(label)")
@@ -433,7 +433,7 @@ private func expectWellFormed(
                     held.committed[cut.segmentId, default: [:]][cut.mediaMs] = reason
                 }
                 let second = ConversationGrouper.groupDetailed(
-                    segments: whole.segments, pauses: [], openSegmentId: open,
+                    segments: whole.segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }),
                     fallbackTimeZoneID: "UTC", evidence: whole.evidence, overrides: overrides,
                     policy: policy, cutInputs: held)
                 #expect(second.conversations.map(\.id) == result.conversations.map(\.id), "\(label)")
@@ -495,7 +495,7 @@ private func expectWellFormed(
                 "b", turns: [SpeechSpan(startMs: 700, endMs: minutesMs(30))]),
         ])
         let result = ConversationGrouper.group(
-            segments: [edge, next], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [edge, next], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly)
         let after = minutesMs(5) + postRoll
         #expect(result.map(\.brief) == [["a[..\(after))"], ["a[\(after)..)"], ["b"]])
@@ -572,7 +572,7 @@ private func expectWellFormed(
             settledEvidence("s2", turns: []), settledEvidence("s3", turns: []),
         ])
         let result = ConversationGrouper.group(
-            segments: segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly)
         #expect(result.map(\.brief) == [["s0", "s1"], ["s2", "s3"]])
         #expect(result[1].startReason == .quiet)
@@ -598,7 +598,7 @@ private func expectWellFormed(
                 ])
         ]
         let result = ConversationGrouper.group(
-            segments: [segment], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [segment], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly)
         let after = minutesMs(3) + postRoll
         let at = minutesMs(7) - preRoll
@@ -1209,7 +1209,7 @@ private func expectWellFormed(
         let evidence = ["a": settledEvidence("a", minutes: [(0, 5), (12, 30)])]
         func group(_ inputs: ConversationCutInputs) -> [GroupedConversation] {
             let result = ConversationGrouper.group(
-                segments: [segment], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: [segment], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 evidence: evidence, policy: .quietOnly, cutInputs: inputs)
             expectPiecesTile(result, segments: [segment])
             return result
@@ -1230,7 +1230,7 @@ private func expectWellFormed(
             id: "b", stream: 1, startTimeMs: t0, durationSamples: minutesSamples(30))
         let lateTalk = ["b": settledEvidence("b", minutes: [(10, 30)])]
         let leading = ConversationGrouper.group(
-            segments: [early], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [early], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: lateTalk, policy: .quietOnly,
             cutInputs: ConversationCutInputs(committed: ["b": [300_000: .topicChange]]))
         #expect(leading.map(\.brief) == [["b"]])
@@ -1244,7 +1244,7 @@ private func expectWellFormed(
         let evidence = ["a": settledEvidence("a", minutes: [(0, 4)])]
         let tail = minutesMs(4) + postRoll
         let result = ConversationGrouper.group(
-            segments: [segment], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [segment], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: evidence, policy: .quietOnly,
             cutInputs: ConversationCutInputs(committed: ["a": [1_000_000: .topicChange]]))
         #expect(result.map(\.brief) == [["a[..\(tail))"], ["a[\(tail)..)"]])
@@ -1253,7 +1253,7 @@ private func expectWellFormed(
         // And the silence before the first word of a run stays its own unit.
         let late = ["a": settledEvidence("a", minutes: [(20, 60)])]
         let leading = ConversationGrouper.group(
-            segments: [segment], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [segment], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: late, policy: .quietOnly)
         let first = minutesMs(20) - preRoll
         #expect(leading.map(\.brief) == [["a[..\(first))"], ["a[\(first)..)"]])
@@ -1277,7 +1277,7 @@ private func expectWellFormed(
         for (index, day) in days.enumerated() {
             let withEvidence = grouping(day, policy: .structuralOnly)
             let without = ConversationGrouper.groupDetailed(
-                segments: day.segments, pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+                segments: day.segments, pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
                 policy: .structuralOnly)
             #expect(withEvidence.conversations.allSatisfy { $0.members.allSatisfy(\.isWhole) }, "day \(index)")
             #expect(

@@ -100,7 +100,7 @@ private struct World {
                 }
             },
             transcriptStore: transcripts,
-            isSegmentOpen: { id in await store.openSegmentId == id },
+            isSegmentOpen: { id in await store.openSegmentIds.contains(id) },
             silenceFloorRms: nil
         )
         service = TranscriptionService(

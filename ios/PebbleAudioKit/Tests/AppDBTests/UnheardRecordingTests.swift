@@ -32,7 +32,7 @@ import Testing
 
     private func group(_ meta: SegmentMeta) -> [GroupedConversation] {
         ConversationGrouper.group(
-            segments: [meta], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [meta], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             evidence: [
                 meta.segmentId: SegmentSpeechEvidence(
                     segmentId: meta.segmentId, isSettled: false, speech: [])

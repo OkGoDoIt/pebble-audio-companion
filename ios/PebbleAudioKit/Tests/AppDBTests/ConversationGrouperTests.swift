@@ -14,7 +14,7 @@ import WireProtocol
         previous: [GroupedConversation]? = nil
     ) -> [GroupedConversation] {
         ConversationGrouper.group(
-            segments: segments, pauses: pauses, openSegmentId: open,
+            segments: segments, pauses: pauses, openSegmentIds: Set([open].compactMap { $0 }),
             fallbackTimeZoneID: "UTC", previous: previous)
     }
 
@@ -169,10 +169,10 @@ import WireProtocol
             durationSamples: minutesSamples(5))
 
         let first = try await ConversationGrouper.rebuild(
-            segments: [a, b, c], pauses: [], openSegmentId: nil,
+            segments: [a, b, c], pauses: [], openSegmentIds: [],
             fallbackTimeZoneID: "UTC", db: db)
         let second = try await ConversationGrouper.rebuild(
-            segments: [a, b, c], pauses: [], openSegmentId: nil,
+            segments: [a, b, c], pauses: [], openSegmentIds: [],
             fallbackTimeZoneID: "UTC", db: db)
         #expect(first == second)
         #expect(first.map(\.id) == ["conv-a", "conv-c"])
@@ -188,7 +188,7 @@ import WireProtocol
         var open = c
         open.closeReason = nil
         let live = try await ConversationGrouper.rebuild(
-            segments: [a, b, open], pauses: [], openSegmentId: "c", fallbackTimeZoneID: "UTC",
+            segments: [a, b, open], pauses: [], openSegmentIds: ["c"], fallbackTimeZoneID: "UTC",
             db: db)
         #expect(live.map(\.isProvisional) == [false, true])
         #expect(live.map(\.isLive) == [false, true])
@@ -216,12 +216,12 @@ import WireProtocol
         }
 
         let first = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, b], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC", db: db)
+            segments: [a, b], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC", db: db)
         #expect(first.changed)
 
         let before = try await db.writer.write { try Int.fetchOne($0, sql: "SELECT total_changes()") ?? -1 }
         let second = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, b], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC", db: db)
+            segments: [a, b], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC", db: db)
         let after = try await db.writer.write { try Int.fetchOne($0, sql: "SELECT total_changes()") ?? -1 }
         #expect(!second.changed)
         #expect(after == before, "an identical rebuild must not touch a row")
@@ -231,16 +231,16 @@ import WireProtocol
         var bDone = b
         bDone.transcriptionState = .complete
         let third = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, bDone], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC",
+            segments: [a, bDone], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC",
             db: db)
         #expect(third.changed)
         // And so does a segment becoming the open one.
         let fourth = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, bDone], pauses: [], openSegmentId: "b", fallbackTimeZoneID: "UTC",
+            segments: [a, bDone], pauses: [], openSegmentIds: ["b"], fallbackTimeZoneID: "UTC",
             db: db)
         #expect(fourth.changed)
         let fifth = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, bDone], pauses: [], openSegmentId: "b", fallbackTimeZoneID: "UTC",
+            segments: [a, bDone], pauses: [], openSegmentIds: ["b"], fallbackTimeZoneID: "UTC",
             db: db)
         #expect(!fifth.changed)
         #expect(!fifth.structureChanged)
@@ -257,20 +257,20 @@ import WireProtocol
             id: "b", stream: 2, startTimeMs: t0 + minutesMs(60),
             durationSamples: minutesSamples(2))
         _ = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, live], pauses: [], openSegmentId: "b", fallbackTimeZoneID: "UTC", db: db)
+            segments: [a, live], pauses: [], openSegmentIds: ["b"], fallbackTimeZoneID: "UTC", db: db)
 
         // Thirty seconds of audio arrive: same members, same states, a longer live extent.
         live = makeSegment(
             id: "b", stream: 2, startTimeMs: t0 + minutesMs(60),
             durationSamples: minutesSamples(2) + 16_000 * 30)
         let grown = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, live], pauses: [], openSegmentId: "b", fallbackTimeZoneID: "UTC", db: db)
+            segments: [a, live], pauses: [], openSegmentIds: ["b"], fallbackTimeZoneID: "UTC", db: db)
         #expect(grown.changed, "the extent is persisted")
         #expect(!grown.structureChanged, "but nothing the AI stages read has moved")
 
         // The segment closing IS structural, and so is a new member arriving.
         let closed = try await ConversationGrouper.rebuildDetailed(
-            segments: [a, live], pauses: [], openSegmentId: nil, fallbackTimeZoneID: "UTC", db: db)
+            segments: [a, live], pauses: [], openSegmentIds: [], fallbackTimeZoneID: "UTC", db: db)
         #expect(closed.structureChanged)
     }
 
@@ -310,7 +310,7 @@ import WireProtocol
             -> ConversationGrouper.RebuiltGrouping
         {
             try await ConversationGrouper.rebuildDetailed(
-                segments: segments, pauses: [], openSegmentId: open, fallbackTimeZoneID: "UTC",
+                segments: segments, pauses: [], openSegmentIds: Set([open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
                 db: db)
         }
 

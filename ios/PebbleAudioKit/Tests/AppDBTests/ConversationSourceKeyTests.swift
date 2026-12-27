@@ -95,7 +95,7 @@ private typealias Member = ConversationMember
         nowMs: Int64 = .max
     ) -> ConversationGrouper.Grouping {
         let grouping = ConversationGrouper.groupDetailed(
-            segments: day.segments, pauses: [], openSegmentId: day.open, fallbackTimeZoneID: "UTC",
+            segments: day.segments, pauses: [], openSegmentIds: Set([day.open].compactMap { $0 }), fallbackTimeZoneID: "UTC",
             evidence: day.evidence, policy: policy, cutInputs: held, nowMs: nowMs)
         expectPiecesTile(grouping.conversations, segments: day.segments)
         return grouping

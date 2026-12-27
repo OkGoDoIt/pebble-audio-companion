@@ -1,0 +1,84 @@
+import Foundation
+import SegmentStore
+import Testing
+
+@testable import Receiver
+
+/// The list a person picks a new watch from holds only watches they can add.
+@Suite struct WatchesToAddTests {
+    private let mine = WatchPeer(id: UUID(), name: "Pebble 4F21")
+    private let new = WatchPeer(id: UUID(), name: "Pebble 9C03")
+    private let another = WatchPeer(id: UUID(), name: "Pebble 7A7A")
+
+    private func registered(_ peer: WatchPeer, accepted: Bool = true) -> KnownWatch {
+        KnownWatch(id: .first, peripheralId: peer.id, name: peer.name, hasAccepted: accepted)
+    }
+
+    private func choose(_ seen: [(WatchPeer, Bool?)], known: [KnownWatch]) -> (ids: [UUID], needsAudio: Bool) {
+        let result = WatchesToAdd.choose(
+            seen: seen.map { SeenWatch(peer: $0.0, hasAudio: $0.1) }, known: known)
+        return (result.candidates.map(\.id), result.sawWatchWithoutAudio)
+    }
+
+    @Test("a watch that is already added is left out while it is connected")
+    func registeredAndConnected() {
+        let result = choose([(mine, true), (new, true)], known: [registered(mine)])
+        #expect(result.ids == [new.id])
+        #expect(!result.needsAudio)
+    }
+
+    /// Out of reach it is seen only in passing, before anything could be asked of it, or after a
+    /// flash took its audio away. Neither makes it a new watch, or one that needs setting up.
+    @Test("nor when it is out of reach, or has lost its audio firmware")
+    func registeredAndOutOfReach() {
+        for hasAudio in [nil, false, true] as [Bool?] {
+            let result = choose([(mine, hasAudio)], known: [registered(mine)])
+            #expect(result.ids.isEmpty)
+            #expect(!result.needsAudio)
+        }
+    }
+
+    @Test("nor under a new identifier, after being paired again or on a restored phone")
+    func registeredUnderANewIdentifier() {
+        let renumbered = WatchPeer(id: UUID(), name: mine.name)
+        #expect(choose([(renumbered, true)], known: [registered(mine)]).ids.isEmpty)
+    }
+
+    @Test("nor while a link is still asking it")
+    func dialledButNotYetAccepted() {
+        #expect(choose([(mine, true)], known: [registered(mine, accepted: false)]).ids.isEmpty)
+    }
+
+    @Test("a watch that was removed can be added again")
+    func removedThenSeenAgain() throws {
+        let suite = "watches-to-add-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = WatchRegistry(defaults: defaults)
+        let id = registry.add(peripheralId: new.id, name: new.name)
+        #expect(choose([(new, true)], known: registry.watches.value).ids.isEmpty)
+        registry.forget(id)
+        #expect(choose([(new, true)], known: registry.watches.value).ids == [new.id])
+    }
+
+    @Test("a watch without the audio firmware is reported, never listed")
+    func noAudioService() {
+        let result = choose([(new, false), (another, true)], known: [registered(mine)])
+        #expect(result.ids == [another.id])
+        #expect(result.needsAudio)
+        #expect(!choose([(new, true)], known: []).needsAudio, "and no longer once it has it")
+    }
+
+    @Test("a watch nobody has checked yet is neither")
+    func notCheckedYet() {
+        let result = choose([(new, nil)], known: [])
+        #expect(result.ids.isEmpty && !result.needsAudio)
+    }
+
+    @Test("two new watches at once are both listed, in the order they turned up")
+    func twoNewWatches() {
+        #expect(choose([(another, true), (new, true)], known: [registered(mine)]).ids == [another.id, new.id])
+        // On a phone with no watch yet, the blank first place takes nobody out.
+        #expect(choose([(new, true), (another, true)], known: [KnownWatch(id: .first)]).ids == [new.id, another.id])
+    }
+}

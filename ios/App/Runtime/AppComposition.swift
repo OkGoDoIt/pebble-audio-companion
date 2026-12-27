@@ -86,7 +86,7 @@ final class AppComposition {
     let workInFlight = AwakeLease()
     /// Held so the lifecycle observers can tell it whether anyone is watching — that decides
     /// whether a connect attempt gets the give-up watchdog.
-    let gattLink: CoreBluetoothAudioGattLink
+    let watchCentral: WatchCentral
     /// Charger / Low Power / thermal, feeding `BackgroundWorkPolicy`.
     let devicePower = DevicePowerMonitor()
     /// The shared foreground+device-power object the pipeline pass closures read synchronously.
@@ -576,7 +576,7 @@ final class AppComposition {
                 }
             },
             transcriptStore: transcripts,
-            isSegmentOpen: { id in await store.openSegmentId == id }
+            isSegmentOpen: { id in await store.openSegmentIds.contains(id) }
         )
 
         // The suspension-proof cloud path (plan 4.4). Cloud-PRIMARY modes only: the coordinator
@@ -1018,16 +1018,17 @@ final class AppComposition {
         // create its manager lazily on the first user-driven connect, so a Core Bluetooth
         // relaunch found no manager, got no restored peripheral, and the whole restoration path
         // never ran once in production.
-        let gattLink = CoreBluetoothAudioGattLink()
-        self.gattLink = gattLink
+        let watches = WatchRegistry()
+        let watchCentral = WatchCentral(registry: watches)
+        self.watchCentral = watchCentral
         // Every Core Bluetooth transition now also lands in Detailed Logs. Without this the one
         // screen a person can read on the phone said "Nothing logged yet" during the exact
         // failure it exists for, because the adapter only ever wrote to NSLog.
-        gattLink.logSink = AppRuntimeLog.receiverLog
+        watchCentral.logSink = AppRuntimeLog.receiverLog
         // Wired before the central exists: `willRestoreState` is the first delegate callback and
         // can land within a millisecond of `prepareForRestoration()`.
-        gattLink.onStateRestored = { AppComposition.noteStateRestored() }
-        gattLink.prepareForRestoration()
+        watchCentral.onStateRestored = { AppComposition.noteStateRestored() }
+        watchCentral.prepareForRestoration()
 
         // The `audio` background mode's other half. Without it the app is suspended between Core
         // Bluetooth wakes, its keepalive stops firing, and the watch's 15 s liveness watchdog
@@ -1043,7 +1044,7 @@ final class AppComposition {
         let activity = BackgroundActivityAssertion(log: AppRuntimeLog.runtimeLog)
         self.backgroundActivity = activity
         let telemetry = self.telemetry
-        gattLink.onInboundNotification = { [weak residency] in
+        watchCentral.onInboundNotification = { [weak residency] in
             telemetry.noteInboundNotification()
             // Only when residency is NOT holding us up. While it is, the process cannot be
             // suspended and the assertion buys nothing — and a background task renewed by every
@@ -1055,7 +1056,7 @@ final class AppComposition {
         }
 
         let receiver = ReceiverService(
-            link: gattLink,
+            link: watchCentral.link(for: .first),
             store: store,
             retention: retention,
             resumeStore: FileReceiverResumeStore(root: containerRoot),
@@ -1191,7 +1192,7 @@ final class AppComposition {
                 // Newest words first: the open segment's live preview if one exists, else the
                 // durable transcript of the newest member that has one. Never a fabricated
                 // placeholder — an empty line reads honestly as "nothing recognized yet".
-                let openSegmentId = await store.openSegmentId
+                let openSegmentId = await store.openSegmentId(of: .first)
                 if let openSegmentId {
                     let preview = LiveTranscriptPreview.merged(
                         cloud: await cloudLive.previews[openSegmentId],
@@ -1604,7 +1605,7 @@ final class AppComposition {
         // a leaked background task is a 0x8badf00d kill. Dropped on activation, and left to the
         // inbound-notification path to take again once we are backgrounded.
         let activity = self.backgroundActivity
-        let link = self.gattLink
+        let central = self.watchCentral
         let telemetry = self.telemetry
         foregroundReleaseToken = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
@@ -1612,17 +1613,17 @@ final class AppComposition {
             activity.release()
             telemetry.noteForeground()
             // The link arms its give-up watchdog only when someone is watching — see
-            // `CoreBluetoothAudioGattLink.setForeground`.
-            link.setForeground(true)
+            // `CoreBluetoothAudioGattLink.isForeground`.
+            central.setForeground(true)
         }
         backgroundMarkToken = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
-        ) { _ in link.setForeground(false) }
+        ) { _ in central.setForeground(false) }
         // The launch itself: `.background` here means iOS started us headless, and the link must
         // already know that before its first connect attempt. Unreliable on its own — every
         // process start in the 2026-09-08 recorder read `.active`, headless wakes included — so it
         // is only a seed; `handleRestorationRelaunch()` and `noteSceneActive()` are what correct it.
-        gattLink.setForeground(UIApplication.shared.applicationState != .background)
+        watchCentral.setForeground(UIApplication.shared.applicationState != .background)
 
         // A retried bootstrap (the graph failed on the first attempt and was rebuilt from
         // `didBecomeActive`) is born into a process whose window is ALREADY on screen, and
@@ -1769,12 +1770,12 @@ final class AppComposition {
         receiver.markLaunchedInBackground()
         AppForegroundProbe.shared.set(false)
         // The link's give-up watchdog must not be armed for a wake nobody is watching (see
-        // `CoreBluetoothAudioGattLink.setForeground`). `install()` seeds it from
+        // `CoreBluetoothAudioGattLink.isForeground`). `install()` seeds it from
         // `UIApplication.shared.applicationState`, and the flight recorder shows that reading is
         // `.active` even on a plainly headless 05:35 relaunch — so this is the only place in the
         // launch that knows better. A real foreground launch corrects it a moment later, from
         // `didBecomeActive` and from `noteSceneActive()`.
-        gattLink.setForeground(false)
+        watchCentral.setForeground(false)
         Task { [lifecycle] in await lifecycle.handle(.restorationRelaunch) }
     }
 
@@ -1842,13 +1843,13 @@ final class AppComposition {
     private func applySceneActive() {
         AppForegroundProbe.shared.set(true)
         receiver.clearLaunchedInBackground()
-        gattLink.setForeground(true)
+        watchCentral.setForeground(true)
         Task { [runtime] in await runtime.setForeground(true) }
     }
 
     private func applySceneBackground() {
         AppForegroundProbe.shared.set(false)
-        gattLink.setForeground(false)
+        watchCentral.setForeground(false)
         Task { [runtime] in await runtime.setForeground(false) }
     }
 

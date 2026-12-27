@@ -87,6 +87,11 @@ public protocol AudioGattLink: Sendable {
     /// Links that cannot read it (fakes, command-line tools) keep the default.
     var watchFirmwareRevision: StateSubject<String?> { get }
 
+    /// Which watch this is, from what it has said about itself: its board above all, which is what
+    /// a firmware update has to match. Kept between launches where the link remembers its watch.
+    /// Links that cannot tell (fakes, command-line tools) keep the default, with nothing known.
+    var watchHardware: StateSubject<WatchHardware> { get }
+
     /// Reads the Info characteristic (raw 20-byte snapshot).
     func readInfo() async throws -> [UInt8]
 
@@ -126,6 +131,15 @@ public protocol AudioGattLink: Sendable {
     /// that can only re-fail the identical handshake — becomes a permanent radio-spinning loop.
     /// Defaults to `resync()` for links with no such latch (fakes, command-line tools).
     func resyncAutomatically()
+
+    /// The watch at the other end has authorized this phone. From here on the link belongs to that
+    /// watch and never moves to another one the phone is also connected to. Default no-op for
+    /// links that only ever have one peer.
+    func watchAcceptedPhone()
+
+    /// Forgets which watch this link belongs to, so the next `connect()` may take another one:
+    /// the person has said they are done with it. Default no-op, as above.
+    func forgetWatch()
 }
 
 /// One shared, permanently-nil subject for links that never learn a peer name. Shared on
@@ -136,13 +150,18 @@ private let unnamedDevice = StateSubject<String?>(nil)
 private let unknownWatchBattery = StateSubject<Int?>(nil)
 /// Same reasoning, for links that never read the watch's firmware revision.
 private let unknownFirmwareRevision = StateSubject<String?>(nil)
+/// Same reasoning, for links that never learn which watch they have.
+private let unknownHardware = StateSubject<WatchHardware>(WatchHardware())
 
 public extension AudioGattLink {
     var deviceName: StateSubject<String?> { unnamedDevice }
     var watchBatteryPercent: StateSubject<Int?> { unknownWatchBattery }
     var watchFirmwareRevision: StateSubject<String?> { unknownFirmwareRevision }
+    var watchHardware: StateSubject<WatchHardware> { unknownHardware }
     func connect() {}
     func disconnect() {}
     func resync() {}
     func resyncAutomatically() { resync() }
+    func watchAcceptedPhone() {}
+    func forgetWatch() {}
 }

@@ -120,7 +120,9 @@ public struct StreamContinuation: Sendable, Equatable {
     }
 }
 
-/// Durable storage seam consumed by `ReceiverSession`; implemented by SegmentStore.
+/// Durable storage seam consumed by `ReceiverSession`; implemented by `WatchSegmentSink`, one
+/// watch's way into the SegmentStore. A session has one watch, so "the open segment" here is
+/// always that watch's.
 /// All functions are async and must only return once the data is durable — the session
 /// computes checkpoint sequences from what these calls have accepted.
 public protocol SegmentSink: Sendable {
