@@ -579,25 +579,7 @@ extension SourceContributions {
             return slices.contains { $0.piece.contains(mediaMs: cut.mediaMs) } ? cut : nil
         }
         func moved(_ cut: ConversationCut) -> ConversationCut? {
-            if let here = beside(cut) { return here }
-            guard cut.mediaMs < .max, let meta = segments.first(where: { $0.segmentId == cut.segmentId })
-            else { return nil }
-            let at =
-                ConversationGrouper.segmentStartMs(meta)
-                + SegmentMediaClock(meta).wallOffset(ofMedia: cut.mediaMs)
-            for other in segments where other.watch != meta.watch {
-                let start = ConversationGrouper.segmentStartMs(other)
-                let holds =
-                    partial[other.segmentId]?.contains { $0.startWallMs <= at && at < $0.endWallMs }
-                    ?? (start <= at && at < ConversationGrouper.segmentEndMs(other))
-                guard holds else { continue }
-                return beside(
-                    ConversationCut(
-                        segmentId: other.segmentId,
-                        mediaMs: SourceOverlap.media(
-                            atWall: at, startMs: start, clock: SegmentMediaClock(other))))
-            }
-            return nil
+            beside(cut) ?? shown(cut, segments: segments).flatMap(beside)
         }
 
         for (segmentId, decision) in overrides

@@ -115,6 +115,12 @@ A covered recording is not transcribed. It is weighed again whenever a recording
 is deleted or ages out, and in the full pass every fifteen minutes, and joins the queue once
 something it holds is needed.
 
+A conversation can be on screen from one watch before the other's recording of it arrives and
+takes its place. What was written about it goes to whoever has those minutes now: notes, tags,
+speaker names and a typed title by the instant the conversation started at, follow-ups by the
+instant they were said (`CoveredRecords`). A follow-up still names the recording it was heard in,
+which is there to play.
+
 ### Delete
 
 Deleting a conversation destroys exactly its pieces, and the other watch's copy of the same
