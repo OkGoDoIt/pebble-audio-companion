@@ -63,7 +63,7 @@ enum WatchesSources {
         return watches.lead.id
     }
 
-    /// Review builds can open Settings with the Add a Watch sheet already up.
+    /// Review builds can open the watch's page with the Add a Watch sheet already up.
     static var opensAdding: Bool {
         #if DEBUG
         return AppComposition.usesDemoData && DemoWatches.opensAdding

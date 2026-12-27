@@ -1,6 +1,26 @@
 import Firmware
 import SwiftUI
 
+/// What "Watch" opens: the page of the watch in use once there are two, and the single watch's page
+/// until then. The Add a Watch sheet hangs here because adding the second watch swaps one page for
+/// the other, which would take a sheet of the page's own away before it said the watch was added.
+struct WatchDestination: View {
+    @State private var addsWatch = WatchesSources.opensAdding
+
+    var body: some View {
+        ZStack {
+            if let watches = WatchesSources.inUse, let source = WatchesSources.current {
+                WatchPageScreen(id: WatchesSources.pageOpened(watches), source: source)
+            } else {
+                SettingsWatchScreen { addsWatch = true }
+            }
+        }
+        .sheet(isPresented: $addsWatch) {
+            if let source = WatchesSources.current { AddWatchSheet(source: source) }
+        }
+    }
+}
+
 /// Settings · Watch (artboard 2.10): device card w/ battery, what the watch itself reports,
 /// the Pebble App Plugin (install and connect, `WatchPluginSection`), Reconnect (inline progress,
 /// NO capture side effects — anti-B3), destructive forget with confirmation.
@@ -33,10 +53,20 @@ struct SettingsWatchScreen: View {
     /// already shown is not ended by coming back.
     @State private var plugin = PluginInstallModel(source: SettingsDataSources.current.plugin)
 
+    /// The sheet is `WatchDestination`'s, which is still there once this page is not.
+    private let addWatch: () -> Void
+
+    init(addWatch: @escaping () -> Void = {}) { self.addWatch = addWatch }
+
     var body: some View {
         SettingsScroll {
             deviceCard
             infoCard
+            // Here, not in Settings: few people have a second watch (Roger, 12-26). With no watch at
+            // all, setup is where one is added.
+            if WatchesSources.current?.watches.isEmpty == false {
+                AddWatchCard(action: addWatch)
+            }
             WatchPluginSection(model: plugin)
             QuietTimeSection()
             ListCard {

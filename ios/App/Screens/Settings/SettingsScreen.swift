@@ -25,17 +25,11 @@ struct SettingsScreen: View {
 
     /// Set once there is more than one watch.
     private var watches: WatchesInUse? { WatchesSources.inUse }
-    @State private var addsWatch = WatchesSources.opensAdding
 
     var body: some View {
         SettingsScroll {
             titleRow
             watchCard
-            // With no watch at all, setup is where one is added.
-            if let source = WatchesSources.current, !source.watches.isEmpty {
-                AddWatchLink { addsWatch = true }
-                    .sheet(isPresented: $addsWatch) { AddWatchSheet(source: source) }
-            }
             groupCard
             SettingsFooter(text: PrivacyModel.rootFooter(PrivacyModel.inputs(settings)))
         }
@@ -341,12 +335,7 @@ struct SettingsScreen: View {
     @ViewBuilder
     private func destination(for route: Route) -> some View {
         switch route {
-        case .settings(.watch):
-            if let watches, let source = WatchesSources.current {
-                WatchPageScreen(id: WatchesSources.pageOpened(watches), source: source)
-            } else {
-                SettingsWatchScreen()
-            }
+        case .settings(.watch): WatchDestination()
         case .settings(.transcription): SettingsTranscriptionScreen()
         case .settings(.storage): SettingsStorageScreen()
         case .settings(.privacy): SettingsPrivacyScreen()

@@ -162,26 +162,26 @@ private struct RowChevron: View {
     }
 }
 
-/// "Add a Watch", under the first card and outside it: something done once, not a row to read past
-/// every day.
-struct AddWatchLink: View {
+/// "Add a Watch", in a card of its own, with the plus every "add another" row has. It was a small
+/// link under the card, and Roger could not find it even when told where it was (12-26).
+struct AddWatchCard: View {
     let action: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     var body: some View {
-        Button(action: action) {
-            Text(Copy.Watches.add)
-                .font(AppFont.chip)
-                .foregroundStyle(Tokens.tint)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 44)
+        ListCard {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    GlyphTile(systemName: "plus", style: .own)
+                    Text(Copy.Watches.add)
+                        .font(AppFont.bodyPlain)
+                        .foregroundStyle(Tokens.tint)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        // The 44 points are for the finger. To the eye it sits just under the card.
-        .padding(.top, typeSize.isAccessibilitySize ? 0 : -10)
-        .padding(.bottom, typeSize.isAccessibilitySize ? 0 : -6)
     }
 }
 
@@ -278,7 +278,7 @@ struct QuietWatchLine: View {
                     }
                 }
             }
-            AddWatchLink {}
+            AddWatchCard {}
         }
         .padding(Tokens.screenMargin)
     }

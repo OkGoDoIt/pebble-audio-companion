@@ -14,6 +14,7 @@ struct WatchPageScreen: View {
     /// About the watch in use, as everything about firmware is.
     @State private var firmware = SettingsFirmwareScreen.makeModel()
     @State private var opensFirmware = false
+    @State private var addsWatch = false
 
     init(id: WatchDisplay.ID, source: any WatchesSource) {
         _id = State(initialValue: id)
@@ -31,6 +32,7 @@ struct WatchPageScreen: View {
                 record: { source.record(from: id) },
                 rename: { source.rename(id, to: $0) },
                 reconnect: reconnect,
+                addWatch: { addsWatch = true },
                 remove: {
                     Haptics.destructiveConfirmed()
                     dismiss()
@@ -60,6 +62,7 @@ struct WatchPageScreen: View {
             .navigationDestination(isPresented: $opensFirmware) {
                 SettingsFirmwareScreen(model: firmware)
             }
+            .sheet(isPresented: $addsWatch) { AddWatchSheet(source: source) }
             .task(id: isInUse) {
                 if isInUse, firmware.availability == nil { await firmware.refresh() }
             }
@@ -107,6 +110,7 @@ struct WatchPage<Firmware: View>: View {
     let record: () -> Void
     let rename: (String) -> Void
     let reconnect: () -> Void
+    let addWatch: () -> Void
     let remove: () -> Void
     @ViewBuilder let firmware: Firmware
 
@@ -124,6 +128,7 @@ struct WatchPage<Firmware: View>: View {
                 }
                 firmware
             }
+            AddWatchCard(action: addWatch)
             ListCard {
                 TintActionRow(
                     title: Copy.Settings.Watch.reconnect,

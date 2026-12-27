@@ -14,7 +14,7 @@ How the app decides which watch records is not here. This is what the person see
    it recording, from which watch, is the other one fine.
 2. **A swap needs nothing from the person.** No question, no banner, no snackbar. The two watches
    trade places.
-3. **With one watch the app is what it was**, to the pixel, plus one link: "Add a Watch".
+3. **With one watch the app is what it was**, to the pixel, plus one row on the watch's page: "Add a Watch".
 4. **State words come from facts only.** When the app does not know whether a watch is worn, it says
    "Ready", never a guess.
 5. **Only a watch that can be added is in the list of watches to add.** See
@@ -48,7 +48,7 @@ Names come from the model and can be changed. Two of one model carry the last fo
 
 | Where | Words |
 |---|---|
-| Settings, the link | Add a Watch |
+| A watch's page, the row | Add a Watch |
 | Settings, the switch, with two watches | Record from your watches |
 | A watch's page, ready | Records when you put it on. / Record from This Watch |
 | A watch's page, last card | Remove This Watch… |
@@ -73,8 +73,9 @@ Images are 375 points wide, light. Dark and 430 are beside them in
 
 ### Settings, one watch · [image](mockups/two-watches/screens/C-settings-one-375-light.webp)
 
-Today's screen. "Add a Watch" is a link under the first card, outside it: something you do once, not
-a row to read past every day. Quiet Time and Pebble App Plugin stay on the watch's page.
+Today's screen, unchanged. "Add a Watch" is on the watch's page, under its firmware: a row in a card of
+its own, with the plus tile "Connect another" has under AI Assistants. (It was a small link here, and on
+12-26 Roger could not find it. Few people have a second watch, so Settings does not carry it.) Quiet Time and Pebble App Plugin stay on the watch's page.
 
 ### Settings, two watches · [image](mockups/two-watches/screens/C-settings-two-375-light.webp) · [other not connected](mockups/two-watches/screens/C-settings-away-375-light.webp) · [largest text](mockups/two-watches/screens/C-settings-two-375-light-largest-text.webp)
 
@@ -83,7 +84,7 @@ a row to read past every day. Quiet Time and Pebble App Plugin stay on the watch
 - The switch is "Record from your watches", on one line. It covers both.
 - Quiet Time and Pebble App Plugin belong to the phone and both watches, so with two watches they are
   rows in the second card, after Reminders, and leave the watch pages.
-- "Add a Watch" stays where it was.
+- "Add a Watch" is on each watch's page, in the same place.
 
 ### A watch's page · [ready](mockups/two-watches/screens/C-page-ready-375-light.webp) · [recording](mockups/two-watches/screens/C-page-recording-375-light.webp)
 
@@ -159,7 +160,7 @@ Points, at the default text size. Colors and type are names in `Tokens.swift`.
 |---|---|
 | Subject row, Settings | tile 52, radius 13, `tint` fill, `onTint` drawing 31.2 high; gap 12; `sectionTitle` name; dot 8 and `subBody` `tertiary` line, gap 6 |
 | Quiet row, Settings | drawing 22 high in `meta`, centered in the tile's 52; gap 12; `subBody` `tertiary` |
-| Add a Watch | `chip` in `tint`; 44 high; text 4 in from the card's edge; 10 less above and 6 less below than `blockGap` |
+| Add a Watch, a watch's page | a `ListCard` of one row: `GlyphTile` plus, gap 12, `bodyPlain` in `tint` |
 | Subject, Today | tile 44, radius 11; gap 12; `headline` name; `footnote` `meta` line |
 | Quiet line, Today and adding | drawing 18 high in `meta`, gap 8, `footnote` `tertiary` |
 | Watch's page, state card | `Card`; dot 10, `headline`, battery `subBody` `meta` on the right; `subBody` `tertiary` line; `borderedTint` button |
