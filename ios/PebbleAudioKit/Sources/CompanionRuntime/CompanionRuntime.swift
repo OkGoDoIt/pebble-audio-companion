@@ -155,15 +155,17 @@ public actor CompanionRuntime {
             log: environment.log
         )
         // Held delivery: the watch keeps its audio for a few minutes at a time while this app is
-        // in the background on battery, so the phone can sleep between bursts. Chosen from the
+        // in the background on battery, so the phone can sleep between bursts; a watch with a small
+        // battery does so while the phone charges too, for its own sake. Chosen from the
         // same foreground and charger state the pass judges on (`setForeground` pushes a change;
         // the session's keepalive tick notices the charger).
         let foreground = environment.foreground
-        environment.receiver.chooseDeliveryHold {
+        environment.receiver.chooseDeliveryHold { watch in
             let power = foreground.devicePower
             return DeliveryHold.choose(
                 foreground: foreground.value, pluggedIn: power.isPluggedIn,
-                savingPower: power.savingPowerReason)
+                savingPower: power.savingPowerReason,
+                sparingWatch: watch?.hasSmallBattery ?? false)
         }
     }
 

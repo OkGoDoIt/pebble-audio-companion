@@ -120,6 +120,13 @@ final class PhoneConditions: @unchecked Sendable {
         #expect(DeliveryHold.choose(foreground: true, pluggedIn: false).seconds == 0)
         #expect(DeliveryHold.choose(foreground: false, pluggedIn: true).seconds == 0)
         #expect(DeliveryHold.choose(foreground: true, pluggedIn: true).seconds == 0)
+        // A small watch battery is spared while the phone charges too, but not while it is watched.
+        #expect(DeliveryHold.choose(foreground: false, pluggedIn: true, sparingWatch: true).seconds == 300)
+        #expect(DeliveryHold.choose(foreground: true, pluggedIn: true, sparingWatch: true).seconds == 0)
+        #expect(DeliveryHold.choose(foreground: false, pluggedIn: false, sparingWatch: true).seconds == 300)
+        #expect(WatchHardware(revision: "getafix_dvt2").hasSmallBattery)
+        #expect(!WatchHardware(revision: "obelix_pvt").hasSmallBattery)
+        #expect(!WatchHardware().hasSmallBattery)
     }
 
     /// Saving power holds longer in the background only: on screen and on the charger it is

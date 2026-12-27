@@ -184,11 +184,21 @@ public struct DeliveryHold: Sendable, Equatable {
     /// at the live minute, and whatever was held comes at once; on the charger waking costs
     /// nothing and the catch-up work wants the audio now. `savingPower` names why the phone wants
     /// to conserve, if it does (for the log); a longer hold then halves its wakes again.
+    ///
+    /// `sparingWatch`: the watch's own battery is the small one, and sending as it hears costs it
+    /// as much with the phone on its charger. A long backlog is not held back by this: a watch
+    /// that was away sends all it kept first and only then starts to hold.
     public static func choose(
-        foreground: Bool, pluggedIn: Bool, savingPower: String? = nil
+        foreground: Bool, pluggedIn: Bool, savingPower: String? = nil, sparingWatch: Bool = false
     ) -> DeliveryHold {
         if foreground { return DeliveryHold(seconds: 0, reason: "foreground") }
-        if pluggedIn { return DeliveryHold(seconds: 0, reason: "background, charging") }
+        if pluggedIn {
+            return sparingWatch
+                ? DeliveryHold(
+                    seconds: backgroundOnBatterySeconds,
+                    reason: "background, charging, sparing the watch")
+                : DeliveryHold(seconds: 0, reason: "background, charging")
+        }
         if let savingPower {
             return DeliveryHold(seconds: savingPowerSeconds, reason: "background, \(savingPower)")
         }

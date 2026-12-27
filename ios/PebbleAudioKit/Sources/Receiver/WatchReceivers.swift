@@ -85,7 +85,8 @@ public actor WatchReceivers {
     /// - Parameters:
     ///   - sink: where a watch's audio goes. Called once for each watch.
     ///   - captureIntent: what the person wants of the watch in use.
-    ///   - deliveryHold: how long the watch in use may hold audio before sending it.
+    ///   - deliveryHold: how long the watch in use, which is this one, may hold audio before
+    ///     sending it.
     ///   - noteInUse: told each time another watch is in use, before the last one is told to stop,
     ///     so that whoever keeps a record of it has it by the time that one's recording ends.
     ///   - waitsForStore: no session begins before `storeRecovered()`.
@@ -99,7 +100,7 @@ public actor WatchReceivers {
         resumeStore: @escaping @Sendable (WatchID) -> any ReceiverResumeStore,
         captureIntent: @escaping @Sendable () -> CaptureIntent = { .active },
         stayAwake: @escaping @Sendable () -> Bool = { true },
-        deliveryHold: @escaping @Sendable () -> DeliveryHold = { .live },
+        deliveryHold: @escaping @Sendable (WatchHardware?) -> DeliveryHold = { _ in .live },
         phoneMediaProbe: (@Sendable () -> UInt8)? = nil,
         noteInUse: @escaping @Sendable (ActiveWatch) async -> Void = { _ in },
         waitsForStore: Bool = false,
@@ -137,7 +138,9 @@ public actor WatchReceivers {
                 },
                 stayAwake: { role.value != .parked && stayAwake() },
                 // Live until it is the one in use, so that a change of watch is short.
-                deliveryHold: { role.value == .inUse ? deliveryHold() : .live },
+                deliveryHold: {
+                    role.value == .inUse ? deliveryHold(registry.watch(id)?.hardware) : .live
+                },
                 // One that is being asked is not in use either, until it has said yes and is.
                 isParked: { role.value == .parked || role.value == .asking },
                 consumeEnableRequestPermission: { enablePrompt.consume() },

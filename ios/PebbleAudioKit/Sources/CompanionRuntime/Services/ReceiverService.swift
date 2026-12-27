@@ -245,7 +245,7 @@ public actor ReceiverService {
             resumeStore: resumeStore,
             captureIntent: { intent.value },
             stayAwake: { backgroundWake == .audioSession || stayAwake() },
-            deliveryHold: { holdPolicy.choose() },
+            deliveryHold: { holdPolicy.choose(for: $0) },
             phoneMediaProbe: { PhoneMediaProbe.read() },
             noteInUse: { await watchUse?.note($0) },
             waitsForStore: sessionWaitsForStoreRecovery,
@@ -559,7 +559,10 @@ public actor ReceiverService {
     /// Decides how long the watch may hold audio before sending it in a burst (`DeliveryHold`).
     /// Set by the runtime, which owns the foreground and charger state the choice is made from;
     /// until it is, audio comes as it is captured.
-    public nonisolated func chooseDeliveryHold(with choose: @escaping @Sendable () -> DeliveryHold) {
+    /// The watch it is for is passed along, as far as it is known which one that is.
+    public nonisolated func chooseDeliveryHold(
+        with choose: @escaping @Sendable (WatchHardware?) -> DeliveryHold
+    ) {
         deliveryHoldPolicy.set(choose)
     }
 
@@ -811,13 +814,15 @@ final class IntentBox: @unchecked Sendable {
 /// The held-delivery choice, settable after the session that reads it is built.
 final class DeliveryHoldPolicy: @unchecked Sendable {
     private let lock = NSLock()
-    private var chooser: (@Sendable () -> DeliveryHold)?
+    private var chooser: (@Sendable (WatchHardware?) -> DeliveryHold)?
 
-    func set(_ choose: @escaping @Sendable () -> DeliveryHold) { lock.withLock { chooser = choose } }
+    func set(_ choose: @escaping @Sendable (WatchHardware?) -> DeliveryHold) {
+        lock.withLock { chooser = choose }
+    }
 
-    func choose() -> DeliveryHold {
+    func choose(for watch: WatchHardware?) -> DeliveryHold {
         let chooser = lock.withLock { self.chooser }
-        return chooser?() ?? .live
+        return chooser?(watch) ?? .live
     }
 }
 

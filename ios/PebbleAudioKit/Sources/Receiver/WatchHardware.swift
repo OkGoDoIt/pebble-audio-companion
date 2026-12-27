@@ -34,6 +34,9 @@ public struct WatchHardware: Codable, Equatable, Sendable {
         return platform.flatMap(WatchShape.init(platform:))
     }
 
+    /// Its battery is small enough for sending audio as it is heard to be felt. The Round 2's is.
+    public var hasSmallBattery: Bool { shape == .round }
+
     /// The only board whose audio firmware was ever published without saying which board it is.
     static let unnamedRevision = "obelix_pvt"
 

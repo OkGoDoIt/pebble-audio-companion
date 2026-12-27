@@ -334,7 +334,7 @@ final class TwoWatchPhone: @unchecked Sendable {
             },
             captureIntent: { [intent] in intent.value },
             stayAwake: { false },
-            deliveryHold: { [hold] in hold.value },
+            deliveryHold: { [hold] _ in hold.value },
             noteInUse: { [onRecord, store] active in
                 let isOpen = await store.openSegmentId(of: .first) != nil
                 onRecord.withLock { $0.append((active, isOpen)) }
