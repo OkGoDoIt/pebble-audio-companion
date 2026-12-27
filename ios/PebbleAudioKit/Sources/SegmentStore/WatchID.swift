@@ -10,7 +10,7 @@ public struct WatchID: RawRepresentable, Hashable, Codable, Sendable, CustomStri
 
     public init(rawValue: String) { self.rawValue = rawValue }
 
-    public static let first = WatchID(rawValue: "w1")
+    public static let first = WatchID(rawValue: SegmentMeta.firstWatchId)
 
     /// The watch a stored value names; nil is the first watch.
     public init(stored: String?) { self = stored.map(WatchID.init(rawValue:)) ?? .first }

@@ -267,6 +267,14 @@ public struct SegmentMeta: Equatable, Sendable {
         return anchor
     }
 
+    /// Whether the watch's own clock places this recording, and not its arrival.
+    var isPlacedByWatchClock: Bool {
+        guard let first = firstSampleIndex,
+            let firstMs = Self.sampleOffsetMs(first, rateHz: sampleRateHz)
+        else { return false }
+        return watchClockAnchorMs(firstMs: firstMs) != nil
+    }
+
     /// A mark's time on the clock its recording is placed on, from the two the watch gives it:
     /// the stream's sample clock at the mark, and the watch's own clock. A recording sits where
     /// its arrival puts it (`sampleClockAnchorMs`), which is the watch's clock give or take the
@@ -649,6 +657,8 @@ public struct CloseReasonMeta: Equatable, Sendable {
             return interrupted
         case .superseded:
             return CloseReasonMeta(kind: kindSuperseded)
+        case .handedOver:
+            return handedOver
         }
     }
 }

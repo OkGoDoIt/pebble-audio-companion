@@ -55,6 +55,8 @@ public enum SegmentCloseReason: Sendable, Equatable {
     case interrupted
     /// A new STREAM_START arrived while a segment was still open.
     case superseded
+    /// Another watch took over, and this one was told to stop. The person stopped nothing.
+    case handedOver
 }
 
 /// Diagnostics-only provenance attached to a segment.
