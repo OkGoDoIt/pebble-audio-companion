@@ -23,10 +23,18 @@ struct SettingsScreen: View {
     /// Where reminders are kept, for the Reminders row's value.
     @State private var reminderHome: ReminderHome = .app
 
+    /// Set once there is more than one watch.
+    private var watches: WatchesInUse? { WatchesSources.inUse }
+    @State private var addsWatch = WatchesSources.opensAdding
+
     var body: some View {
         SettingsScroll {
             titleRow
             watchCard
+            if let source = WatchesSources.current {
+                AddWatchLink { addsWatch = true }
+                    .sheet(isPresented: $addsWatch) { AddWatchSheet(source: source) }
+            }
             groupCard
             SettingsFooter(text: PrivacyModel.rootFooter(PrivacyModel.inputs(settings)))
         }
@@ -58,36 +66,48 @@ struct SettingsScreen: View {
 
     // MARK: Watch card
 
+    private var oneWatchRow: some View {
+        NavigationLink(value: Route.settings(.watch)) {
+            HStack(alignment: .top, spacing: 12) {
+                WatchIconTile(side: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sources.watch.deviceName)
+                        .font(AppFont.rowTitle)
+                        .foregroundStyle(Tokens.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(watchStatusLine)
+                        .font(AppFont.footnote)
+                        .foregroundStyle(watchStatusColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.chevron)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var watchCard: some View {
         ListCard {
-            NavigationLink(value: Route.settings(.watch)) {
-                HStack(alignment: .top, spacing: 12) {
-                    WatchIconTile(side: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sources.watch.deviceName)
-                            .font(AppFont.rowTitle)
-                            .foregroundStyle(Tokens.label)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(watchStatusLine)
-                            .font(AppFont.footnote)
-                            .foregroundStyle(watchStatusColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Tokens.chevron)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
+            if let watches, let source = WatchesSources.current {
+                WatchSettingsRows(watches: watches, source: source, capture: captureStatus)
+            } else {
+                oneWatchRow
             }
-            .buttonStyle(.plain)
 
             // The capture switch — the SAME control Today's status card draws, from the same
             // `CaptureController` policy, so the two surfaces cannot answer "is recording on?"
             // differently. It used to be a bare `Toggle` labelled "Background audio", which is
             // what made this read as a separate mode rather than as the app's on/off switch.
-            CaptureToggle(controller: captureController, layout: .row) {
+            CaptureToggle(
+                controller: captureController, layout: .row,
+                title: watches == nil ? Copy.Capture.title : Copy.Watches.recordTitle,
+                showsLine: watches == nil
+            ) {
                 pauseReminderUnavailable = true
             }
 
@@ -261,6 +281,10 @@ struct SettingsScreen: View {
                     ? Copy.Reminders.appleReminders : Copy.Reminders.pebbleAudio,
                 route: .settings(.reminders)
             )
+            if watches != nil {
+                QuietTimeSettingsRow()
+                PluginSettingsRow()
+            }
             SettingsNavRow(
                 title: Copy.Settings.Root.storage,
                 value: storagePreview,
@@ -316,7 +340,12 @@ struct SettingsScreen: View {
     @ViewBuilder
     private func destination(for route: Route) -> some View {
         switch route {
-        case .settings(.watch): SettingsWatchScreen()
+        case .settings(.watch):
+            if let watches, let source = WatchesSources.current {
+                WatchPageScreen(id: watches.lead.id, source: source)
+            } else {
+                SettingsWatchScreen()
+            }
         case .settings(.transcription): SettingsTranscriptionScreen()
         case .settings(.storage): SettingsStorageScreen()
         case .settings(.privacy): SettingsPrivacyScreen()
