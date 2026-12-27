@@ -58,15 +58,29 @@ final class FakeWatch: @unchecked Sendable {
     var missedPauses = 0
     private var isPaused = false
     private var hasStream = false
+    /// Whether this connection has been told of the stream. A pause this app asks for as its own
+    /// policy leaves the stream as it is, and recording goes on in it with a gap.
+    private var isAnnounced = false
+    private var stoppedAtMs: Int64?
+    private let nowMs: @Sendable () -> Int64
     private var taken = 0
     private var nextSequence: UInt32 = 0
-    private let streamId: UInt32
+    private var streamId: UInt32
     private var pendingAuth: Int?
 
-    init(_ id: WatchID, link: FakeAudioGattLink, stream: UInt32) {
+    init(
+        _ id: WatchID, link: FakeAudioGattLink, stream: UInt32, nowMs: @escaping @Sendable () -> Int64
+    ) {
+        self.nowMs = nowMs
         self.id = id
         self.link = link
         streamId = stream
+    }
+
+    /// It has a stream already, and this is the next frame of it.
+    func isMidStream(at sequence: UInt32) {
+        hasStream = true
+        nextSequence = sequence
     }
 
     func comesIntoReach() {
@@ -74,6 +88,7 @@ final class FakeWatch: @unchecked Sendable {
         // The watch forgets a pause with the connection it was asked on.
         isPaused = false
         isRecording = false
+        isAnnounced = false
         link.linkState.value = .ready
     }
 
@@ -99,8 +114,10 @@ final class FakeWatch: @unchecked Sendable {
                 missedPauses -= 1
             case let pause as PauseRequest:
                 isPaused = true
+                if isRecording { stoppedAtMs = nowMs() }
                 isRecording = false
                 acknowledge(pause.requestToken)
+                if pause.reason == .user { endsStream() }
                 link.pushControl(StateChanged(serviceStateRaw: ServiceState.pausedPolicy.rawValue))
             case let resume as ResumeRequest:
                 isPaused = false
@@ -140,16 +157,28 @@ final class FakeWatch: @unchecked Sendable {
         isRecording = keptFromRecording == nil
         link.pushControl(StateChanged(
             serviceStateRaw: (keptFromRecording ?? ServiceState.streaming).rawValue))
+        guard !isAnnounced else { return }
         link.pushData(StreamStart(
             protocolVersion: 1, streamId: streamId, codecIdRaw: 1, channels: 1, frameSamples: 320,
             sampleRateHz: 16000, bitRateBps: 9800, frameDurationMs: 20,
-            startTimeMs: 1_781_000_000_000, startMonotonicMs: 1,
+            startTimeMs: UInt64(max(nowMs(), 1_781_000_000_000)), startMonotonicMs: 1,
             flags: hasStream ? ProtocolConstants.streamStartFlagResume : 0))
         hasStream = true
+        isAnnounced = true
     }
 
     /// Sends this many frames, whether or not its microphone is on.
     func sends(_ count: Int) {
+        if isRecording, let stopped = stoppedAtMs {
+            // The first frame after a pause says how long it was.
+            let missing = UInt32((nowMs() - stopped) / 20)
+            link.pushData(StreamGap(
+                streamId: streamId, firstMissingSequence: nextSequence, missingFrameCount: missing,
+                firstMissingSampleIndex: UInt64(nextSequence) * 320,
+                reasonRaw: GapReason.userDisabled.rawValue, watchDropCounter: 0))
+            nextSequence += missing
+            stoppedAtMs = nil
+        }
         for offset in stride(from: 0, to: count, by: 32) {
             let batch = min(32, count - offset)
             link.pushData(StreamData(
@@ -158,6 +187,27 @@ final class FakeWatch: @unchecked Sendable {
                 frames: (0..<batch).map { _ in [UInt8](repeating: 0x21, count: 12) }))
             nextSequence += UInt32(batch)
         }
+    }
+
+    /// Says how its capture clock stands on its own clock, which agrees with the phone's.
+    func tellsTheTime() {
+        link.pushData(StreamTime(
+            streamId: streamId, sequence: nextSequence, sampleIndex: UInt64(nextSequence) * 320,
+            wallMs: UInt64(nowMs()), flags: 0))
+    }
+
+    /// Ends its stream, as the firmware does when a person pauses. What it records next is another.
+    private func endsStream() {
+        guard hasStream else { return }
+        link.pushData(StreamStop(
+            streamId: streamId, reasonRaw: StopReason.userDisabled.rawValue,
+            finalSequence: nextSequence, finalSampleIndex: UInt64(nextSequence) * 320,
+            countersCrcOrZero: 0))
+        streamId += 0x100
+        nextSequence = 0
+        hasStream = false
+        isAnnounced = false
+        stoppedAtMs = nil
     }
 
     func count<Message>(of _: Message.Type) -> Int { requests.filter { $0 is Message }.count }
@@ -177,15 +227,22 @@ final class TwoWatchPhone: @unchecked Sendable {
     let intent = Locked(CaptureIntent.active)
     let hold = Locked(DeliveryHold.live)
     let resumeStores = Locked<[WatchID: FakeResumeStore]>([:])
+    /// What was put on record each time another watch was in use, and whether the first watch's
+    /// recording was still open then.
+    let onRecord = Locked<[(active: ActiveWatch, firstIsOpen: Bool)]>([])
     private(set) var fakes: [WatchID: FakeWatch] = [:]
     let defaults: UserDefaults
-    private let root: URL
+    let root: URL
     private let suite: String?
 
     /// A phone with this many watches that accepted it, `w1` in use. Built from `defaults`, it is
     /// the same phone after the app was started again.
-    init(watches count: Int = 2, relaunching defaults: UserDefaults? = nil) throws {
-        clock = TestClock(scheduler: scheduler)
+    init(
+        watches count: Int = 2, relaunching defaults: UserDefaults? = nil, root: URL? = nil,
+        resumeStore: (@Sendable (URL, WatchID) -> any ReceiverResumeStore)? = nil,
+        startingAtMs: Int64 = 0
+    ) throws {
+        clock = TestClock(scheduler: scheduler, startingAtMs: startingAtMs)
         links = FakeWatchLinks(scheduler: scheduler)
         suite = defaults == nil ? "two-watch-phone-\(UUID().uuidString)" : nil
         self.defaults = try defaults ?? #require(UserDefaults(suiteName: suite!))
@@ -195,17 +252,25 @@ final class TwoWatchPhone: @unchecked Sendable {
                 registry.accept(registry.add(peripheralId: UUID(), name: "Watch \(number + 1)"))
             }
         }
-        root = FileManager.default.temporaryDirectory
+        self.root = root ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("two-watch-phone-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        store = SegmentStore(root: root, nowMs: { [clock] in clock.nowMs })
+        try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
+        store = SegmentStore(
+            root: self.root, nowMs: { [clock] in clock.nowMs },
+            watchUse: { [onRecord] in
+                WatchUseTimeline(onRecord.value.map {
+                    WatchUseInterval(
+                        watchId: $0.active.id.rawValue, startMs: $0.active.sinceMs ?? 0, reason: "test")
+                })
+            })
         watches = WatchReceivers(
             registry: registry, links: links, policy: FakeReceiverPolicy(),
             config: ReceiverConfig(receiverId: Array(repeating: 7, count: 32), receiverName: "phone"),
             clock: clock,
             sink: { [store, scheduler] in LedgerSink(store: store.sink(for: $0), scheduler: scheduler) },
-            resumeStore: { [resumeStores, scheduler] id in
-                resumeStores.withLock { stores in
+            resumeStore: { [resumeStores, scheduler, root = self.root] id in
+                if let resumeStore { return resumeStore(root, id) }
+                return resumeStores.withLock { stores in
                     let made = stores[id] ?? FakeResumeStore(scheduler: scheduler)
                     stores[id] = made
                     return made
@@ -214,6 +279,10 @@ final class TwoWatchPhone: @unchecked Sendable {
             captureIntent: { [intent] in intent.value },
             stayAwake: { false },
             deliveryHold: { [hold] in hold.value },
+            noteInUse: { [onRecord, store] active in
+                let isOpen = await store.openSegmentId(of: .first) != nil
+                onRecord.withLock { $0.append((active, isOpen)) }
+            },
             log: ReceiverLog { [lines] in lines.append($0) })
     }
 
@@ -228,7 +297,9 @@ final class TwoWatchPhone: @unchecked Sendable {
     func watch(_ id: WatchID) -> FakeWatch {
         let link = links.link(id)
         if let fake = fakes[id], fake.link === link { return fake }
-        let fake = FakeWatch(id, link: link, stream: 0x5EED_0000 + UInt32(fakes.count + 1))
+        let fake = FakeWatch(
+            id, link: link, stream: 0x5EED_0000 + UInt32(fakes.count + 1),
+            nowMs: { [clock] in clock.nowMs })
         fakes[id] = fake
         return fake
     }
@@ -260,6 +331,16 @@ final class TwoWatchPhone: @unchecked Sendable {
     }
 
     func row(_ id: WatchID) -> WatchSummary? { watches.list.value.first { $0.id == id } }
+
+    func recordings(_ id: WatchID) async -> [SegmentMeta] {
+        await store.listSegments().filter { WatchID(stored: $0.watchId) == id }
+            .sorted { $0.receivedAtMs < $1.receivedAtMs }
+    }
+
+    /// How each recording of this watch ended, oldest first; nil for one that is still open.
+    func endings(_ id: WatchID) async -> [String?] {
+        await recordings(id).map { $0.closeReason?.kind }
+    }
 
     func stored(_ id: WatchID) async -> Int {
         var frames = 0

@@ -678,6 +678,17 @@ public actor AudioReceiverSession {
             auxTasks.append(Task { _ = await self.requestResume() })
         }
 
+        // A watch that was put away records again. In a quiet room it sends nothing for a while,
+        // and it does not announce a stream that to it never ended.
+        if authorized, serviceStateRaw == Int(ServiceState.streaming.rawValue), setAside != nil,
+           !isParked() {
+            auxTasks.append(Task {
+                do { try await self.takeUpStream() } catch {
+                    self.log("going on with the watch's stream failed: \(error)")
+                }
+            })
+        }
+
         // (3) The watch presumed us gone and stopped streaming to us. Any control message
         // revives it, and the timed keepalive used to be that message; now that the keepalive
         // rests while the watch is quiet, the report that tells us is what answers it.
@@ -1086,6 +1097,14 @@ public actor AudioReceiverSession {
     /// when it records again (`PAUSE_FLUSH_MAX_S`). A little under that is a flush cut short.
     private static let parkFlushLimitMs: Int64 = 110_000
     private static let parkRetryMs: Int64 = 5_000
+    /// How long nothing has to come before the watch is taken to have sent everything.
+    private static let parkDoneMs: Int64 = 10_000
+
+    /// The stream of a watch whose recording was closed because another watch is in use. To the
+    /// watch it never ended: what it sends next goes on where it stopped, unannounced.
+    private var setAside: StreamStart?
+    /// That recording being closed, or the next one opened. What the watch sends waits for it.
+    private var streamChange: Task<Void, Error>?
 
     /// Turns the watch's microphone off because another watch records. It first sends what it
     /// still holds, and stays connected.
@@ -1106,7 +1125,46 @@ public actor AudioReceiverSession {
         let lastAudio = streamEvidence.value.lastAudioAtMs ?? 0
         let cutShort = lastAudio - parkAskedAtMs >= Self.parkFlushLimitMs
             && now - lastAudio >= Self.parkRetryMs
-        if !parkAcknowledged || cutShort { await park() }
+        if !parkAcknowledged || cutShort {
+            await park()
+        } else if now - max(lastAudio, parkAskedAtMs) >= Self.parkDoneMs {
+            await setStreamAside()
+        }
+    }
+
+    /// Closes the recording of a watch that has sent all it held. Not before the last of it is
+    /// checkpointed, because only an open stream still does that.
+    private func setStreamAside() async {
+        guard let context = stream, context.checkpointedSinceLastChange, streamChange == nil
+        else { return }
+        let change = Task {
+            defer { streamChange = nil }
+            setAside = context.start
+            try await closeOpenSegment(.handedOver)
+        }
+        streamChange = change
+        // Nothing records here any more, so nothing may vouch for a recording.
+        streamEvidence.value = .none
+        publishHeldDelivery()
+        setState(.authorized)
+        do { try await change.value } catch {
+            log("closing the recording of a watch not in use failed: \(error)")
+        }
+    }
+
+    /// Opens the recording that goes on with the stream set aside, as if the watch had announced
+    /// that it resumes it.
+    private func takeUpStream() async throws {
+        if let streamChange { _ = await streamChange.result }
+        guard streamChange == nil else { return try await takeUpStream() }
+        guard let start = setAside, stream == nil else { return }
+        let change = Task {
+            defer { streamChange = nil }
+            setAside = nil
+            try await beginStream(start.resumed)
+        }
+        streamChange = change
+        try await change.value
     }
 
     /// Sequence/contiguity tracker for the open stream.
@@ -2342,46 +2400,23 @@ public actor AudioReceiverSession {
             return
         }
         trackBurst(message)
+        if let streamChange { _ = await streamChange.result }
+        if let start = setAside {
+            switch message {
+            case let data as StreamData where data.streamId == start.streamId: try await takeUpStream()
+            case let gap as StreamGap where gap.streamId == start.streamId: try await takeUpStream()
+            case let stop as StreamStop where stop.streamId == start.streamId: setAside = nil
+            case let time as StreamTime where time.streamId == start.streamId:
+                // Kept for the recording that goes on with it.
+                if let wallMs = Int64(exactly: time.wallMs) {
+                    try await sink.noteStreamTime(
+                        streamId: time.streamId, sampleIndex: time.sampleIndex, wallMs: wallMs)
+                }
+            default: break
+            }
+        }
         switch message {
-        case let start as StreamStart:
-            // A RESUME re-announcement of the stream we are already receiving (the watch
-            // re-attaching after a transport blip the link layer never surfaced) must not
-            // supersede the open segment: the sink continues it in place. Anything else —
-            // a fresh stream, or a resume for a different id — supersedes as before.
-            let resume = (start.flags & ProtocolConstants.streamStartFlagResume) != 0
-            var continuingInPlace: StreamContext?
-            if resume && stream?.streamId == start.streamId {
-                continuingInPlace = stream
-                stream = nil // replaced below; the segment stays open for continuation
-            } else {
-                try await closeOpenSegment(.superseded)
-            }
-            let continuation = try await sink.openSegment(
-                start: start,
-                receivedAtMs: clock.nowMs,
-                provenance: watchInfo.value.map {
-                    SegmentProvenance(
-                        fwVersionPacked: $0.fwVersionPacked,
-                        protocolVersion: start.protocolVersion
-                    )
-                }
-            )
-            let context = StreamContext(start: start, nowMs: clock.nowMs)
-            if resume {
-                await seedResumedStream(
-                    context, continuation: continuation, inPlace: continuingInPlace)
-            }
-            stream = context
-            noteAudioArrived()
-            setState(.streaming(streamId: start.streamId))
-            reportOrphanEpisode(announced: start.streamId)
-            if let held = orphanGaps.removeValue(forKey: start.streamId), !held.isEmpty {
-                log("applying \(held.count) gap notice(s) that arrived before STREAM_START")
-                for gap in held {
-                    try await handleStreamGap(gap)
-                }
-            }
-            orphanGaps.removeAll()
+        case let start as StreamStart: try await beginStream(start)
         case let data as StreamData:
             guard let ctx = stream, ctx.streamId == data.streamId else {
                 // Audio for a stream we cannot attach. Deliberately NOT counted as
@@ -2459,6 +2494,49 @@ public actor AudioReceiverSession {
         default:
             break
         }
+    }
+
+    /// A stream begins, or goes on after the connection was lost.
+    private func beginStream(_ start: StreamStart) async throws {
+        setAside = nil
+        // A RESUME re-announcement of the stream we are already receiving (the watch
+        // re-attaching after a transport blip the link layer never surfaced) must not
+        // supersede the open segment: the sink continues it in place. Anything else —
+        // a fresh stream, or a resume for a different id — supersedes as before.
+        let resume = (start.flags & ProtocolConstants.streamStartFlagResume) != 0
+        var continuingInPlace: StreamContext?
+        if resume && stream?.streamId == start.streamId {
+            continuingInPlace = stream
+            stream = nil // replaced below; the segment stays open for continuation
+        } else {
+            try await closeOpenSegment(.superseded)
+        }
+        let continuation = try await sink.openSegment(
+            start: start,
+            receivedAtMs: clock.nowMs,
+            provenance: watchInfo.value.map {
+                SegmentProvenance(
+                    fwVersionPacked: $0.fwVersionPacked,
+                    protocolVersion: start.protocolVersion
+                )
+            }
+        )
+        let context = StreamContext(start: start, nowMs: clock.nowMs)
+        if resume {
+            await seedResumedStream(
+                context, continuation: continuation, inPlace: continuingInPlace)
+        }
+        stream = context
+        noteAudioArrived()
+        setState(.streaming(streamId: start.streamId))
+        reportOrphanEpisode(announced: start.streamId)
+        if let held = orphanGaps.removeValue(forKey: start.streamId), !held.isEmpty {
+            log("applying \(held.count) gap notice(s) that arrived before STREAM_START")
+            for gap in held {
+                try await handleStreamGap(gap)
+            }
+        }
+        orphanGaps.removeAll()
     }
 
     /// Fixes a resumed stream's contiguity base on what this app already holds of it.
@@ -2815,6 +2893,7 @@ public actor AudioReceiverSession {
         reauthorizingAfterEnable = false
         lastPolicyResumeAtMs = nil
         parkAcknowledged = false
+        setAside = nil
         inFlightToken = nil
         inFlightSinceMs = 0
         lastOutboundControlMs = 0
@@ -2938,5 +3017,16 @@ private func describe(_ state: ReceiverSessionState) -> String {
     case .authorized: return "authorized"
     case .streaming(let id): return "streaming(\(id))"
     case .revoked(let raw): return "revoked(\(raw))"
+    }
+}
+
+extension StreamStart {
+    /// The same stream, announced as going on.
+    fileprivate var resumed: StreamStart {
+        StreamStart(
+            protocolVersion: protocolVersion, streamId: streamId, codecIdRaw: codecIdRaw,
+            channels: channels, frameSamples: frameSamples, sampleRateHz: sampleRateHz,
+            bitRateBps: bitRateBps, frameDurationMs: frameDurationMs, startTimeMs: startTimeMs,
+            startMonotonicMs: startMonotonicMs, flags: flags | ProtocolConstants.streamStartFlagResume)
     }
 }
