@@ -712,9 +712,10 @@ struct SiriPathTests {
             try db.execute(
                 sql: """
                     INSERT INTO conversations (id, startMs, endMs, timezone, state)
-                    VALUES ('c1', ?, ?, 'UTC', 'closed')
+                    VALUES ('c1', ?, ?, ?, 'closed')
                     """,
-                arguments: [startMs, startMs + 1_800_000])
+                // The phone's own zone: in another, a late evening is already the next day.
+                arguments: [startMs, startMs + 1_800_000, TimeZone.current.identifier])
             try db.execute(
                 sql: "INSERT INTO annotations (conversationId, title, summary) VALUES (?, ?, ?)",
                 arguments: ["c1", "Lease call with Sam", "Agreed to send the lease by Friday."])
