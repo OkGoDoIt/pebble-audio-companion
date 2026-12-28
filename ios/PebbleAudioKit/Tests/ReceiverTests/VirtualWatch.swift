@@ -71,6 +71,9 @@ final class VirtualWatch {
     private let output: UnsafeMutablePointer<FILE>
     private let link: FakeAudioGattLink
     private var writesTaken = 0
+    /// Keeps what the phone asks of its delivery (RECEIVER_OPTIONS) from the watch until cleared.
+    var optionsAreLate = false
+    private var lateOptions: [[UInt8]] = []
     private var resyncsTaken = 0
 
     init(number: UInt8, link: FakeAudioGattLink, clockMs: Int64) throws {
@@ -159,9 +162,14 @@ final class VirtualWatch {
     func takeWrites() throws {
         guard linked else { return }
         let writes = link.controlWrites
-        for write in writes[writesTaken...] {
+        for write in lateOptions + writes[writesTaken...] {
+            if optionsAreLate, write.first == UInt8(MessageId.receiverOptions) {
+                if !lateOptions.contains(write) { lateOptions.append(write) }
+                continue
+            }
             try say("W " + write.map { String(format: "%02x", $0) }.joined())
         }
+        if !optionsAreLate { lateOptions = [] }
         writesTaken = writes.count
         try say("I")
     }

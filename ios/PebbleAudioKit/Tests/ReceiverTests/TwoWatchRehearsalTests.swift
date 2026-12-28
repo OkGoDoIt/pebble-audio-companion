@@ -14,14 +14,19 @@ struct TwoWatchRehearsalTests {
     final class Phone {
         let sessions: [StoreBackedSession]
         let watches: [VirtualWatch]
+        /// What the phone logged about each watch.
+        let said = [LineBox(), LineBox()]
         var clock: TestClock { sessions[0].clock }
         var store: SegmentStore { sessions[0].store }
 
         /// `clockErrorsMs`: how far each watch's clock is ahead of the phone's.
         init(clockErrorsMs: [Int64] = [0, 0]) async throws {
-            let first = try StoreBackedSession()
+            let first = try StoreBackedSession(log: ReceiverLog { [said] in said[0].append($0) })
             await first.clock.advance(by: start)
-            sessions = [first, try StoreBackedSession(sharing: first, watch: WatchID(rawValue: "w2"))]
+            let second = try StoreBackedSession(
+                sharing: first, watch: WatchID(rawValue: "w2"),
+                log: ReceiverLog { [said] in said[1].append($0) })
+            sessions = [first, second]
             watches = try zip(sessions, clockErrorsMs).enumerated().map { index, pair in
                 try VirtualWatch(number: UInt8(index + 1), link: pair.0.link, clockMs: start + pair.1)
             }
@@ -96,6 +101,25 @@ struct TwoWatchRehearsalTests {
         try await phone.pass(40 * 60_000, step: 2_000)
         try phone.watches[1].comesIntoReach()
         try await phone.pass(10 * 60_000, step: 1_000)
+        phone.expectAllStored(await phone.account())
+    }
+
+    /// What tells the watch it may use its large memory is one of the phone's last words after a
+    /// connection. Under load it comes behind the first audio, and firmware before dc6dd6c9a then
+    /// stayed in 128 KB of heap: an absence kept its last minute and lost the rest.
+    @Test("audio that is there before the phone's options does not cost an absence its room")
+    func optionsAfterTheFirstAudio() async throws {
+        let phone = try await Phone()
+        let watch = phone.watches[1]
+        watch.optionsAreLate = true
+        for watch in phone.watches { try await phone.meets(watch) }
+        try #require(watch.state.captured > 0)
+        watch.optionsAreLate = false
+        try await phone.pass(10_000)
+        try watch.goesOutOfReach()
+        try await phone.pass(20 * 60_000, step: 2_000)
+        try watch.comesIntoReach()
+        try await phone.pass(5 * 60_000, step: 1_000)
         phone.expectAllStored(await phone.account())
     }
 
