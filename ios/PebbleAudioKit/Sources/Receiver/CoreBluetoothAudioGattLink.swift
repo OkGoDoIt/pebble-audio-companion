@@ -186,6 +186,12 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// so it is not disturbed by the clock changing under a link that has been up for days.
     private var connectingSinceMs: Int64 = 0
 
+    private lazy var connectingFloor = ConnectingFloor(
+        after: { [delegateQueue] ms, work in
+            delegateQueue.asyncAfter(deadline: .now() + .milliseconds(Int(ms)), execute: work)
+        },
+        askAgain: { [weak self] in self?.askToConnectAgain(afterMs: $0) ?? .over })
+
     private func uptimeMs() -> Int64 {
         Int64(ProcessInfo.processInfo.systemUptime * 1000)
     }
@@ -678,8 +684,8 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         connectionState.value = .connecting
         log("-> Connecting (\(reason))\(automatic ? " [automatic]" : "")")
         if !automatic { armWatchdog(connectGeneration) }
-        // ALWAYS, automatic or not. See `armConnectingFloor`.
-        armConnectingFloor(connectGeneration)
+        // ALWAYS, automatic or not. See `askToConnectAgain`.
+        connectingFloor.start()
     }
 
     /// A floor under `.connecting`, so it can never be a terminal state.
@@ -699,27 +705,22 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// coalesces a duplicate `connect` for a peripheral it is already pending on, so this is
     /// cheap) and re-arms. The interval is long enough to be invisible on a healthy connect and
     /// short enough that a wedged one costs minutes, not a day.
-    private func armConnectingFloor(_ generation: Int) {
-        delegateQueue.asyncAfter(
-            deadline: .now() + .milliseconds(Int(Self.connectingFloorMs))
-        ) { [weak self] in
-            guard let self,
-                generation == self.connectGeneration,
-                self.connectionState.value == .connecting,
-                self.wantConnected,
-                let manager = self.centralManager
-            else { return }
-            guard manager.state == .poweredOn else {
-                // Still waiting for the radio; `didUpdateState` owns that transition. Keep the
-                // floor alive so we do not leave `.connecting` uncovered.
-                self.armConnectingFloor(generation)
-                return
-            }
-            self.log("still connecting after \(Self.connectingFloorMs)ms; re-driving")
-            self.hasPendingConnect = false
-            self.connectWhenPoweredOn(manager)
-            self.armConnectingFloor(generation)
-        }
+    ///
+    /// `ConnectingFloor` keeps the time, and gives a watch that is not in use longer and longer.
+    private func askToConnectAgain(afterMs waitedMs: Int64) -> ConnectingFloor.Outcome {
+        guard connectionState.value == .connecting, wantConnected, let manager = centralManager
+        else { return .over }
+        // Still waiting for the radio; `didUpdateState` owns that transition. Keep the floor
+        // alive so we do not leave `.connecting` uncovered.
+        guard manager.state == .poweredOn else { return .notYet }
+        log("still connecting after \(waitedMs)ms; re-driving")
+        hasPendingConnect = false
+        connectWhenPoweredOn(manager)
+        return .askedAgain
+    }
+
+    public func setIdle(_ isIdle: Bool) {
+        onDelegateQueue { [self] in connectingFloor.setIdle(isIdle) }
     }
 
     /// Reached the fully-subscribed, usable link. Cancels the watchdog and resets retry counters.
@@ -1036,12 +1037,6 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// `scheduleStaleCacheRetry` — long enough not to spin the radio on handles that cannot work,
     /// short enough that a firmware flash does not cost the user their whole day.
     private static let staleCacheRetryDelayMs: Int64 = 5 * 60_000
-
-    /// How long `.connecting` may go without progress before the floor re-drives it. Comfortably
-    /// longer than a healthy connect + discovery + subscribe (milliseconds once driven), so it
-    /// never fires in normal use. Was 90 s, which a real launch showed is far too long to wait
-    /// when the floor is the thing that unwedges a pended connect.
-    private static let connectingFloorMs: Int64 = 30_000
 
     /// How old a `.connecting` state must be before `connect()` will re-drive it rather than defer.
     /// Long enough that the connect+discover+subscribe dance is never interrupted mid-flight, short

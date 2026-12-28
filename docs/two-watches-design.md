@@ -86,6 +86,10 @@ If the connection is gone before the watch heard it, the watch records by itself
 is let go too when the watch says nobody touched it. When somebody did, or its firmware cannot say, more
 than two minutes of it is kept: it may have been worn.
 
+While it is out of reach, the phone asks for the connection again every half minute at first and then
+less and less, down to every ten minutes. The connection itself is always waiting, so it comes back as
+soon as it is in reach. The watch in use is asked for every half minute, always.
+
 ## The screens
 
 Images are 375 points wide, light. Dark and 430 are beside them in

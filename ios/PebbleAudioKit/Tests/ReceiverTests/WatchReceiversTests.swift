@@ -334,6 +334,24 @@ import WireProtocol
         #expect(recordings.allSatisfy { $0.gaps.allSatisfy { $0.origin != GapMeta.originSequenceSkip } })
     }
 
+    @Test("only the link of a watch not in use takes its time, and no longer once it is to record")
+    func idleLinks() async throws {
+        let phone = try TwoWatchPhone()
+        func idle() -> [Bool] { [WatchID.first, w2].map { phone.links.link($0).isIdle } }
+        await phone.wearsTheFirst()
+        #expect(idle() == [false, true])
+        // It is out of reach when it is chosen.
+        phone.watch(w2).goesOutOfReach()
+        await phone.watches.record(from: w2)
+        #expect(idle() == [false, false])
+        phone.watch(w2).comesIntoReach()
+        await phone.pass(1_000)
+        phone.watch(w2).sends(8)
+        await phone.pass(2_000)
+        #expect(phone.registry.active.value.id == w2)
+        #expect(idle() == [true, false])
+    }
+
     @Test("a watch that was never worn leaves no recording by connecting")
     func neverWorn() async throws {
         let phone = try TwoWatchPhone()

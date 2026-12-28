@@ -199,6 +199,7 @@ public actor WatchReceivers {
                     : id == active.next ? .takingOver
                     : id == alongside ? .alongside
                     : .parked
+                receiver.link.setIdle(receiver.role.value == .parked)
             }
             return receivers[active.id] ?? receivers[ids[0]]
         }

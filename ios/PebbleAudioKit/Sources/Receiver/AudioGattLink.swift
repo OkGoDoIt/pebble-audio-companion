@@ -146,6 +146,11 @@ public protocol AudioGattLink: Sendable {
     /// Forgets which watch this link belongs to, so the next `connect()` may take another one:
     /// the person has said they are done with it. Default no-op, as above.
     func forgetWatch()
+
+    /// Whether this watch is paired but not in use, so that nothing is lost while it is away. The
+    /// link still connects whenever the watch is in reach, and only does less in between. Default
+    /// no-op for links that do nothing in between.
+    func setIdle(_ isIdle: Bool)
 }
 
 /// One shared, permanently-nil subject for links that never learn a peer name. Shared on
@@ -173,4 +178,5 @@ public extension AudioGattLink {
     func resyncAutomatically() { resync() }
     func watchAcceptedPhone() {}
     func forgetWatch() {}
+    func setIdle(_: Bool) {}
 }

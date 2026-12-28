@@ -26,6 +26,7 @@ final class FakeAudioGattLink: AudioGattLink, @unchecked Sendable {
     private var _infoBytes: [UInt8]
     private var _infoReads = 0
     private var _failInfoReads = false
+    private var _isIdle = false
 
     /// Notification channels report parks and wakes so `TestClock.settle()` knows when the
     /// session's consumer loops have finished with a message and asked for the next one.
@@ -130,6 +131,8 @@ final class FakeAudioGattLink: AudioGattLink, @unchecked Sendable {
 
     func connect() { lock.withLock { _connects += 1 } }
     func disconnect() { linkState.value = .disconnected }
+    func setIdle(_ isIdle: Bool) { lock.withLock { _isIdle = isIdle } }
+    var isIdle: Bool { lock.withLock { _isIdle } }
     func forgetWatch() { lock.withLock { _forgets += 1 } }
 
     var controlNotifications: AsyncStream<[UInt8]> { controlChannel.stream() }
