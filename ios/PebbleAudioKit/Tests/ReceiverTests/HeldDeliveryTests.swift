@@ -243,6 +243,8 @@ final class PhoneConditions: @unchecked Sendable {
         fx.link.pushControl(DualMicState(
             phaseRaw: 2, detail: 0, channels: 2, clipId: 7, sampleRateHz: 16_000, totalBytes: 9_600,
             crc32: 1, droppedMs: 0, overruns: 0, gainMdb: 0, startWallMs: 0))
+        // Control and audio are read by tasks of their own, in no fixed order.
+        #expect(await fx.waitUntil { !received.lines.isEmpty })
 
         // Pieces all the way through the hold and past the moment the burst was due.
         var pieces = 0
