@@ -11,6 +11,8 @@ public enum WaveformBarState: Sendable, Equatable {
     case suppressedSilence
     /// A live tick without a watch report. Outstanding audio can replace only these ticks.
     case inferredSilence
+    /// Already received while the screen was off, awaiting the live display decoder.
+    case preparing
     case gap
 }
 
@@ -101,6 +103,7 @@ public actor LiveAudioMonitor {
         var sampleCount: Int = 0
         var hasGap = false
         var reportedQuiet = false
+        var preparing = false
         var maxSampleIndex: UInt64?
 
         init(timeMs: Int64, segmentId: String?) {
@@ -296,9 +299,18 @@ public actor LiveAudioMonitor {
             var continuation: AsyncStream<Void>.Continuation!
             let stream = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation = $0 }
             wakeups = continuation
+            trimActivationBacklog()
+            // One bounded pass on foreground entry. Audio can be older than the bars
+            // already visible on the right. Keep its exact position until each decode
+            // finishes, even if the watch has already emptied its queue.
+            if !pending.isEmpty {
+                for entry in pending where entry.payload != nil {
+                    bucket(timeMs: entry.timeMs, segmentId: nil).preparing = true
+                }
+                settleAndPublish()
+            }
             activeTask = Task { [weak self] in
                 guard let self else { return }
-                await self.trimActivationBacklog()
                 await self.processPending()
                 for await _ in stream {
                     if Task.isCancelled { return }
@@ -500,6 +512,8 @@ public actor LiveAudioMonitor {
             let state: WaveformBarState
             if accum.hasGap {
                 state = .gap
+            } else if accum.sampleCount == 0 && accum.preparing && !accum.reportedQuiet {
+                state = .preparing
             } else if accum.sampleCount == 0 {
                 // Skipped silence, but only if no real audio also landed in this bucket.
                 state = accum.reportedQuiet ? .suppressedSilence : .inferredSilence

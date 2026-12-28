@@ -464,7 +464,10 @@ private struct LoudDecoder: LiveFrameDecoder {
         await monitor.onFrames(
             segmentId: "seg-1", frames: frames(from: 0, count: 2_500), receivedAtMs: 160_000)
         await monitor.setActive(true)
-        #expect(await waitUntil { await monitor.bars.count >= 199 })
+        // Preparing bars appear immediately, before the decoder has finished.
+        #expect(await waitUntil {
+            await monitor.bars.filter { $0.state == .recorded }.count >= 199
+        })
         await monitor.setActive(false)
         let recorded = await monitor.bars.filter { $0.state == .recorded }
         #expect(recorded.count >= 199, "50 s of audio at 250 ms a bar: \(recorded.count)")

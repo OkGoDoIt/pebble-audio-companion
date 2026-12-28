@@ -44,26 +44,39 @@ public struct StreamEvidence: Sendable, Equatable {
 
     /// Display only. The options ACK ends the hold BEFORE the queued audio arrives. The
     /// watch's unsent count, then the sample clock of the stream being drained, tell Today
-    /// which tail is still outstanding. Neither can keep the recording verdict alive.
-    struct Backlog: Equatable, Sendable {
-        var fromMs: Int64
-        var observedAtMs: Int64
+    /// what is outstanding. A count alone gives no position. A dated packet does.
+    /// Neither can keep the recording verdict alive.
+    public enum PendingAudio: Equatable, Sendable {
+        case durationMs(Int64)
+        case fromMs(Int64)
     }
-    var backlog: Backlog?
 
-    mutating func noteBacklog(fromMs: Int64, nowMs: Int64) {
+    private var pending: PendingAudio?
+    private var pendingAtMs: Int64 = 0
+
+    /// A stalled transfer stops showing, but the first dated packet after the stall can
+    /// resume it without waiting for another periodic queue report.
+    var trackingBacklog: Bool { pending != nil }
+
+    mutating func noteBacklog(_ audio: PendingAudio, nowMs: Int64) {
+        let duration: Int64
+        switch audio {
+        case .durationMs(let ms): duration = ms
+        case .fromMs(let start): duration = nowMs - start
+        }
         // Two display slots. Ordinary packet latency and sample clock drift should not
         // flash an indicator as live audio arrives.
-        backlog = nowMs - fromMs >= 1_500 ? Backlog(fromMs: fromMs, observedAtMs: nowMs) : nil
+        pending = duration >= 1_500 ? audio : nil
+        pendingAtMs = pending == nil ? 0 : nowMs
     }
 
     /// Do not extend a last observation indefinitely into a quiet room or across a stalled link.
-    public func pendingAudioFromMs(nowMs: Int64) -> Int64? {
-        guard let backlog, nowMs >= backlog.observedAtMs,
-            nowMs - backlog.observedAtMs <= 10_000,
+    public func pendingAudio(nowMs: Int64) -> PendingAudio? {
+        guard let pending, nowMs >= pendingAtMs,
+            nowMs - pendingAtMs <= 10_000,
             verdict(nowMs: nowMs).supportsRecording
         else { return nil }
-        return backlog.fromMs
+        return pending
     }
 
     /// The watch's held delivery, as the session last confirmed it.

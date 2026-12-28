@@ -224,6 +224,38 @@ private func frames(_ count: Int, loud: Bool) -> [SegmentFrame] {
         #expect(await monitor.bars.isEmpty, "a stream that stopped must drain, not freeze")
     }
 
+    @Test func returningToTodayMarksQueuedOlderFramesBeforeDecode() async {
+        actor Decoder: LiveFrameDecoder {
+            var blocked = false
+            func setBlocked(_ value: Bool) { blocked = value }
+            func decode(_ frames: [[UInt8]]) async -> [Int16] {
+                while blocked && !Task.isCancelled { await Task.yield() }
+                return await FakeDecoder().decode(frames)
+            }
+        }
+        let decoder = Decoder()
+        let monitor = LiveAudioMonitor(decoder: decoder, nowMs: { 120_000 })
+        await monitor.onFrames(segmentId: "new", frames: frames(1, loud: true), receivedAtMs: 120_000)
+        await monitor.processPending()
+        await decoder.setBlocked(true)
+        await monitor.onFrames(
+            segmentId: "older", frames: frames(50, loud: true), receivedAtMs: 120_000,
+            head: .init(streamId: 1, sampleIndex: 59 * 16_000, receivedAtMs: 120_000))
+        await monitor.setActive(true)
+        let before = await monitor.bars
+        #expect(before.filter { $0.state == .preparing }.map(\.timeMs) == [61_000, 61_250, 61_500, 61_750])
+        #expect(before.last?.state == .recorded)
+        await decoder.setBlocked(false)
+        for _ in 0..<100 {
+            if await monitor.bars.first?.state == .recorded { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let after = await monitor.bars
+        #expect(after.map(\.timeMs) == before.map(\.timeMs))
+        #expect(after.allSatisfy { $0.state == .recorded })
+        await monitor.setActive(false)
+    }
+
     @Test func framesAccumulateWhileInactiveAndDecodeInOneBatch() async {
         let countingDecoder = CountingDecoder()
         let monitor = LiveAudioMonitor(decoder: countingDecoder, nowMs: { 100_000 })

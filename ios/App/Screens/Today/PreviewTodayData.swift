@@ -232,16 +232,21 @@ final class PreviewTodayData {
         let args = ProcessInfo.processInfo.arguments
         if let key = args.firstIndex(of: "-demo.minute"), key + 1 < args.count {
             let mode = args[key + 1]
-            let n = ["opening": 0, "partial": 43, "gap": 48, "last": 69, "before": 0][mode] ?? 80
+            // A late batch fills older slots while newer audio stays in place.
+            let start = ["left": 0, "partial": 14, "gap": 8, "last": 28, "right": 44,
+                         "before": 0, "opening": 0][mode] ?? 80
+            let end = ["opening", "right"].contains(mode) ? 80 : 31
             return (0..<80).map { i in
-                if i >= n {
+                if mode == "gap" && (19...21).contains(i) { return WaveformBar(amplitude: 0, state: .missing) }
+                if i >= start && i < end {
                     return mode == "before" ? WaveformBar(amplitude: 0, state: .skipped)
                         : WaveformBar(amplitude: 0, state: .pending(confirmed: true))
                 }
-                if mode == "gap" && (15...17).contains(i) { return WaveformBar(amplitude: 0, state: .missing) }
-                if (30...34).contains(i) { return WaveformBar(amplitude: 0, state: .quiet) }
-                let level = 0.28 + 0.65 * abs(sin(Double(i) * 1.7 + 0.6))
-                return WaveformBar(amplitude: level, state: i < 27 ? .transcribed : .captured)
+                if (54...57).contains(i) { return WaveformBar(amplitude: 0, state: .quiet) }
+                let t = Double(i)
+                let level = abs(12 + 7 * sin(0.51 * t) + 4 * cos(1.73 * t) + 6 * cos(0.14 * t))
+                return WaveformBar(amplitude: min(1, level / 24),
+                                   state: (31...68).contains(i) ? .transcribed : .captured)
             }
         }
         #endif

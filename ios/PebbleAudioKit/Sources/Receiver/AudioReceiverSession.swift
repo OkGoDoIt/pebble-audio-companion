@@ -638,12 +638,12 @@ public actor AudioReceiverSession {
         // STREAM_TIME is sent at capture head just before a burst, even on reconnect.
         // Compare sample positions on the phone's clock so a slow watch clock cannot
         // manufacture a backlog. Only a positive queue report starts this indication.
-        if let data, evidence.backlog != nil, let ctx = stream,
+        if let data, evidence.trackingBacklog, let ctx = stream,
             let time = latestStreamTime, time.streamId == data.streamId
         {
             let framesBehind = Int64(time.sequence) - Int64(data.firstSequence) - Int64(data.frameCount)
             let through = streamTimeReceivedAtMs - framesBehind * Int64(ctx.start.frameDurationMs)
-            evidence.noteBacklog(fromMs: through, nowMs: now)
+            evidence.noteBacklog(.fromMs(through), nowMs: now)
         }
         streamEvidence.value = evidence
     }
@@ -2106,7 +2106,7 @@ public actor AudioReceiverSession {
                 let now = clock.nowMs
                 let waitingMs = Int64(report.spoolFramesUnsent) * Int64(stream?.start.frameDurationMs ?? 20)
                 let capturing = report.flags & WatchStats.flagCapturing != 0
-                evidence.noteBacklog(fromMs: capturing ? now - waitingMs : now, nowMs: now)
+                evidence.noteBacklog(.durationMs(capturing ? waitingMs : 0), nowMs: now)
                 if evidence != streamEvidence.value { streamEvidence.value = evidence }
             }
             noteWatchStatsForHold(stats)
@@ -2931,7 +2931,7 @@ public actor AudioReceiverSession {
                 context, continuation: continuation, inPlace: continuingInPlace)
         }
         if let previous = latestStreamTime, previous.streamId != start.streamId {
-            streamEvidence.value.backlog = nil
+            streamEvidence.value.noteBacklog(.durationMs(0), nowMs: clock.nowMs)
         }
         latestStreamTime = nil
         stream = context

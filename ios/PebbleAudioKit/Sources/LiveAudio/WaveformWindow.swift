@@ -60,7 +60,7 @@ public enum WaveformWindow {
     /// Reduces the bars that share one slot into the single bar the slot draws.
     private struct Accum {
         let slotStartMs: Int64
-        private var rank = -2
+        private var rank = -1
         private var state: WaveformBarState = .suppressedSilence
         private var segmentId: String?
         private var maxSampleIndex: UInt64?
@@ -113,11 +113,12 @@ public enum WaveformWindow {
     /// stronger claim.
     private static func rank(_ state: WaveformBarState) -> Int {
         switch state {
-        case .gap: return 3
-        case .recorded: return 2
-        case .silence: return 1
-        case .suppressedSilence: return 0
-        case .inferredSilence: return -1
+        case .gap: return 5
+        case .recorded: return 4
+        case .silence: return 3
+        case .suppressedSilence: return 2
+        case .preparing: return 1
+        case .inferredSilence: return 0
         }
     }
 

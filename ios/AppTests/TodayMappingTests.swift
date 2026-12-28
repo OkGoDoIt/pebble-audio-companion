@@ -1,6 +1,7 @@
 import AppDB
 import Foundation
 import LiveAudio
+import Receiver
 import StatusUI
 import Testing
 
@@ -18,7 +19,7 @@ struct TodayMappingTests {
                     bar(2, .suppressedSilence), bar(1, .inferredSilence)]
         func minute(_ pending: Int64?, hold: Int64? = nil) -> [WaveformBar?] {
             LiveTodayDataSource.minute(
-                bars: bars, transcribed: [:], nowMs: now, pendingFromMs: pending, holdingFromMs: hold)
+                bars: bars, transcribed: [:], nowMs: now, pending: pending.map(StreamEvidence.PendingAudio.fromMs), holdingFromMs: hold)
         }
         let opening = minute(now - 120_000)
         #expect(opening.filter { $0?.pending == true }.count == 76)
@@ -33,6 +34,32 @@ struct TodayMappingTests {
         #expect(minute(nil, hold: now - 4_500)[78]?.state == .pending(confirmed: false))
         #expect(minute(nil)[78]?.state == .skipped)
         #expect(minute(nil)[79] == nil)
+    }
+
+    @Test func olderAudioFillsFromTheLeftWithoutMovingNewerBars() {
+        let now: Int64 = 90_000
+        let step: Int64 = 750
+        let oldest = now - 79 * step
+        // Last 49 bars have already arrived, just as when opening the app during a burst.
+        func minute(_ through: Int, _ waiting: StreamEvidence.PendingAudio?) -> [WaveformBar?] {
+            let bars = (0..<80).map { i -> LiveAudio.WaveformBar in
+                let known = i < through || i >= 31
+                return .init(timeMs: oldest + Int64(i) * step, amplitude: 0.7,
+                             state: known ? .recorded : .inferredSilence, segmentId: "s")
+            }
+            return LiveTodayDataSource.minute(
+                bars: bars, transcribed: [:], nowMs: now, pending: waiting, holdingFromMs: nil)
+        }
+        let opening = minute(0, .durationMs(31 * step))
+        #expect(opening.prefix(31).allSatisfy { $0?.pending == true })
+        #expect(opening.suffix(49).allSatisfy { $0?.state == .captured })
+        for i in 1...31 {
+            let next = minute(i, i == 31 ? nil : .fromMs(oldest + Int64(i) * step))
+            #expect(next.prefix(i).allSatisfy { $0?.state == .captured })
+            #expect(next[i..<31].allSatisfy { $0?.pending == true })
+            #expect(next.suffix(49) == opening.suffix(49))
+        }
+        #expect(minute(0, nil).prefix(31).allSatisfy { $0?.state == .skipped })
     }
 
     private func row(

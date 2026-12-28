@@ -149,21 +149,23 @@ final class PhoneConditions: @unchecked Sendable {
         #expect(await fx.waitUntil { options(fx).count == 2 })
         ackOptions(fx)
         await refresh.value
-        let now = fx.clock.nowMs
-        func pending() -> Int64? { session.streamEvidence.value.pendingAudioFromMs(nowMs: now) }
+        func pending() -> StreamEvidence.PendingAudio? {
+            session.streamEvidence.value.pendingAudio(nowMs: fx.clock.nowMs)
+        }
         #expect(held(fx) == nil && pending() == nil)
         fx.link.pushControl(WatchStats(v1: .init(
             flags: Self.capturing, spoolFramesUnsent: 100, reasonRaw: 1)))
-        #expect(await fx.waitUntil { pending() == now - 2_000 })
-        #expect(session.streamEvidence.value.pendingAudioFromMs(nowMs: now + 11_000) == nil)
+        #expect(await fx.waitUntil { pending() == .durationMs(2_000) })
+        await fx.clock.advance(by: 11_000)
+        #expect(pending() == nil)
         fx.link.pushData(StreamTime(streamId: streamId, sequence: 109, sampleIndex: 109 * 320, wallMs: 0))
         fx.link.pushData(data(9, 20))
-        #expect(await fx.waitUntil { pending() == now - 1_600 })
+        #expect(await fx.waitUntil { pending() == .fromMs(fx.clock.nowMs - 1_600) })
         fx.link.pushData(data(29, 20))
         #expect(await fx.waitUntil { pending() == nil })
         fx.link.pushControl(WatchStats(v1: .init(
             flags: Self.capturing, spoolFramesUnsent: 5_000, reasonRaw: 1)))
-        #expect(await fx.waitUntil { pending() == now - 100_000 })
+        #expect(await fx.waitUntil { pending() == .durationMs(100_000) })
         fx.link.pushControl(Self.stats(Self.capturing, reason: 1))
         #expect(await fx.waitUntil { pending() == nil })
     }

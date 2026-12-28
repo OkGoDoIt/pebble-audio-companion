@@ -173,8 +173,11 @@ struct TodayScreen: View {
                     Spacer(minLength: 8)
                     captureToggle
                 }
+                let syncing = viewModel.snapshot.liveMinute.contains { $0?.pending == true }
                 if let watches {
-                    WatchInUseLine(watch: watches.lead)
+                    WatchInUseLine(watch: watches.lead, syncing: syncing)
+                } else if syncing {
+                    WatchSyncLine()
                 } else if let detail = status.detail {
                     Text(detail)
                         .font(AppFont.footnote)

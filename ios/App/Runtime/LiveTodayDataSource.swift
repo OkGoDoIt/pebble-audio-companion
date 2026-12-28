@@ -576,7 +576,7 @@ final class LiveTodayDataSource {
         let streaming = composition.runtime.receiverState.value.isStreaming
         return Self.minute(
             bars: liveBars, transcribed: transcribedThrough, nowMs: now,
-            pendingFromMs: streaming ? evidence.pendingAudioFromMs(nowMs: now) : nil,
+            pending: streaming ? evidence.pendingAudio(nowMs: now) : nil,
             holdingFromMs: streaming && evidence.verdict(nowMs: now).isHeld
                 ? evidence.heldDelivery?.waitingSinceMs : nil)
     }
@@ -585,22 +585,34 @@ final class LiveTodayDataSource {
     /// reports unsent frames. Never paint over audio, reported quiet, or an explicit gap.
     static func minute(
         bars: [LiveAudio.WaveformBar], transcribed: [String: SampleRanges], nowMs: Int64,
-        pendingFromMs: Int64?, holdingFromMs: Int64?
+        pending: StreamEvidence.PendingAudio?, holdingFromMs: Int64?
     ) -> [WaveformBar?] {
         let count = WaveformView.slotCount
         let step = WaveformView.windowMs / Int64(count)
         let oldest = nowMs / step - Int64(count - 1)
-        return WaveformWindow.slots(
-            bars: bars, nowMs: nowMs, slotCount: count, windowMs: WaveformView.windowMs
-        ).enumerated().map { index, slot in
-            if let start = pendingFromMs ?? holdingFromMs,
-                oldest + Int64(index) >= start / step,
-                slot == nil || slot?.state == .inferredSilence
-            {
-                return WaveformBar(amplitude: 0, state: .pending(confirmed: pendingFromMs != nil))
-            }
-            return slot.map { WaveformBar(kit: $0, transcribedThrough: transcribed) }
+        let slots = WaveformWindow.slots(
+            bars: bars, nowMs: nowMs, slotCount: count, windowMs: WaveformView.windowMs)
+        var result = slots.map { slot in
+            slot.map { WaveformBar(kit: $0, transcribedThrough: transcribed) }
         }
+        // The first report counts unsent frames, not seconds back from now. Newer audio can
+        // already occupy the right side. Spend that count only on unresolved slots. Once the
+        // first packet is dated, its clock takes over and no earlier slots are guessed.
+        guard let waiting = pending ?? holdingFromMs.map(StreamEvidence.PendingAudio.fromMs)
+        else { return result }
+        var assignedMs: Int64 = 0
+        for i in slots.indices.reversed() {
+            switch waiting {
+            case .durationMs(let ms):
+                if assignedMs >= ms { return result }
+            case .fromMs(let start):
+                if oldest + Int64(i) < start / step { return result }
+            }
+            guard slots[i] == nil || slots[i]?.state == .inferredSilence else { continue }
+            result[i] = WaveformBar(amplitude: 0, state: .pending(confirmed: pending != nil))
+            assignedMs += step
+        }
+        return result
     }
 
     /// Re-reads how far the live transcribers have consumed the open segment. Throttled to ~1 s:
@@ -1077,6 +1089,7 @@ extension WaveformBar {
         // No audio, but a live link that chose not to send it: quiet, drawn fainter than quiet
         // we decoded, and never confused with the blank of a slot we know nothing about.
         case .suppressedSilence, .inferredSilence: state = .skipped
+        case .preparing: state = .pending(confirmed: false)
         case .gap: state = .missing
         }
         self.init(amplitude: Double(bar.amplitude), state: state)
