@@ -365,7 +365,7 @@ struct SettingsTranscriptionScreen: View {
 
     // MARK: Local model row
 
-    /// "Pebble" · "Apple Speech" once installed; otherwise the state itself, in the same lowercase
+    /// "Parakeet Fine-Tune" · "Apple Speech" once installed; otherwise the state itself, in the same lowercase
     /// register as "not set" on the key rows.
     private var localModelValue: String {
         let id = settings.shownLocalTranscriptionModelId

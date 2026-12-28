@@ -4,8 +4,19 @@ import Foundation
 
 extension Copy {
     enum OnThisIPhone {
-        static let mostAccurate = "Most accurate"
-        static let lessAccurate = "Less accurate"
+        // What each model is good at and what it costs, from the measurement in
+        // `ParakeetModelCatalog`. Ultra's languages are its publisher's result.
+        static let catchesMost = "Catches the most words"
+        static let moreWrong = "Gets more of them wrong"
+        static let tunedForEnglish = "Tuned for English"
+        static let fewerWrongSmaller = "Fewer wrong words, smaller download"
+        static let missesMore = "Misses more"
+        static let otherLanguages = "Better in other European languages"
+        static let sameInEnglish = "In English, about the same as the original"
+        static let noDownloadFewestWrong = "No download, fewest wrong words"
+        static let missesMost = "Misses the most"
+        static func plusLabel(_ text: String) -> String { "Good: \(text)" }
+        static func minusLabel(_ text: String) -> String { "Tradeoff: \(text)" }
         static let get = "Get"
         static func getLabel(_ name: String) -> String { "Get \(name)" }
         static let remove = "Remove"

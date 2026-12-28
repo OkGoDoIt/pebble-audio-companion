@@ -3,9 +3,8 @@ import Transcription
 
 /// Settings · Transcription & AI → **On this iPhone** (pushed).
 ///
-/// Which engine transcribes on the phone. Two rows for almost everyone: the Pebble model and Apple
-/// Speech, each saying how accurate it is next to the other. Choosing one that is not
-/// here starts getting it, and the engine in use keeps transcribing until it is ready.
+/// Which engine transcribes on the phone. Each row says whose model it is, what it is good at and
+/// what it costs. Choosing one that is not here starts getting it, and the engine in use keeps transcribing until it is ready.
 struct SettingsLocalModelScreen: View {
     @Environment(AppSettings.self) private var settings
 
@@ -136,7 +135,7 @@ struct SettingsLocalModelScreen: View {
 
 // MARK: - Model row
 
-/// Name, how accurate it is, what it is, and whatever the engine is doing — with real progress and
+/// Name, whose it is, its tradeoffs, and whatever the engine is doing — with real progress and
 /// a Cancel while something is moving.
 private struct LocalModelRow: View {
     let option: LocalModelOption
@@ -162,15 +161,18 @@ private struct LocalModelRow: View {
                             .foregroundStyle(Tokens.label)
                         if typeSize.isAccessibilitySize { check }
                     }
-                    if let accuracy = option.accuracy {
-                        Text(accuracy.title)
-                            .font(AppFont.footnote)
-                            .foregroundStyle(accuracy == .most ? Tokens.tint : Tokens.tertiary)
-                    }
-                    Text(detail)
+                    Text(facts)
                         .font(AppFont.footnote)
-                        .foregroundStyle(state == .failed ? Tokens.attention : Tokens.tertiary)
+                        .foregroundStyle(Tokens.tertiary)
                         .multilineTextAlignment(.leading)
+                    tradeoffs
+                    if let status {
+                        Text(status)
+                            .font(AppFont.footnote)
+                            .foregroundStyle(state == .failed ? Tokens.attention : Tokens.label)
+                            .multilineTextAlignment(.leading)
+                            .padding(.top, 3)
+                    }
                     if case .downloading(let progress) = state {
                         ProgressView(value: progress).tint(Tokens.tint).padding(.top, 5)
                     }
@@ -192,8 +194,40 @@ private struct LocalModelRow: View {
         }
     }
 
-    /// One line: what it costs and covers, or what is happening to it.
-    private var detail: String {
+    /// Whose it is, and its size.
+    private var facts: String {
+        let lead = option.isOffered ? option.description : option.shortLabel
+        return (option.isDownloadable ? [lead, option.sizeText ?? ""] : [option.shortLabel, lead])
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var tradeoffs: some View {
+        let all = option.tradeoffs
+        if !all.good.isEmpty || !all.costs.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(all.good, id: \.self) { line("plus", $0, Tokens.good) }
+                ForEach(all.costs, id: \.self) { line("minus", $0, Tokens.tertiary) }
+            }
+            .padding(.top, 3)
+        }
+    }
+
+    private func line(_ symbol: String, _ text: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol)
+                .font(AppFont.footnote.weight(.bold))
+                .foregroundStyle(color)
+                .frame(minWidth: 16)
+            Text(text)
+                .font(AppFont.footnote)
+                .foregroundStyle(Tokens.secondaryBody)
+                .multilineTextAlignment(.leading)
+        }
+    }
+
+    /// What is happening to it, when something is.
+    private var status: String? {
         switch state {
         case .waitingForWiFi: return Copy.OnThisIPhone.waitingForWiFi
         case .downloading(let progress):
@@ -205,10 +239,7 @@ private struct LocalModelRow: View {
                 (option.downloadBytes ?? 0) * 2 + 200_000_000, free: free)
         case .unavailable where option.isDownloadable: return Copy.OnThisIPhone.cannotRunHere
         case .unavailable: return Copy.OnThisIPhone.noSystemModel
-        case .notInstalled, .installed:
-            let facts = option.isOffered ? option.description : option.shortLabel
-            return [option.sizeText ?? option.shortLabel, facts]
-                .filter { !$0.isEmpty }.joined(separator: " · ")
+        case .notInstalled, .installed: return nil
         }
     }
 
@@ -253,8 +284,10 @@ private struct LocalModelRow: View {
     }
 
     private var accessibilityLabel: String {
-        var parts = [option.displayName, detail]
-        if let accuracy = option.accuracy { parts.insert(accuracy.title, at: 1) }
+        var parts = [option.displayName, facts]
+        parts += option.tradeoffs.good.map(Copy.OnThisIPhone.plusLabel)
+        parts += option.tradeoffs.costs.map(Copy.OnThisIPhone.minusLabel)
+        if let status { parts.append(status) }
         if isInUse { parts.append(Copy.Settings.TranscriptionAI.inUse) }
         return parts.joined(separator: ", ")
     }

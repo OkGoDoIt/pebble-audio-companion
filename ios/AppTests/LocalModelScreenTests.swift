@@ -7,7 +7,9 @@ import Transcription
 @Suite("on this iPhone")
 @MainActor
 struct LocalModelScreenTests {
-    private let pebble = ParakeetModelCatalog.watchModelId
+    private let ours = ParakeetModelCatalog.watchModelId
+    private let original = ParakeetModelCatalog.originalModelId
+    private let ultra = ParakeetModelCatalog.ultraModelId
     private let apple = LocalModelCatalog.appleSpeechId
 
     private func settings() -> AppSettings {
@@ -30,14 +32,17 @@ struct LocalModelScreenTests {
         func debugFailDownload(_ modelId: String) {}
     }
 
-    @Test("the mock shows the two choices and nothing else")
-    func twoRows() {
-        #expect(MockLocalModelManager().listed.map(\.id) == [pebble, apple])
+    @Test("the mock shows the four choices and nothing else")
+    func fourRows() {
+        #expect(MockLocalModelManager().listed.map(\.id) == [ours, original, ultra, apple])
     }
 
-    @Test("each of the two says how it compares with the other")
-    func accuracy() {
-        #expect(MockLocalModelManager().listed.map(\.accuracy) == [.most, .less])
+    @Test("every choice says what it is good at and what it costs, and ours says who made it")
+    func tradeoffs() {
+        let listed = MockLocalModelManager().listed
+        #expect(listed.allSatisfy { !$0.tradeoffs.good.isEmpty && !$0.tradeoffs.costs.isEmpty })
+        #expect(Set(listed.map(\.tradeoffs)).count == listed.count)
+        #expect(listed.first?.description.contains("Made by us") == true)
     }
 
     @Test("a model with no way to get it is not listed; one that is here, or on its way, is")
@@ -45,10 +50,10 @@ struct LocalModelScreenTests {
         let models = Models(LocalModelCatalog.installable, [apple: .installed])
         #expect(models.listed.map(\.id) == [apple])
         for state: LocalModelState in [.installing, .preparing, .installed, .failed] {
-            models.states[pebble] = state
-            #expect(models.listed.map(\.id) == [pebble, apple], "\(state)")
+            models.states[ours] = state
+            #expect(models.listed.map(\.id) == [ours, apple], "\(state)")
         }
-        models.states[pebble] = .unavailable
+        models.states[ours] = .unavailable
         #expect(models.listed.map(\.id) == [apple])
     }
 
@@ -56,27 +61,27 @@ struct LocalModelScreenTests {
     func retiredModels() {
         let old = ParakeetModelCatalog.defaultModelId
         let models = Models(
-            LocalModelCatalog.installable, [apple: .installed, pebble: .installed, old: .installed])
-        #expect(models.listed.map(\.id) == [pebble, apple, old])
+            LocalModelCatalog.installable, [apple: .installed, ours: .installed, old: .installed])
+        #expect(models.listed.map(\.id) == [ours, apple, old])
         models.states[old] = .notInstalled
-        #expect(models.listed.map(\.id) == [pebble, apple])
+        #expect(models.listed.map(\.id) == [ours, apple])
     }
 
     @Test("the engine in use keeps transcribing until the chosen one is ready")
     func switchWaits() {
         let settings = settings()
         #expect(settings.localTranscriptionModelId == apple)
-        settings.pendingLocalTranscriptionModelId = pebble
+        settings.pendingLocalTranscriptionModelId = ours
         for state: LocalModelState in [
             .downloading(progress: 0.5), .installing, .preparing, .failed, .waitingForWiFi,
             .needsSpace(freeBytes: 1),
         ] {
-            settings.adoptPendingLocalModel { $0 == pebble ? state : .installed }
+            settings.adoptPendingLocalModel { $0 == ours ? state : .installed }
             #expect(settings.localTranscriptionModelId == apple, "\(state)")
-            #expect(settings.shownLocalTranscriptionModelId == pebble)
+            #expect(settings.shownLocalTranscriptionModelId == ours)
         }
         settings.adoptPendingLocalModel { _ in .installed }
-        #expect(settings.localTranscriptionModelId == pebble)
+        #expect(settings.localTranscriptionModelId == ours)
         #expect(settings.pendingLocalTranscriptionModelId == nil)
     }
 
@@ -84,8 +89,8 @@ struct LocalModelScreenTests {
     func relaunchAndMissing() {
         let defaults = UserDefaults(suiteName: "local-model-\(UUID())")!
         let first = AppSettings(defaults: defaults)
-        first.pendingLocalTranscriptionModelId = pebble
-        #expect(AppSettings(defaults: defaults).pendingLocalTranscriptionModelId == pebble)
+        first.pendingLocalTranscriptionModelId = ours
+        #expect(AppSettings(defaults: defaults).pendingLocalTranscriptionModelId == ours)
 
         first.localTranscriptionModelId = ParakeetModelCatalog.defaultModelId
         first.dropMissingLocalModel { _ in .preparing }
