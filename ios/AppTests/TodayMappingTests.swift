@@ -1,5 +1,6 @@
 import AppDB
 import Foundation
+import LiveAudio
 import StatusUI
 import Testing
 
@@ -7,6 +8,32 @@ import Testing
 /// `snippet: nil` survived in the one place the Q6 rolling live preview is produced.
 @Suite("today mapping") @MainActor
 struct TodayMappingTests {
+
+    @Test func pendingMinuteReplacesOnlyUnconfirmedTicksAndNeverCoversLoss() {
+        let now: Int64 = 90_000
+        func bar(_ step: Int64, _ state: WaveformBarState) -> LiveAudio.WaveformBar {
+            .init(timeMs: now - step * 750, amplitude: 0, state: state, segmentId: nil)
+        }
+        let bars = [bar(8, .recorded), bar(6, .silence), bar(4, .gap),
+                    bar(2, .suppressedSilence), bar(1, .inferredSilence)]
+        func minute(_ pending: Int64?, hold: Int64? = nil) -> [WaveformBar?] {
+            LiveTodayDataSource.minute(
+                bars: bars, transcribed: [:], nowMs: now, pendingFromMs: pending, holdingFromMs: hold)
+        }
+        let opening = minute(now - 120_000)
+        #expect(opening.filter { $0?.pending == true }.count == 76)
+        let draining = minute(now - 4_500)
+        #expect(draining[70] == nil)
+        #expect(draining[71]?.state == .captured)
+        #expect(draining[73]?.state == .quiet)
+        #expect(draining[75]?.state == .missing)
+        #expect(draining[77]?.state == .skipped)
+        #expect(draining[78]?.state == .pending(confirmed: true))
+        #expect(draining[79]?.state == .pending(confirmed: true))
+        #expect(minute(nil, hold: now - 4_500)[78]?.state == .pending(confirmed: false))
+        #expect(minute(nil)[78]?.state == .skipped)
+        #expect(minute(nil)[79] == nil)
+    }
 
     private func row(
         id: String = "c1", title: String? = nil, isLive: Bool = false,

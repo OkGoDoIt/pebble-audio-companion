@@ -147,6 +147,19 @@ private func frames(_ count: Int, loud: Bool) -> [SegmentFrame] {
         #expect(recent.allSatisfy { $0.state == .recorded })
     }
 
+    @Test func longGapBeforeTheFirstBatchShowsOnlyThePartInsideTheMinute() async {
+        let monitor = LiveAudioMonitor(decoder: FakeDecoder(), nowMs: { 180_000 })
+        let head = LiveAudioMonitor.CaptureHead(
+            streamId: 7, sampleIndex: 180 * 16_000, receivedAtMs: 180_000)
+        // Two and a half minutes missing ending thirty seconds ago, announced before data.
+        await monitor.onGap(receivedAtMs: 180_000, approxDurationMs: 150_000,
+                            silence: false, sampleIndex: 0, head: head)
+        await monitor.processPending()
+        let bars = await monitor.bars
+        #expect(bars.count == 120)
+        #expect(bars.allSatisfy { $0.state == .gap && (120_000..<150_000).contains($0.timeMs) })
+    }
+
     @Test func gapWithoutASampleIndexStillFillsBackFromArrival() async {
         let monitor = LiveAudioMonitor(decoder: FakeDecoder(), nowMs: { 100_000 })
         await monitor.onFrames(segmentId: "seg-1", frames: frames(13, loud: true), receivedAtMs: 100_000)
@@ -306,7 +319,7 @@ private func frames(_ count: Int, loud: Bool) -> [SegmentFrame] {
         #expect(bars.last!.timeMs >= 109_750, "the row reaches NOW, not the last thing heard")
         let filled = bars.filter { $0.timeMs > 100_000 }
         #expect(filled.count >= 39, "ten seconds at 250 ms a bar")
-        #expect(filled.allSatisfy { $0.state == .suppressedSilence })
+        #expect(filled.allSatisfy { $0.state == .inferredSilence })
         #expect(bars.contains { $0.state == .recorded }, "the speech before it is untouched")
     }
 
@@ -359,7 +372,7 @@ private func frames(_ count: Int, loud: Bool) -> [SegmentFrame] {
         await monitor.setStreamLive(true)
         clock.nowMs = 103_000
         await monitor.processPending()
-        #expect(await monitor.bars.allSatisfy { $0.state == .suppressedSilence })
+        #expect(await monitor.bars.allSatisfy { $0.state == .inferredSilence })
 
         // The watch resurfaces and says those three seconds were lost, not skipped.
         await monitor.onGap(receivedAtMs: 103_000, approxDurationMs: 3_000, silence: false)

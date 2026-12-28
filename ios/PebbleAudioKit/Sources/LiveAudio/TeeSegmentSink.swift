@@ -25,6 +25,12 @@ public final class TeeSegmentSink: SegmentSink {
     /// this sink, one call at a time.
     private let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
 
+    private let captureHead = OSAllocatedUnfairLock<LiveAudioMonitor.CaptureHead?>(initialState: nil)
+
+    private func head(for streamId: UInt32) -> LiveAudioMonitor.CaptureHead? {
+        captureHead.withLock { $0?.streamId == streamId ? $0 : nil }
+    }
+
     public init(
         store: SegmentStore,
         watch: WatchID = .first,
@@ -48,6 +54,7 @@ public final class TeeSegmentSink: SegmentSink {
     public func openSegment(
         start: StreamStart, receivedAtMs: Int64, provenance: SegmentProvenance?
     ) async throws -> StreamContinuation? {
+        captureHead.withLock { $0 = nil }
         let previousId = await store.openSegmentId(of: watch)
         // Returned, not dropped: it is how the receiver learns where a resumed stream's stored
         // audio ends (see `StreamContinuation`).
@@ -73,7 +80,9 @@ public final class TeeSegmentSink: SegmentSink {
         if !accepted.isEmpty, isLive() {
             // Its recording was open already when this watch became the one in use.
             await follow(receivingSegmentId)
-            await monitor.onFrames(segmentId: receivingSegmentId, frames: accepted, receivedAtMs: nowMs())
+            await monitor.onFrames(
+                segmentId: receivingSegmentId, frames: accepted, receivedAtMs: nowMs(),
+                head: head(for: streamId))
             if let tap, let receivingSegmentId {
                 tap.emit(.framesAppended(segmentId: receivingSegmentId, frames: accepted))
             }
@@ -86,6 +95,10 @@ public final class TeeSegmentSink: SegmentSink {
     }
 
     public func noteStreamTime(streamId: UInt32, sampleIndex: UInt64, wallMs: Int64) async throws {
+        let now = nowMs()
+        captureHead.withLock {
+            $0 = .init(streamId: streamId, sampleIndex: sampleIndex, receivedAtMs: now)
+        }
         try await durable.noteStreamTime(streamId: streamId, sampleIndex: sampleIndex, wallMs: wallMs)
     }
 
@@ -106,7 +119,7 @@ public final class TeeSegmentSink: SegmentSink {
             receivedAtMs: nowMs(),
             approxDurationMs: Int64(gap.missingFrameCount) * 20,
             silence: silence,
-            sampleIndex: gap.firstMissingSampleIndex)
+            sampleIndex: gap.firstMissingSampleIndex, head: head(for: streamId))
     }
 
     public func closeSegment(reason: SegmentCloseReason) async throws {

@@ -9,6 +9,8 @@ public enum WaveformBarState: Sendable, Equatable {
 
     /// Voice-activity silence the watch skipped sending: known-quiet, rendered as a subtle tick.
     case suppressedSilence
+    /// A live tick without a watch report. Outstanding audio can replace only these ticks.
+    case inferredSilence
     case gap
 }
 
@@ -98,7 +100,7 @@ public actor LiveAudioMonitor {
         var sumSquares: Double = 0.0
         var sampleCount: Int = 0
         var hasGap = false
-        var suppressed = false
+        var reportedQuiet = false
         var maxSampleIndex: UInt64?
 
         init(timeMs: Int64, segmentId: String?) {
@@ -143,6 +145,15 @@ public actor LiveAudioMonitor {
         barsContinuations.removeValue(forKey: id)
     }
 
+    /// STREAM_TIME names the next sample at the watch when it sends the message. Anchor
+    /// that sample on our clock, independent of any difference between the two wall clocks.
+    /// Unlike an arrival estimate this works on the first packet after a reconnect or rotation.
+    struct CaptureHead: Sendable {
+        let streamId: UInt32
+        let sampleIndex: UInt64
+        let receivedAtMs: Int64
+    }
+
     /// Called from the receive path; cheap (no decode).
     ///
     /// EVERY FRAME IS DRAWN WHEN IT WAS RECORDED, not when it arrived. The watch holds audio
@@ -152,20 +163,25 @@ public actor LiveAudioMonitor {
     /// it took to arrive, and the stretch it really covered stayed empty: drawn as the faint
     /// tick of skipped silence over minutes of somebody talking.
     ///
-    /// The frame's position on the sample clock is put on the wall clock through `clockAnchor`,
-    /// set by the batches that arrive soonest after they were recorded (`reanchor`). Audio that
+    /// Prefer the watch's capture head. Older watches fall back to `clockAnchor`, set by
+    /// the batches that arrive soonest after they were recorded (`reanchor`). Audio that
     /// arrives late is then drawn back where it belongs, and live audio — which defines the
     /// anchor — lands exactly where the arrival-time layout put it: behind its arrival, never in
     /// the future (dating a batch forwards once pushed `trimBuckets`' edge past now and quietly
     /// shortened the window).
     public func onFrames(segmentId: String?, frames: [SegmentFrame], receivedAtMs: Int64) {
+        onFrames(segmentId: segmentId, frames: frames, receivedAtMs: receivedAtMs, head: nil)
+    }
+
+    func onFrames(segmentId: String?, frames: [SegmentFrame], receivedAtMs: Int64, head: CaptureHead?) {
         guard let newest = frames.last else { return }
-        let anchor = reanchor(
-            segmentId: segmentId, newestSampleIndex: newest.sampleIndex, receivedAtMs: receivedAtMs)
+        let offset = head.map { $0.receivedAtMs - sampleMs($0.sampleIndex) }
+            ?? reanchor(segmentId: segmentId, newestSampleIndex: newest.sampleIndex,
+                        receivedAtMs: receivedAtMs).offsetMs
         for frame in frames {
             pending.append(
                 Entry(
-                    timeMs: min(sampleMs(frame.sampleIndex) + anchor.offsetMs, receivedAtMs),
+                    timeMs: min(sampleMs(frame.sampleIndex) + offset, receivedAtMs),
                     segmentId: segmentId,
                     payload: frame.payload,
                     gapDurationMs: 0,
@@ -226,7 +242,7 @@ public actor LiveAudioMonitor {
     /// The anchor may creep by one part in this many of the time since it was set (3.3 %; the
     /// measured drift is about 1.7 %).
     static let driftAllowanceDivisor: Int64 = 30
-    /// Longer than the watch ever holds audio (five minutes) plus a slow drain.
+    /// Legacy arrival-time fallback only. A reported capture head has no lateness limit.
     static let maxLatenessMs: Int64 = 6 * 60_000
 
     /// Records a span with no received audio. `silence` = true marks voice-activity silence the
@@ -235,10 +251,8 @@ public actor LiveAudioMonitor {
     /// arrived but did not).
     ///
     /// - Parameter sampleIndex: where the missing audio begins in the stream's sample clock,
-    ///   when the watch said. Frames are drawn where they were received (this is a live view,
-    ///   and audio that arrives late is late), but a gap notice describes audio that should
-    ///   have arrived EARLIER — the watch reports loss at its trailing edge, after a catch-up
-    ///   burst has already delivered everything around it. Filling backward from the arrival
+    ///   when the watch said. The notice can arrive long after the gap, even before the
+    ///   first batch of audio in a burst. Filling backward from the arrival
     ///   time painted the notice over bars of real audio, and since a gap outranks a recorded
     ///   bar in a bucket, a recording that had lost nothing at all showed amber. With the sample
     ///   index the span lands on the audio it describes; without one it falls back to arrival.
@@ -246,19 +260,28 @@ public actor LiveAudioMonitor {
         receivedAtMs: Int64, approxDurationMs: Int64, silence: Bool = false,
         sampleIndex: UInt64? = nil
     ) {
-        let duration = min(max(approxDurationMs, barMs), windowMs)
+        onGap(receivedAtMs: receivedAtMs, approxDurationMs: approxDurationMs, silence: silence,
+              sampleIndex: sampleIndex, head: nil)
+    }
+
+    func onGap(
+        receivedAtMs: Int64, approxDurationMs: Int64, silence: Bool, sampleIndex: UInt64?,
+        head: CaptureHead?
+    ) {
+        let duration = max(approxDurationMs, barMs)
         var trailingEdgeMs = receivedAtMs
-        // On the same anchor as the frames, so a gap and the audio around it share one axis.
-        if let sampleIndex, let anchor = clockAnchor {
-            let startMs = sampleMs(sampleIndex) + anchor.offsetMs
-            trailingEdgeMs = min(receivedAtMs, startMs + duration)
+        // Date the END before clipping: the end of a long gap may be in this minute even
+        // when its first minute was hours ago.
+        let offset = head.map { $0.receivedAtMs - sampleMs($0.sampleIndex) } ?? clockAnchor?.offsetMs
+        if let sampleIndex, let offset {
+            trailingEdgeMs = min(receivedAtMs, sampleMs(sampleIndex) + offset + duration)
         }
         pending.append(
             Entry(
                 timeMs: trailingEdgeMs,
                 segmentId: nil,
                 payload: nil,
-                gapDurationMs: duration,
+                gapDurationMs: min(duration, windowMs),
                 silenceFill: silence
             )
         )
@@ -315,8 +338,8 @@ public actor LiveAudioMonitor {
     /// it suppresses voice-activity silence and only reports the skipped span when speech resumes
     /// — minutes or hours later. Until then the receive path delivers nothing, so without this the
     /// waveform simply stopped growing and the person watching saw a frozen picture. While the
-    /// stream is live, every bar-width with no audio in it is laid down as `suppressedSilence`:
-    /// known-quiet, drawn as a faint tick, and upgraded to a gap if the watch later reports that
+    /// stream is live, every bar-width with no audio in it is laid down as `inferredSilence`:
+    /// drawn as a faint tick, and upgraded to a gap if the watch later reports that
     /// the span was actually lost.
     public func setStreamLive(_ live: Bool) {
         guard live != streamLive else { return }
@@ -371,7 +394,7 @@ public actor LiveAudioMonitor {
                 while t < entry.timeMs {
                     let bucket = bucket(timeMs: t, segmentId: nil)
                     // Skipped silence reads as a quiet tick; only genuine gaps get amber.
-                    if entry.silenceFill { bucket.suppressed = true } else { bucket.hasGap = true }
+                    if entry.silenceFill { bucket.reportedQuiet = true } else { bucket.hasGap = true }
                     t += barMs
                 }
             }
@@ -389,10 +412,10 @@ public actor LiveAudioMonitor {
         publishBars()
     }
 
-    /// Lays `suppressedSilence` over every bar-width from the fill cursor up to NOW that no audio
+    /// Lays `inferredSilence` over every bar-width from the fill cursor up to NOW that no audio
     /// has landed in. Buckets, not display-time synthesis: a span we believed was quiet stays
     /// drawn as quiet after the link drops, and a gap record arriving later for the same span
-    /// still overrides it (`hasGap` outranks `suppressed` in `publishBars`).
+    /// still overrides it (`hasGap` outranks quiet in `publishBars`).
     private func extendLiveSilence() {
         guard streamLive else { return }
         let now = nowMs()
@@ -400,7 +423,7 @@ public actor LiveAudioMonitor {
         // whole afternoon of ticks nobody could have seen.
         var t = max(silenceFillCursorMs ?? now, now - windowMs)
         while t <= now {
-            bucket(timeMs: t, segmentId: nil).suppressed = true
+            _ = bucket(timeMs: t, segmentId: nil)
             t += barMs
         }
         silenceFillCursorMs = now
@@ -477,9 +500,9 @@ public actor LiveAudioMonitor {
             let state: WaveformBarState
             if accum.hasGap {
                 state = .gap
-            } else if accum.suppressed && accum.sampleCount == 0 {
+            } else if accum.sampleCount == 0 {
                 // Skipped silence, but only if no real audio also landed in this bucket.
-                state = .suppressedSilence
+                state = accum.reportedQuiet ? .suppressedSilence : .inferredSilence
             } else if rms < Self.silenceRMS {
                 state = .silence
             } else {

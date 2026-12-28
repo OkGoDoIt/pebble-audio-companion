@@ -12,7 +12,13 @@ struct WaveformBar: Equatable {
         /// — but drawn fainter and shorter, because it is quiet we INFER from a live link that
         /// sent nothing rather than quiet we decoded. Never amber: nothing was lost.
         case skipped
+        case pending(confirmed: Bool)
         case missing      // Tokens.missing, fixed marker height (no data — never hidden)
+    }
+
+    var pending: Bool {
+        if case .pending = state { return true }
+        return false
     }
 
     var amplitude: Double  // 0…1
@@ -34,6 +40,8 @@ struct WaveformView: View {
     /// whatever arrived last was painted against the right edge and called the present, so a
     /// stream that stopped left a motionless minute of green bars sitting under "Recording".
     let slots: [WaveformBar?]
+    var showLegend = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// The window is a FIXED number of slots, always the most recent minute, filling from the
     /// right. Slots keep the bar spacing stable instead of stretching a handful of early bars
@@ -61,8 +69,40 @@ struct WaveformView: View {
         return Array(repeating: nil, count: Self.slotCount - slots.count) + slots
     }
 
+    /// One continuous band per stretch. A real gap splits it even if only one slot wide.
+    private var waiting: [Range<Int>] {
+        var runs: [Range<Int>] = []
+        let bars = window
+        var i = 0
+        while i < bars.count {
+            guard bars[i]?.pending == true else { i += 1; continue }
+            let start = i
+            while i < bars.count && bars[i]?.pending == true { i += 1 }
+            runs.append(start..<i)
+        }
+        return runs
+    }
+
+    private var confirmed: Bool { slots.contains { $0?.state == .pending(confirmed: true) } }
+    private var shortLabel: String { confirmed ? Copy.Legend.onWatch : Copy.Legend.syncing }
+    private var useLegend: Bool {
+        typeSize.isAccessibilitySize || (waiting.map(\.count).max() ?? 0) < 25
+    }
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: 1) {
+        VStack(alignment: .leading, spacing: 10) {
+            waveform
+            if showLegend {
+                WaveformLegend(
+                    pending: !waiting.isEmpty && useLegend ? shortLabel : nil,
+                    hasGap: slots.contains { $0?.state == .missing })
+            }
+        }
+    }
+
+    private var waveform: some View {
+        let window = self.window
+        return HStack(alignment: .bottom, spacing: 1) {
             ForEach(window.indices, id: \.self) { index in
                 // Each slot flexes, so the row fits any width and never overflows its card.
                 Group {
@@ -82,6 +122,31 @@ struct WaveformView: View {
         }
         .frame(height: containerHeight, alignment: .bottom)
         .frame(maxWidth: .infinity)
+        .overlay(alignment: .bottomLeading) {
+            let runs = waiting
+            if !runs.isEmpty {
+                let longest = runs.max { $0.count < $1.count }
+                GeometryReader { proxy in
+                    let step = (proxy.size.width + 1) / CGFloat(Self.slotCount)
+                    ForEach(runs, id: \.lowerBound) { run in
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Tokens.tintFill10)
+                            .overlay {
+                                if run == longest && !useLegend {
+                                    Text(run.count == Self.slotCount && confirmed
+                                         ? Copy.Legend.recordedOnWatch : shortLabel)
+                                        .font(.system(.caption, weight: .medium))
+                                        .foregroundStyle(Tokens.capturedInk)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                }
+                            }
+                            .frame(width: max(1, step * CGFloat(run.count) - 1), height: 28)
+                            .offset(x: step * CGFloat(run.lowerBound), y: containerHeight - 28)
+                    }
+                }
+            }
+        }
         .clipped()
         // One element, never 80 — VoiceOver gets the spoken summary, not the bars (U10).
         .accessibilityElement(children: .ignore)
@@ -95,6 +160,7 @@ struct WaveformView: View {
         case .captured: Tokens.captured
         case .quiet: Tokens.quiet
         case .skipped: Tokens.quietSkipped
+        case .pending: .clear
         case .missing: Tokens.missing
         }
     }
@@ -103,6 +169,7 @@ struct WaveformView: View {
         switch bar.state {
         case .quiet: quietHeight
         case .skipped: skippedHeight
+        case .pending: 0
         case .missing: missingHeight
         case .transcribed, .captured:
             8 + CGFloat(min(max(bar.amplitude, 0), 1)) * (containerHeight - 8)
@@ -126,7 +193,9 @@ struct WaveformView: View {
             // Skipped silence is quiet, spoken as quiet: the visual distinction is about how
             // confident the drawing is, not about a fifth thing having happened.
             quietSec: seconds { $0 == .quiet || $0 == .skipped },
-            missingSec: seconds { $0 == .missing }
+            missingSec: seconds { $0 == .missing },
+            pendingSec: seconds { if case .pending = $0 { true } else { false } },
+            confirmed: confirmed
         )
     }
 }
@@ -137,6 +206,8 @@ struct WaveformView: View {
 /// item only on days containing a pause (Part 6.2).
 struct WaveformLegend: View {
     var showPaused: Bool = false
+    var pending: String?
+    var hasGap = false
 
     var body: some View {
         // Flows onto extra lines at large Dynamic Type sizes instead of truncating (M10).
@@ -144,7 +215,14 @@ struct WaveformLegend: View {
             item(Copy.Legend.transcribed, Tokens.tint)
             item(Copy.Legend.captured, Tokens.captured)
             item(Copy.Legend.quiet, Tokens.quiet)
-            item(Copy.Legend.missing, Tokens.missing)
+            if pending == nil || hasGap { item(Copy.Legend.missing, Tokens.missing) }
+            if let pending {
+                HStack(spacing: 5) {
+                    Capsule().fill(Tokens.captured).frame(width: 14, height: 5)
+                    Text(pending).font(AppFont.tagChip).foregroundStyle(Tokens.capturedInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if showPaused { pausedItem }
         }
         .accessibilityHidden(true)  // the waveform/strip carries the summary

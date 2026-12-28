@@ -150,7 +150,7 @@ struct TodayScreen: View {
         }
     }
 
-    /// The Recording card: dot · "Recording" · the capture switch; connected sub-line; 40-bar
+    /// The Recording card: dot · "Recording" · the capture switch; connected sub-line; 80-bar
     /// live minute; taxonomy legend.
     ///
     /// The switch replaces the "Pause" text link the artboard drew here. Three reasons, in the
@@ -181,8 +181,7 @@ struct TodayScreen: View {
                         .foregroundStyle(Tokens.meta)
                 }
                 if viewModel.showsLiveMinute {
-                    WaveformView(slots: viewModel.snapshot.liveMinute)
-                    WaveformLegend()
+                    WaveformView(slots: viewModel.snapshot.liveMinute, showLegend: true)
                 }
                 if let watches { OtherWatchesLines(watches: watches.others) }
             }

@@ -571,14 +571,36 @@ final class LiveTodayDataSource {
     /// arrived last. Audio that stops therefore drains leftwards out of the window instead of
     /// standing still against the right edge while the headline says "Recording".
     private func liveMinuteSlots() -> [WaveformBar?] {
-        let transcribed = transcribedThrough
+        let now = composition.clock.nowMs
+        let evidence = composition.runtime.streamEvidence.value
+        let streaming = composition.runtime.receiverState.value.isStreaming
+        return Self.minute(
+            bars: liveBars, transcribed: transcribedThrough, nowMs: now,
+            pendingFromMs: streaming ? evidence.pendingAudioFromMs(nowMs: now) : nil,
+            holdingFromMs: streaming && evidence.verdict(nowMs: now).isHeld
+                ? evidence.heldDelivery?.waitingSinceMs : nil)
+    }
+
+    /// A hold alone may be entirely skipped silence. Use neutral copy until the watch
+    /// reports unsent frames. Never paint over audio, reported quiet, or an explicit gap.
+    static func minute(
+        bars: [LiveAudio.WaveformBar], transcribed: [String: SampleRanges], nowMs: Int64,
+        pendingFromMs: Int64?, holdingFromMs: Int64?
+    ) -> [WaveformBar?] {
+        let count = WaveformView.slotCount
+        let step = WaveformView.windowMs / Int64(count)
+        let oldest = nowMs / step - Int64(count - 1)
         return WaveformWindow.slots(
-            bars: liveBars,
-            nowMs: composition.clock.nowMs,
-            slotCount: WaveformView.slotCount,
-            windowMs: WaveformView.windowMs
-        )
-        .map { slot in slot.map { WaveformBar(kit: $0, transcribedThrough: transcribed) } }
+            bars: bars, nowMs: nowMs, slotCount: count, windowMs: WaveformView.windowMs
+        ).enumerated().map { index, slot in
+            if let start = pendingFromMs ?? holdingFromMs,
+                oldest + Int64(index) >= start / step,
+                slot == nil || slot?.state == .inferredSilence
+            {
+                return WaveformBar(amplitude: 0, state: .pending(confirmed: pendingFromMs != nil))
+            }
+            return slot.map { WaveformBar(kit: $0, transcribedThrough: transcribed) }
+        }
     }
 
     /// Re-reads how far the live transcribers have consumed the open segment. Throttled to ~1 s:
@@ -1054,7 +1076,7 @@ extension WaveformBar {
         case .silence: state = .quiet
         // No audio, but a live link that chose not to send it: quiet, drawn fainter than quiet
         // we decoded, and never confused with the blank of a slot we know nothing about.
-        case .suppressedSilence: state = .skipped
+        case .suppressedSilence, .inferredSilence: state = .skipped
         case .gap: state = .missing
         }
         self.init(amplitude: Double(bar.amplitude), state: state)

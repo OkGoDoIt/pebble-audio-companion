@@ -10,6 +10,21 @@ import WireProtocol
 
     private static let streamId: UInt32 = 7
 
+    @Test func firstFramesAfterOpeningAreDatedByCaptureEvenAcrossALongHold() async throws {
+        let clock = ClockBox(1_781_000_000_000)
+        let store = SegmentStore(root: try makeTempRoot("tee-held"), nowMs: { clock.now })
+        let monitor = LiveAudioMonitor(decoder: nil, nowMs: { clock.now })
+        let sink = TeeSegmentSink(store: store, monitor: monitor, nowMs: { clock.now })
+        try await sink.openSegment(start: streamStart(), receivedAtMs: clock.now, provenance: nil)
+        try await sink.noteStreamTime(streamId: 7, sampleIndex: 900 * 16_000, wallMs: clock.now)
+        _ = try await sink.appendFrames(streamId: 7, frames: frames(firstSequence: 0, count: 1))
+        await monitor.processPending()
+        #expect(await monitor.bars.isEmpty)
+        _ = try await sink.appendFrames(streamId: 7, frames: frames(firstSequence: 44_000, count: 1))
+        await monitor.processPending()
+        #expect(await monitor.bars.map(\.timeMs) == [clock.now - 20_000])
+    }
+
     @Test func rotationEmitsLiveCloudCloseAndOpenBoundaries() async throws {
         let clock = ClockBox(1_000)
         let root = try makeTempRoot("tee-sink")

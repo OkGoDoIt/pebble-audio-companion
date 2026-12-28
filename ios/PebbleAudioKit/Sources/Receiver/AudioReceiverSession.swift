@@ -631,10 +631,20 @@ public actor AudioReceiverSession {
     /// Records that audio for the open stream just arrived. The ONLY refresher of the audio half
     /// of the evidence: control traffic (an ACK, an ERROR) proves the watch is talking to us, not
     /// that it is capturing, and conflating the two is what made a starved link read as Recording.
-    private func noteAudioArrived() {
+    private func noteAudioArrived(_ data: StreamData? = nil) {
         var evidence = streamEvidence.value
-        evidence.lastAudioAtMs = clock.nowMs
-        evidence.heldDelivery?.waitingSinceMs = clock.nowMs
+        let now = clock.nowMs
+        evidence.lastAudioAtMs = now
+        // STREAM_TIME is sent at capture head just before a burst, even on reconnect.
+        // Compare sample positions on the phone's clock so a slow watch clock cannot
+        // manufacture a backlog. Only a positive queue report starts this indication.
+        if let data, evidence.backlog != nil, let ctx = stream,
+            let time = latestStreamTime, time.streamId == data.streamId
+        {
+            let framesBehind = Int64(time.sequence) - Int64(data.firstSequence) - Int64(data.frameCount)
+            let through = streamTimeReceivedAtMs - framesBehind * Int64(ctx.start.frameDurationMs)
+            evidence.noteBacklog(fromMs: through, nowMs: now)
+        }
         streamEvidence.value = evidence
     }
 
@@ -2091,6 +2101,14 @@ public actor AudioReceiverSession {
             // A log line, and what it says about held delivery; never a reply. It is already
             // counted as inbound traffic by `consumeControl`.
             log(Self.watchStatsLine(stats))
+            if let report = stats.v1 {
+                var evidence = streamEvidence.value
+                let now = clock.nowMs
+                let waitingMs = Int64(report.spoolFramesUnsent) * Int64(stream?.start.frameDurationMs ?? 20)
+                let capturing = report.flags & WatchStats.flagCapturing != 0
+                evidence.noteBacklog(fromMs: capturing ? now - waitingMs : now, nowMs: now)
+                if evidence != streamEvidence.value { streamEvidence.value = evidence }
+            }
             noteWatchStatsForHold(stats)
         default:
             break
@@ -2297,6 +2315,7 @@ public actor AudioReceiverSession {
     private var lastBurstEndedAtMs: Int64?
     /// The open stream's latest STREAM_TIME, so a burst's first frame can be dated.
     private var latestStreamTime: StreamTime?
+    private var streamTimeReceivedAtMs: Int64 = 0
 
     /// A burst is over once the data channel has been quiet this long. At the watch's catch-up
     /// rate a burst arrives as one continuous run; a pause this long is the end of it.
@@ -2794,7 +2813,7 @@ public actor AudioReceiverSession {
                 noteOrphanData(data)
                 return
             }
-            noteAudioArrived()
+            noteAudioArrived(data)
             try await handleStreamData(data)
         case let gap as StreamGap:
             guard let ctx = stream, ctx.streamId == gap.streamId else {
@@ -2851,6 +2870,7 @@ public actor AudioReceiverSession {
                 let wallMs = Int64(exactly: time.wallMs)
             else { return }
             latestStreamTime = time
+            streamTimeReceivedAtMs = clock.nowMs
             if streamEvidence.value.heldDelivery != nil {
                 // A burst's first message, and with nothing held its only one: the watch is
                 // still there and on schedule.
@@ -2910,6 +2930,10 @@ public actor AudioReceiverSession {
             await seedResumedStream(
                 context, continuation: continuation, inPlace: continuingInPlace)
         }
+        if let previous = latestStreamTime, previous.streamId != start.streamId {
+            streamEvidence.value.backlog = nil
+        }
+        latestStreamTime = nil
         stream = context
         noteAudioArrived()
         setState(.streaming(streamId: start.streamId))

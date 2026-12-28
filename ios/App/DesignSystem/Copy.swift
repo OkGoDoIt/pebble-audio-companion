@@ -511,6 +511,9 @@ enum Copy {
 
     /// The four-state audio taxonomy legend (+ Paused, shown only on days containing a pause).
     enum Legend {
+        static let onWatch = "On watch"
+        static let recordedOnWatch = "Recorded on watch"
+        static let syncing = "Syncing"
         static let transcribed = "Transcribed"
         static let captured = "Captured"
         static let quiet = "Quiet"
@@ -1588,8 +1591,16 @@ enum Copy {
         }
 
         /// Live-minute summary, e.g. "42 seconds recorded, 10 seconds quiet, 8 seconds missing".
-        static func waveformSummary(recordedSec: Int, quietSec: Int, missingSec: Int) -> String {
-            var parts: [String] = ["\(recordedSec) seconds recorded"]
+        static func waveformSummary(
+            recordedSec: Int, quietSec: Int, missingSec: Int, pendingSec: Int = 0,
+            confirmed: Bool = false
+        ) -> String {
+            var parts: [String] = []
+            if recordedSec > 0 || pendingSec == 0 { parts.append("\(recordedSec) seconds recorded") }
+            if pendingSec > 0 {
+                let duration = pendingSec == 1 ? "1 second" : "\(pendingSec) seconds"
+                parts.append(confirmed ? "\(duration) recorded on watch, syncing" : "Syncing from watch")
+            }
             if quietSec > 0 { parts.append("\(quietSec) seconds quiet") }
             if missingSec > 0 { parts.append("\(missingSec) seconds missing") }
             return parts.joined(separator: ", ")

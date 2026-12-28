@@ -217,13 +217,35 @@ final class PreviewTodayData {
 
         return TodaySnapshot(
             status: status,
-            liveMinute: .sampleLiveMinute,
+            liveMinute: demoMinute,
             coverage: Self.coverage,
             recap: Self.recap,
             followUps: Array(followUps.prefix(3)),
             openFollowUpCount: followUps.filter { !$0.done }.count,
             conversations: conversations
         )
+    }
+
+    /// Synthetic catch-up snapshots for simulator review with -demo-data -demo.minute.
+    private var demoMinute: [WaveformBar?] {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let key = args.firstIndex(of: "-demo.minute"), key + 1 < args.count {
+            let mode = args[key + 1]
+            let n = ["opening": 0, "partial": 43, "gap": 48, "last": 69, "before": 0][mode] ?? 80
+            return (0..<80).map { i in
+                if i >= n {
+                    return mode == "before" ? WaveformBar(amplitude: 0, state: .skipped)
+                        : WaveformBar(amplitude: 0, state: .pending(confirmed: true))
+                }
+                if mode == "gap" && (15...17).contains(i) { return WaveformBar(amplitude: 0, state: .missing) }
+                if (30...34).contains(i) { return WaveformBar(amplitude: 0, state: .quiet) }
+                let level = 0.28 + 0.65 * abs(sin(Double(i) * 1.7 + 0.6))
+                return WaveformBar(amplitude: level, state: i < 27 ? .transcribed : .captured)
+            }
+        }
+        #endif
+        return .sampleLiveMinute
     }
 
     private func buildLive() -> LiveSnapshot {

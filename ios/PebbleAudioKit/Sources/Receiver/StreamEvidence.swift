@@ -42,6 +42,30 @@ public struct StreamEvidence: Sendable, Equatable {
     /// audio comes as it is captured. Between bursts nothing arrives at all, by design.
     public var heldDelivery: HeldDelivery?
 
+    /// Display only. The options ACK ends the hold BEFORE the queued audio arrives. The
+    /// watch's unsent count, then the sample clock of the stream being drained, tell Today
+    /// which tail is still outstanding. Neither can keep the recording verdict alive.
+    struct Backlog: Equatable, Sendable {
+        var fromMs: Int64
+        var observedAtMs: Int64
+    }
+    var backlog: Backlog?
+
+    mutating func noteBacklog(fromMs: Int64, nowMs: Int64) {
+        // Two display slots. Ordinary packet latency and sample clock drift should not
+        // flash an indicator as live audio arrives.
+        backlog = nowMs - fromMs >= 1_500 ? Backlog(fromMs: fromMs, observedAtMs: nowMs) : nil
+    }
+
+    /// Do not extend a last observation indefinitely into a quiet room or across a stalled link.
+    public func pendingAudioFromMs(nowMs: Int64) -> Int64? {
+        guard let backlog, nowMs >= backlog.observedAtMs,
+            nowMs - backlog.observedAtMs <= 10_000,
+            verdict(nowMs: nowMs).supportsRecording
+        else { return nil }
+        return backlog.fromMs
+    }
+
     /// The watch's held delivery, as the session last confirmed it.
     public struct HeldDelivery: Sendable, Equatable {
         /// The longest the watch may hold audio before sending it, in seconds.
