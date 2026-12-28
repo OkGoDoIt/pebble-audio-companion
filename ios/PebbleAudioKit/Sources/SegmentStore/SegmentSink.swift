@@ -194,11 +194,21 @@ public struct ReceiverResumeState: Sendable, Equatable, Codable {
     /// Highest contiguous sequence persisted, or nil when nothing was persisted.
     public let lastContiguousSequence: UInt32?
     public let lastSampleIndex: UInt64
+    /// Set once this watch was put away: from this sequence on it records only because it
+    /// connected, and nobody wants that. Everything below is wanted.
+    public let unusedFromSequence: UInt32?
+    /// Since when that is so, in the phone's time.
+    public let unusedSinceMs: Int64?
 
-    public init(lastStreamId: UInt32, lastContiguousSequence: UInt32?, lastSampleIndex: UInt64) {
+    public init(
+        lastStreamId: UInt32, lastContiguousSequence: UInt32?, lastSampleIndex: UInt64,
+        unusedFromSequence: UInt32? = nil, unusedSinceMs: Int64? = nil
+    ) {
         self.lastStreamId = lastStreamId
         self.lastContiguousSequence = lastContiguousSequence
         self.lastSampleIndex = lastSampleIndex
+        self.unusedFromSequence = unusedFromSequence
+        self.unusedSinceMs = unusedSinceMs
     }
 }
 

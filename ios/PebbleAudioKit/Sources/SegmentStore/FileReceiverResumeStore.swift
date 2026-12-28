@@ -9,11 +9,13 @@ private struct ResumeStateJson {
     var lastStreamId: UInt32
     var lastContiguousSequence: UInt32?
     var lastSampleIndex: UInt64
+    var unusedFromSequence: UInt32?
+    var unusedSinceMs: Int64?
 }
 
 extension ResumeStateJson: Codable {
     private enum CodingKeys: String, CodingKey {
-        case lastStreamId, lastContiguousSequence, lastSampleIndex
+        case lastStreamId, lastContiguousSequence, lastSampleIndex, unusedFromSequence, unusedSinceMs
     }
 
     init(from decoder: Decoder) throws {
@@ -21,6 +23,8 @@ extension ResumeStateJson: Codable {
         lastStreamId = try c.decode(UInt32.self, forKey: .lastStreamId)
         lastContiguousSequence = try c.decodeIfPresent(UInt32.self, forKey: .lastContiguousSequence)
         lastSampleIndex = try c.decodeIfPresent(UInt64.self, forKey: .lastSampleIndex) ?? 0
+        unusedFromSequence = try c.decodeIfPresent(UInt32.self, forKey: .unusedFromSequence)
+        unusedSinceMs = try c.decodeIfPresent(Int64.self, forKey: .unusedSinceMs)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -28,6 +32,8 @@ extension ResumeStateJson: Codable {
         try c.encode(lastStreamId, forKey: .lastStreamId)
         try c.encodeIfPresent(lastContiguousSequence, forKey: .lastContiguousSequence)
         if lastSampleIndex != 0 { try c.encode(lastSampleIndex, forKey: .lastSampleIndex) }
+        try c.encodeIfPresent(unusedFromSequence, forKey: .unusedFromSequence)
+        try c.encodeIfPresent(unusedSinceMs, forKey: .unusedSinceMs)
     }
 }
 
@@ -56,7 +62,9 @@ public final class FileReceiverResumeStore: ReceiverResumeStore, Sendable {
         let payload = ResumeStateJson(
             lastStreamId: state.lastStreamId,
             lastContiguousSequence: state.lastContiguousSequence,
-            lastSampleIndex: state.lastSampleIndex
+            lastSampleIndex: state.lastSampleIndex,
+            unusedFromSequence: state.unusedFromSequence,
+            unusedSinceMs: state.unusedSinceMs
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
         guard (try? data.write(to: tmpPath)) != nil else { return }
@@ -71,7 +79,9 @@ public final class FileReceiverResumeStore: ReceiverResumeStore, Sendable {
         return ReceiverResumeState(
             lastStreamId: parsed.lastStreamId,
             lastContiguousSequence: parsed.lastContiguousSequence,
-            lastSampleIndex: parsed.lastSampleIndex
+            lastSampleIndex: parsed.lastSampleIndex,
+            unusedFromSequence: parsed.unusedFromSequence,
+            unusedSinceMs: parsed.unusedSinceMs
         )
     }
 

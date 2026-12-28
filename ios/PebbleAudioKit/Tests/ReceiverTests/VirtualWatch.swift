@@ -50,11 +50,14 @@ final class VirtualWatch {
     let number: UInt8
     private(set) var state = State()
     /// Its firmware can record both microphones, and says so.
-    var recordsBothMicrophones: Bool {
+    var recordsBothMicrophones: Bool { can(ProtocolConstants.capabilitySecondMic) }
+    /// Its firmware can say whether anyone touched it.
+    var tellsWhenUsed: Bool { can(ProtocolConstants.capabilityPresence) }
+    private func can(_ capability: UInt32) -> Bool {
         guard case .decoded(let message) = AudioCompanionProtocol.decodeInfo(link.infoBytes),
             let info = message as? InfoSnapshot
         else { return false }
-        return info.watchCapabilities & ProtocolConstants.capabilitySecondMic != 0
+        return info.watchCapabilities & capability != 0
     }
     /// Whether Quiet Time is on for the phone's sake.
     private(set) var phoneFocus = false

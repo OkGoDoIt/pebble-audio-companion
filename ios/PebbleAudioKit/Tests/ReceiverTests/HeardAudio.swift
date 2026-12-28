@@ -54,12 +54,19 @@ struct HeardAudio {
 
     /// Everything the watches heard is stored once, in its own watch's recording, at the right
     /// time. A watch that is recording may have its newest two seconds still on their way.
-    func expectAll(from watches: [VirtualWatch], sourceLocation: SourceLocation = #_sourceLocation) {
+    ///
+    /// What a watch recorded while it was not in use (`unused`, its frames by number) may be missing.
+    func expectAll(
+        from watches: [VirtualWatch], unused: [UInt8: Set<UInt32>] = [:],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
         for watch in watches {
             let have = numbers(of: watch.number)
             let onTheWay: UInt32 = watch.state.microphoneOn ? 100 : 0
             let due = watch.state.captured > onTheWay ? watch.state.captured - onTheWay : 0
-            let missing = (0..<due).filter { !have.contains($0) }
+            let missing = (0..<due).filter {
+                !have.contains($0) && unused[watch.number]?.contains($0) != true
+            }
             #expect(
                 missing.isEmpty,
                 "watch \(watch.number): \(missing.count) of \(due) frames not stored, from \(missing.first ?? 0)",

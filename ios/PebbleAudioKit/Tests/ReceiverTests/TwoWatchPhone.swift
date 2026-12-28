@@ -54,6 +54,17 @@ final class FakeWatch: @unchecked Sendable {
     /// Its microphone cannot be on for this reason, whatever is asked of it. What it still holds
     /// it sends all the same.
     var keptFromRecording: ServiceState?
+    /// The firmware answers RECEIVER_OPTIONS with its clock.
+    var tellsTheTimeWhenAsked = false {
+        didSet {
+            link.infoBytes = FakeAudioGattLink.defaultInfo(
+                watchCapabilities: tellsTheTimeWhenAsked ? ProtocolConstants.capabilityReceiverOptions : 0
+            ).encode()
+        }
+    }
+    /// What it sends as soon as its microphone comes on with the next connection, when nobody can
+    /// have told it to stop yet.
+    var beforeItIsPaused: (() -> Void)?
     /// How many of the next pauses it never hears.
     var missedPauses = 0
     private var isPaused = false
@@ -62,6 +73,9 @@ final class FakeWatch: @unchecked Sendable {
     /// policy leaves the stream as it is, and recording goes on in it with a gap.
     private var isAnnounced = false
     private var stoppedAtMs: Int64?
+    /// What it sent and was not told that it may forget, with where each ends. It sends that again
+    /// on the next connection.
+    private var unacknowledged: [(end: UInt32, bytes: [UInt8])] = []
     private let nowMs: @Sendable () -> Int64
     private var taken = 0
     private var nextSequence: UInt32 = 0
@@ -78,9 +92,17 @@ final class FakeWatch: @unchecked Sendable {
     }
 
     /// It has a stream already, and this is the next frame of it.
-    func isMidStream(at sequence: UInt32) {
+    func isMidStream(at sequence: UInt32, stream: UInt32? = nil) {
+        streamId = stream ?? streamId
         hasStream = true
         nextSequence = sequence
+        unacknowledged = []
+    }
+
+    /// It is this watch, met again after the app was started again.
+    func isMidStream(at sequence: UInt32, of same: FakeWatch) {
+        tellsTheTimeWhenAsked = same.tellsTheTimeWhenAsked
+        isMidStream(at: sequence, stream: same.streamId)
     }
 
     func comesIntoReach() {
@@ -173,9 +195,13 @@ final class FakeWatch: @unchecked Sendable {
                 isPaused = false
                 acknowledge(resume.requestToken)
                 record()
-            case let request as Checkpoint: acknowledge(request.requestToken)
+            case let request as Checkpoint:
+                acknowledge(request.requestToken)
+                unacknowledged.removeAll { $0.end <= request.highestContiguousSequencePersisted &+ 1 }
             case let request as ReceiverHealth: acknowledge(request.requestToken)
-            case let request as ReceiverOptions: acknowledge(request.requestToken)
+            case let request as ReceiverOptions:
+                acknowledge(request.requestToken)
+                if hasStream, tellsTheTimeWhenAsked { tellsTheTime() }
             case let request as EnableRequest: acknowledge(request.requestToken)
             case let request as PresenceRequest:
                 acknowledge(request.requestToken)
@@ -201,7 +227,12 @@ final class FakeWatch: @unchecked Sendable {
         if verdict != .pendingUserConsent { pendingAuth = nil }
         link.pushControl(AuthResult(
             requestToken: token, statusRaw: verdict.rawValue, grantedProtoVersion: 1))
-        if verdict == .ok { record() }
+        guard verdict == .ok else { return }
+        record()
+        if isRecording, let work = beforeItIsPaused {
+            beforeItIsPaused = nil
+            work()
+        }
     }
 
     private func acknowledge(_ token: Int) {
@@ -221,34 +252,60 @@ final class FakeWatch: @unchecked Sendable {
             flags: hasStream ? ProtocolConstants.streamStartFlagResume : 0))
         hasStream = true
         isAnnounced = true
+        for sent in unacknowledged { link.pushDataBytes(sent.bytes) }
+    }
+
+    private func send(_ bytes: [UInt8]) {
+        unacknowledged.append((nextSequence, bytes))
+        link.pushDataBytes(bytes)
     }
 
     /// Sends this many frames, whether or not its microphone is on.
-    func sends(_ count: Int) {
-        if isRecording, let stopped = stoppedAtMs {
+    /// - Parameter afterPause: whether the first of them ends the last pause.
+    func sends(_ count: Int, afterPause: Bool = true) {
+        if isRecording, afterPause, let stopped = stoppedAtMs {
             // The first frame after a pause says how long it was.
             let missing = UInt32((nowMs() - stopped) / 20)
-            link.pushData(StreamGap(
+            let pause = StreamGap(
                 streamId: streamId, firstMissingSequence: nextSequence, missingFrameCount: missing,
                 firstMissingSampleIndex: UInt64(nextSequence) * 320,
-                reasonRaw: GapReason.userDisabled.rawValue, watchDropCounter: 0))
+                reasonRaw: GapReason.userDisabled.rawValue, watchDropCounter: 0)
             nextSequence += missing
+            send(pause.encode())
             stoppedAtMs = nil
         }
         for offset in stride(from: 0, to: count, by: 32) {
             let batch = min(32, count - offset)
-            link.pushData(StreamData(
+            let data = StreamData(
                 streamId: streamId, firstSequence: nextSequence,
                 firstSampleIndex: UInt64(nextSequence) * 320, flags: 0,
-                frames: (0..<batch).map { _ in [UInt8](repeating: 0x21, count: 12) }))
+                frames: (0..<batch).map { _ in [UInt8](repeating: 0x21, count: 12) })
             nextSequence += UInt32(batch)
+            send(data.encode())
         }
     }
 
+    /// Says how long it was paused after this much audio, which it has not sent yet: the firmware
+    /// sends its gaps ahead of older audio.
+    func tellsOfAPause(after held: UInt32, frames: UInt32) {
+        let first = nextSequence + held
+        link.pushData(StreamGap(
+            streamId: streamId, firstMissingSequence: first, missingFrameCount: frames,
+            firstMissingSampleIndex: UInt64(first) * 320, reasonRaw: GapReason.userDisabled.rawValue,
+            watchDropCounter: 0))
+    }
+
+    /// Up to where the phone has said that the watch may forget.
+    var forgetsBelow: UInt32? {
+        requests.compactMap { ($0 as? Checkpoint)?.highestContiguousSequencePersisted }.max()
+    }
+
     /// Says how its capture clock stands on its own clock, which agrees with the phone's.
-    func tellsTheTime() {
+    /// - Parameter ahead: how many frames it holds that it has not sent yet.
+    func tellsTheTime(ahead: UInt32 = 0) {
+        let next = nextSequence + ahead
         link.pushData(StreamTime(
-            streamId: streamId, sequence: nextSequence, sampleIndex: UInt64(nextSequence) * 320,
+            streamId: streamId, sequence: next, sampleIndex: UInt64(next) * 320,
             wallMs: UInt64(nowMs()), flags: 0))
     }
 
@@ -264,6 +321,7 @@ final class FakeWatch: @unchecked Sendable {
         hasStream = false
         isAnnounced = false
         stoppedAtMs = nil
+        unacknowledged = []
     }
 
     func count<Message>(of _: Message.Type) -> Int { requests.filter { $0 is Message }.count }
@@ -396,6 +454,11 @@ final class TwoWatchPhone: @unchecked Sendable {
     /// How each recording of this watch ended, oldest first; nil for one that is still open.
     func endings(_ id: WatchID) async -> [String?] {
         await recordings(id).map { $0.closeReason?.kind }
+    }
+
+    func stored(in recording: SegmentMeta?) async -> Int {
+        guard let recording else { return 0 }
+        return await store.readFrames(recording.segmentId).count
     }
 
     func stored(_ id: WatchID) async -> Int {

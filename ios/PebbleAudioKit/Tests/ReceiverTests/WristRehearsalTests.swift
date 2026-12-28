@@ -46,7 +46,7 @@ struct WristRehearsalTests {
     private func finish(_ r: SwapRehearsalTests.Rehearsal, from: Int64) async throws {
         try await r.pass(20_000)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 

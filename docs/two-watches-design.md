@@ -76,6 +76,16 @@ For a few minutes while it is not clear which one is worn, both record. Both row
 because both are. The one in use stays first, and "Since" changes only once the other has taken over.
 A watch that is not in use says "Charging" on its charger.
 
+**A watch that is not in use leaves no recordings.** It turns its microphone on whenever it connects,
+before the phone can tell it that it is not in use. The phone keeps that apart and lets it go once it is
+clear that the watch stays unused. Everything from before it was put away is still brought over, however
+long that takes. When it is put on instead, what it heard since it connected is the start of the new
+recording.
+
+If the connection is gone before the watch heard it, the watch records by itself until the next one. That
+is let go too when the watch says nobody touched it. When somebody did, or its firmware cannot say, more
+than two minutes of it is kept: it may have been worn.
+
 ## The screens
 
 Images are 375 points wide, light. Dark and 430 are beside them in

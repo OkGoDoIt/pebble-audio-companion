@@ -387,7 +387,9 @@ public actor AudioReceiverSession {
 
     /// Asks the watch to resume capture after `requestPause`. True when acknowledged.
     public func requestResume() async -> Bool {
-        await sendControlAwaitAck { token in
+        // From here on it records because it was asked to.
+        if !isParked() { await noteWanted() }
+        return await sendControlAwaitAck { token in
             ResumeRequest(requestToken: token).encode()
         }
     }
@@ -1117,6 +1119,34 @@ public actor AudioReceiverSession {
     /// The stream of a watch whose recording was closed because another watch is in use. To the
     /// watch it never ended: what it sends next goes on where it stopped, unannounced.
     private var setAside: StreamStart?
+    /// What the watch sent for the stream set aside that nobody wants, until it is clear that it
+    /// stays that way. Nothing of it is stored or acknowledged, so the watch still has it too.
+    private var waiting: [DataMessage] = []
+    private var waitingFrames = 0
+    /// Where the unwanted began when it came. Being asked to record does not change that.
+    private var waitingFrom: UInt32 = 0
+    private var lastWaitingAtMs: Int64 = 0
+    /// From where on what the watch records is unwanted, and in which stream.
+    ///
+    /// A watch turns its microphone on whenever it connects, before anyone can tell it that it is
+    /// not in use. The first time it is paused, its clock says where its stream ends: all it still
+    /// holds from before is below that, and all it records later is only from having connected. It
+    /// is kept across connections and launches, and gone once the watch is asked to record.
+    private var unusedFrom: (streamId: UInt32, sequence: UInt32, sinceMs: Int64)?
+    /// Whether anyone touched the watch between being put away and this connection, or nil when it
+    /// has not said, or cannot. It keeps looking while it is out of reach.
+    private var wasUsed: Bool?
+    /// Where the stream set aside stands on the watch, sent or not.
+    private var lastClock: StreamTime?
+    /// The resume state as it was last saved or loaded.
+    private var resumeState: ReceiverResumeState?
+    /// The watch was asked for its clock because the pause was acknowledged without it.
+    private var askedWhereItEnds = false
+    /// A watch that lost its connection before it could be paused goes on recording by itself. More
+    /// than this much audio, and it is kept, unless the watch says that nobody touched it.
+    private static let waitingMaxFrames = 2 * 60 * 50
+    /// A pause at least this long in what waits separates one connection's from the next one's.
+    private static let waitingVisitGapFrames: UInt32 = 60 * 50
     /// That recording being closed, or the next one opened. What the watch sends waits for it.
     private var streamChange: Task<Void, Error>?
 
@@ -1125,6 +1155,7 @@ public actor AudioReceiverSession {
     public func park() async {
         guard authorized, isParked() else { return }
         parkAskedAtMs = clock.nowMs
+        askedWhereItEnds = false
         // Never the person's own pause: that one ends the stream, and what two minutes did not
         // send is dropped with it. This one keeps the stream and everything still in it.
         parkAcknowledged = await requestPause(reasonRaw: PauseReason.policy.rawValue)
@@ -1136,13 +1167,18 @@ public actor AudioReceiverSession {
     private func parkIfDue() async {
         let now = clock.nowMs
         guard now - parkAskedAtMs >= Self.parkRetryMs else { return }
-        let lastAudio = streamEvidence.value.lastAudioAtMs ?? 0
+        let lastAudio = max(streamEvidence.value.lastAudioAtMs ?? 0, lastWaitingAtMs)
         let cutShort = lastAudio - parkAskedAtMs >= Self.parkFlushLimitMs
             && now - lastAudio >= Self.parkRetryMs
         if !parkAcknowledged || cutShort {
             await park()
         } else if now - max(lastAudio, parkAskedAtMs) >= Self.parkDoneMs {
-            await setStreamAside()
+            if setAside == nil { await setStreamAside() } else { await settleWaiting() }
+        } else if !askedWhereItEnds, let id = stream?.streamId ?? setAside?.streamId,
+            unusedFrom?.streamId != id
+        {
+            askedWhereItEnds = true
+            await updateDeliveryHold(force: true) // answered with its clock
         }
     }
 
@@ -1151,19 +1187,28 @@ public actor AudioReceiverSession {
     private func setStreamAside() async {
         guard let context = stream, context.checkpointedSinceLastChange, streamChange == nil
         else { return }
+        do { try await setAside(context) } catch {
+            log("closing the recording of a watch not in use failed: \(error)")
+        }
+    }
+
+    private func setAside(_ context: StreamContext) async throws {
         let change = Task {
             defer { streamChange = nil }
             setAside = context.start
+            dropWaiting()
             try await closeOpenSegment(.handedOver)
         }
         streamChange = change
-        // Nothing records here any more, so nothing may vouch for a recording.
+        noteNothingRecords()
+        try await change.value
+    }
+
+    /// Nothing records here any more, so nothing may vouch for a recording.
+    private func noteNothingRecords() {
         streamEvidence.value = .none
         publishHeldDelivery()
         setState(.authorized)
-        do { try await change.value } catch {
-            log("closing the recording of a watch not in use failed: \(error)")
-        }
     }
 
     /// Opens the recording that goes on with the stream set aside, as if the watch had announced
@@ -1174,11 +1219,242 @@ public actor AudioReceiverSession {
         guard let start = setAside, stream == nil else { return }
         let change = Task {
             defer { streamChange = nil }
+            let held = await newestVisit(of: waiting, in: start.streamId)
             setAside = nil
+            dropWaiting()
             try await beginStream(start.resumed)
+            for message in held { try await record(message) }
         }
         streamChange = change
         try await change.value
+    }
+
+    // --- what a watch not in use records by connecting ----------------------------------------
+
+    private func dropWaiting() {
+        waiting = []
+        waitingFrames = 0
+    }
+
+    /// The watch is to record: whatever it sends from here on is wanted.
+    private func noteWanted() async {
+        guard unusedFrom != nil else { return }
+        unusedFrom = nil
+        guard let saved = resumeState, saved.unusedFromSequence != nil else { return }
+        await saveResumeState(
+            saved.lastStreamId, sequence: saved.lastContiguousSequence, sample: saved.lastSampleIndex)
+    }
+
+    private func noteUnused(from sequence: UInt32, of streamId: UInt32) async {
+        unusedFrom = (streamId, sequence, clock.nowMs)
+        // Not how far an open recording has got: that is claimed only once it is closed.
+        let saved = resumeState.flatMap { $0.lastStreamId == streamId ? $0 : nil }
+        await saveResumeState(
+            streamId, sequence: saved?.lastContiguousSequence, sample: saved?.lastSampleIndex ?? 0)
+    }
+
+    private func saveResumeState(_ streamId: UInt32, sequence: UInt32?, sample: UInt64) async {
+        let state = ReceiverResumeState(
+            lastStreamId: streamId, lastContiguousSequence: sequence, lastSampleIndex: sample,
+            unusedFromSequence: unusedFrom?.streamId == streamId ? unusedFrom?.sequence : nil,
+            unusedSinceMs: unusedFrom?.streamId == streamId ? unusedFrom?.sinceMs : nil)
+        resumeState = state
+        await resumeStore.save(state)
+    }
+
+    /// The first sequence of this stream that is neither stored nor let go.
+    private func nextUnsettled(in streamId: UInt32) -> UInt32 {
+        guard let saved = resumeState, saved.lastStreamId == streamId else { return 0 }
+        return saved.lastContiguousSequence.map { $0 &+ 1 } ?? 0
+    }
+
+    /// Whether this is something the watch held from when it was last to record. What is stored
+    /// already does not count: the watch sends again whatever it never saw acknowledged.
+    private func isWanted(_ message: DataMessage) -> Bool {
+        guard let span = message.span, let unused = unusedFrom, unused.streamId == span.streamId
+        else { return true }
+        guard span.first < unused.sequence else { return false }
+        return span.first == span.end || span.end > nextUnsettled(in: span.streamId)
+    }
+
+    /// Puts what a watch not in use announces or sends where it belongs. Returns false when it is
+    /// for the open recording, or for none that is known here.
+    private func keepsWaiting(_ message: DataMessage) async throws -> Bool {
+        if isParked() {
+            switch message {
+            case let start as StreamStart where stream?.streamId != start.streamId:
+                if start.flags & ProtocolConstants.streamStartFlagResume == 0 {
+                    // It began on this connection, so none of it is from before.
+                    await noteUnused(from: 0, of: start.streamId)
+                }
+                guard unusedFrom?.streamId == start.streamId else { break }
+                if stream != nil {
+                    try await closeOpenSegment(.superseded)
+                    noteNothingRecords()
+                }
+                setAside = start
+                dropWaiting()
+                reportOrphanEpisode(announced: start.streamId)
+                let early = orphanGaps.removeValue(forKey: start.streamId) ?? []
+                orphanGaps.removeAll()
+                for gap in early where try await !keepsWaiting(gap) { try await record(gap) }
+                return true
+            case let time as StreamTime where parkAcknowledged && unusedFrom?.streamId != time.streamId
+                && (stream?.streamId ?? setAside?.streamId) == time.streamId:
+                await noteUnused(from: time.sequence, of: time.streamId)
+            case is StreamData, is StreamGap:
+                // The recording has all there was from before, and this is from after.
+                if let context = stream, message.span?.streamId == context.streamId,
+                    let unused = unusedFrom, unused.streamId == context.streamId,
+                    context.baseInitialized, context.contiguousNext >= unused.sequence,
+                    !isWanted(message)
+                {
+                    try await setAside(context)
+                }
+            default: break
+            }
+        }
+        guard let start = setAside else { return false }
+        switch message {
+        case is StreamData, is StreamGap:
+            guard message.span?.streamId == start.streamId else { return false }
+            if isParked(), !isWanted(message) {
+                waiting.append(message)
+                waitingFrom = unusedFrom?.sequence ?? 0
+                lastWaitingAtMs = clock.nowMs
+                waitingFrames += (message as? StreamData)?.frameCount ?? 0
+                if waitingFrames > Self.waitingMaxFrames {
+                    switch wasUsed {
+                    case false: await letGoOfWaiting()
+                    case nil where watchTellsPresence && waitingFrames < 10 * Self.waitingMaxFrames:
+                        break // it is being asked
+                    default: try await keepWaiting()
+                    }
+                }
+                return true
+            }
+            try await takeUpStream()
+            return false
+        case let stop as StreamStop where stop.streamId == start.streamId:
+            setAside = nil
+            dropWaiting()
+            return false
+        case let time as StreamTime where time.streamId == start.streamId:
+            lastClock = time
+            // Kept for the recording that goes on with it.
+            if let wallMs = Int64(exactly: time.wallMs) {
+                try await sink.noteStreamTime(
+                    streamId: time.streamId, sampleIndex: time.sampleIndex, wallMs: wallMs)
+            }
+            return false
+        default: return false
+        }
+    }
+
+    /// What waited, without what is left of earlier connections: a recording that began with a
+    /// second of this morning's would last from then to now.
+    ///
+    /// The watch sends its gaps ahead of older audio, so this goes by sequence. Older audio that is
+    /// not all here may be long, and is only left out when nobody touched the watch.
+    private func newestVisit(of messages: [DataMessage], in streamId: UInt32) async -> [DataMessage] {
+        let next = nextUnsettled(in: streamId)
+        guard next >= waitingFrom,
+            let pause = messages.filter({
+                ($0 as? StreamGap)?.missingFrameCount ?? 0 >= Self.waitingVisitGapFrames
+            }).compactMap(\.span).max(by: { $0.first < $1.first }), pause.end > next
+        else { return messages }
+        guard Self.isAllHere(messages, from: next, to: pause.first) || wasUsed == false else { return messages }
+        await saveResumeState(streamId, sequence: pause.end &- 1, sample: pause.endSample)
+        return messages.filter { ($0.span?.first ?? .max) >= pause.end }
+    }
+
+    /// Whether these messages account for everything from one sequence to another. The watch's gaps
+    /// come ahead of its older audio, so having the last of it does not mean having all of it.
+    private static func isAllHere(
+        _ messages: [DataMessage], from first: UInt32, to end: UInt32
+    ) -> Bool {
+        messages.compactMap(\.span).sorted { $0.first < $1.first }
+            .reduce(first) { $1.first <= $0 ? max($0, $1.end) : $0 } >= end
+    }
+
+    /// The first answer on a connection is about the time before it. What moves the watch later is
+    /// someone picking it up now.
+    private func noteWhetherUsed(_ said: WatchPresence) {
+        guard wasUsed == nil, said.inMotion != nil, let unused = unusedFrom else { return }
+        let ages = [said.secondsSinceMotion, said.secondsSinceButton, said.secondsSincePowerChange]
+        wasUsed = ages.compactMap { $0 }.contains {
+            clock.nowMs - Int64($0) * 1_000 > unused.sinceMs
+        }
+    }
+
+    /// Someone may have worn it: what waits is a recording like any other.
+    private func keepWaiting() async throws {
+        log("a watch not in use recorded for minutes by itself; keeping that")
+        await noteWanted()
+        try await takeUpStream()
+    }
+
+    /// The watch is still not in use, and has sent everything.
+    private func settleWaiting() async {
+        if waitingFrames > Self.waitingMaxFrames, wasUsed != false {
+            do { try await keepWaiting() } catch {
+                log("going on with the watch's stream failed: \(error)")
+            }
+            return
+        }
+        // A link can stall for this long with more to come.
+        guard let next = setAside.map({ nextUnsettled(in: $0.streamId) }),
+            let end = waiting.compactMap(\.span?.end).max(),
+            wasUsed == false || Self.isAllHere(waiting, from: next, to: end)
+        else { return }
+        // What it records from here on is newer than whatever has moved it so far.
+        unusedFrom?.sinceMs = clock.nowMs
+        await letGoOfWaiting()
+    }
+
+    /// Nobody wants what waits. It is acknowledged like stored audio, or the watch would send it
+    /// again on every connection.
+    private func letGoOfWaiting() async {
+        guard let start = setAside, streamChange == nil, !waiting.isEmpty else { return }
+        guard let unused = unusedFrom, unused.streamId == start.streamId,
+            nextUnsettled(in: start.streamId) >= unused.sequence,
+            var last = waiting.compactMap(\.span).max(by: { $0.end < $1.end })
+        else {
+            // Something from before is missing between what is stored and this. Said as it always is,
+            // by the recording that goes on with it.
+            do { try await takeUpStream() } catch {
+                log("going on with the watch's stream failed: \(error)")
+            }
+            return
+        }
+        guard let token = takeToken() else { return }
+        let frames = waitingFrames
+        dropWaiting()
+        // When nobody touched the watch, it need not send the rest of it either.
+        if wasUsed == false, let clock = lastClock, clock.streamId == start.streamId,
+            clock.sequence > last.end
+        {
+            last.end = clock.sequence
+            last.endSample = clock.sampleIndex
+        }
+        // Before the watch may forget it, or what follows would look like a hole.
+        if last.end > nextUnsettled(in: start.streamId) {
+            await saveResumeState(start.streamId, sequence: last.end &- 1, sample: last.endSample)
+        }
+        if frames > 0 { log("let go of \(frames) frame(s) recorded while not in use") }
+        do {
+            try await link.writeControl(
+                Checkpoint(
+                    requestToken: token, streamId: start.streamId,
+                    highestContiguousSequencePersisted: nextUnsettled(in: start.streamId) &- 1,
+                    persistedSampleIndex: resumeState?.lastSampleIndex ?? last.endSample,
+                    receiverFlags: policy.receiverFlags(), freeStorageHintKb: policy.freeStorageHintKb()
+                ).encode())
+            noteOutboundControl()
+        } catch {
+            // The watch sends it again on the next connection, and it is let go then.
+            if inFlightToken == token { inFlightToken = nil }
+        }
     }
 
     /// Sequence/contiguity tracker for the open stream.
@@ -1594,6 +1870,11 @@ public actor AudioReceiverSession {
             break // diagnostics only; auth decides whether we can proceed
         }
 
+        resumeState = await resumeStore.load()
+        unusedFrom = resumeState.flatMap { saved in
+            saved.unusedFromSequence.map { (saved.lastStreamId, $0, saved.unusedSinceMs ?? 0) }
+        }
+
         lastInboundMs = clock.nowMs
         lastOutboundControlMs = clock.nowMs
         let controlStream = link.controlNotifications
@@ -1797,6 +2078,7 @@ public actor AudioReceiverSession {
         case let clip as DualMicState:
             dualMicHandler?(.state(clip))
         case let said as WatchPresence:
+            noteWhetherUsed(said)
             presenceHandler?(.said(said, atMs: clock.nowMs))
         case let mark as MomentMark:
             let moment = markedMoment(mark)
@@ -2497,20 +2779,11 @@ public actor AudioReceiverSession {
         trackBurst(message)
         await noteCapturedBy()
         if let streamChange { _ = await streamChange.result }
-        if let start = setAside {
-            switch message {
-            case let data as StreamData where data.streamId == start.streamId: try await takeUpStream()
-            case let gap as StreamGap where gap.streamId == start.streamId: try await takeUpStream()
-            case let stop as StreamStop where stop.streamId == start.streamId: setAside = nil
-            case let time as StreamTime where time.streamId == start.streamId:
-                // Kept for the recording that goes on with it.
-                if let wallMs = Int64(exactly: time.wallMs) {
-                    try await sink.noteStreamTime(
-                        streamId: time.streamId, sampleIndex: time.sampleIndex, wallMs: wallMs)
-                }
-            default: break
-            }
-        }
+        guard try await !keepsWaiting(message) else { return }
+        try await record(message)
+    }
+
+    private func record(_ message: DataMessage) async throws {
         switch message {
         case let start as StreamStart: try await beginStream(start)
         case let data as StreamData:
@@ -2607,6 +2880,8 @@ public actor AudioReceiverSession {
     /// A stream begins, or goes on after the connection was lost.
     private func beginStream(_ start: StreamStart) async throws {
         setAside = nil
+        dropWaiting()
+        if !isParked() { await noteWanted() }
         // A RESUME re-announcement of the stream we are already receiving (the watch
         // re-attaching after a transport blip the link layer never surfaced) must not
         // supersede the open segment: the sink continues it in place. Anything else —
@@ -2985,18 +3260,19 @@ public actor AudioReceiverSession {
         stream = nil
         await noteCapturedBy()
         try await sink.closeSegment(reason: reason)
-        await resumeStore.save(
-            ReceiverResumeState(
-                lastStreamId: ctx.streamId,
-                lastContiguousSequence: ctx.contiguousNext > 0 ? ctx.contiguousNext &- 1 : nil,
-                lastSampleIndex: ctx.contiguousSampleIndex
-            )
-        )
+        await saveResumeState(
+            ctx.streamId, sequence: ctx.contiguousNext > 0 ? ctx.contiguousNext &- 1 : nil,
+            sample: ctx.contiguousSampleIndex)
     }
 
     /// Connection teardown: close any open segment as interrupted and reset per-link state.
     private func onLinkDown() async {
-        try? await closeOpenSegment(.interrupted)
+        // Of a watch not in use that has sent all there was from before, nothing more is to come.
+        let isComplete = isParked() && stream.map { open in
+            unusedFrom?.streamId == open.streamId && open.baseInitialized
+                && open.contiguousNext >= unusedFrom?.sequence ?? .max
+        } ?? false
+        try? await closeOpenSegment(isComplete ? .handedOver : .interrupted)
         authorized = false
         dataTask = nil
         // The watch's options return to zero with the link; so does the hold.
@@ -3006,6 +3282,9 @@ public actor AudioReceiverSession {
         lastPolicyResumeAtMs = nil
         parkAcknowledged = false
         setAside = nil
+        dropWaiting()
+        wasUsed = nil
+        lastClock = nil
         inFlightToken = nil
         inFlightSinceMs = 0
         lastOutboundControlMs = 0
@@ -3140,5 +3419,25 @@ extension StreamStart {
             channels: channels, frameSamples: frameSamples, sampleRateHz: sampleRateHz,
             bitRateBps: bitRateBps, frameDurationMs: frameDurationMs, startTimeMs: startTimeMs,
             startMonotonicMs: startMonotonicMs, flags: flags | ProtocolConstants.streamStartFlagResume)
+    }
+}
+
+extension DataMessage {
+    /// The frames of the recording this is about, for audio and for a gap in it.
+    fileprivate var span: (streamId: UInt32, first: UInt32, end: UInt32, endSample: UInt64)? {
+        switch self {
+        case let data as StreamData:
+            let count = UInt32(data.frameCount)
+            return (
+                data.streamId, data.firstSequence, data.firstSequence &+ count,
+                data.firstSampleIndex &+ UInt64(count) &* UInt64(ProtocolConstants.defaultFrameSamples))
+        case let gap as StreamGap:
+            return (
+                gap.streamId, gap.firstMissingSequence,
+                gap.firstMissingSequence &+ gap.missingFrameCount,
+                gap.firstMissingSampleIndex
+                    &+ UInt64(gap.missingFrameCount) &* UInt64(ProtocolConstants.defaultFrameSamples))
+        default: return nil
+        }
     }
 }

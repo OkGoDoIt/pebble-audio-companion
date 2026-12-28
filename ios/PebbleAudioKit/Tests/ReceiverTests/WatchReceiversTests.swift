@@ -89,17 +89,23 @@ import WireProtocol
         let phone = try TwoWatchPhone()
         await phone.wearsTheFirst()
         let second = phone.watch(w2)
+        second.goesOutOfReach()
+        second.isMidStream(at: 500, stream: 0x777)
+        await phone.pass(1_000)
+        second.comesIntoReach()
+        await phone.pass(3_000)
+        let asked = second.count(of: PauseRequest.self)
         // It goes on sending what it held for as long as the firmware lets a pause wait.
         for _ in 0..<60 {
             second.sends(32)
             await phone.pass(2_000, step: 500)
         }
-        #expect(second.count(of: PauseRequest.self) == 1)
+        #expect(second.count(of: PauseRequest.self) == asked)
         await phone.pass(8_000)
-        #expect(second.count(of: PauseRequest.self) == 2, "the rest is still on the watch")
+        #expect(second.count(of: PauseRequest.self) == asked + 1, "the rest is still on the watch")
         second.sends(16)
         await phone.pass(60_000, step: 1_000)
-        #expect(second.count(of: PauseRequest.self) == 2, "it had time to send all of that")
+        #expect(second.count(of: PauseRequest.self) == asked + 1, "it had time to send all of that")
         #expect(await phone.stored(w2) == 60 * 32 + 16)
     }
 
@@ -269,6 +275,204 @@ import WireProtocol
         await phone.pass(20_000, step: 1_000)
         #expect(await phone.recordings(w2).isEmpty)
         #expect(await phone.endings(.first) == [nil])
+    }
+
+    /// Within reach for a moment: its microphone comes on with the connection, and this much is
+    /// recorded before it hears that it is not in use.
+    private func passesBy(_ phone: TwoWatchPhone, _ id: WatchID, records frames: Int, staysMs: Int64 = 20_000) async {
+        let watch = phone.watch(id)
+        watch.beforeItIsPaused = { watch.sends(frames) }
+        watch.comesIntoReach()
+        await phone.pass(100)
+        #expect(watch.beforeItIsPaused == nil, "it never turned its microphone on")
+        await phone.pass(staysMs, step: 500)
+        watch.goesOutOfReach()
+        await phone.pass(1_000)
+    }
+
+    /// The first was worn until the second was put on, and has been put away since.
+    private func wearsTheSecond(_ phone: TwoWatchPhone) async {
+        for id in [WatchID.first, w2] where !phone.watch(id).tellsTheTimeWhenAsked {
+            phone.watch(id).tellsTheTimeWhenAsked = true
+        }
+        await phone.wearsTheFirst()
+        await phone.watches.record(from: w2)
+        await phone.pass(1_000)
+        phone.watch(w2).sends(8)
+        await phone.pass(20_000, step: 500)
+        phone.watch(.first).goesOutOfReach()
+        await phone.pass(1_000)
+    }
+
+    @Test("a watch not in use at the edge of reach leaves no recordings, however often it connects")
+    func edgeOfReach() async throws {
+        let phone = try TwoWatchPhone()
+        await wearsTheSecond(phone)
+        #expect(phone.registry.active.value.id == w2)
+        #expect(await phone.recordings(.first).count == 1)
+        for visit in 1...8 {
+            await phone.pass(11 * 60_000, step: 5_000)
+            // Some connections do not last until it is clear that nothing more is to come.
+            await passesBy(phone, .first, records: visit * 2, staysMs: visit.isMultiple(of: 3) ? 3_000 : 20_000)
+        }
+        #expect(await phone.recordings(.first).count == 1)
+        #expect(await phone.stored(.first) == 8)
+
+        // Worn again, it records from then on, and nothing in between is called lost.
+        phone.watch(.first).comesIntoReach()
+        await phone.pass(2_000)
+        let worn = phone.clock.nowMs
+        await phone.watches.record(from: .first)
+        await phone.pass(1_000)
+        phone.watch(.first).sends(50)
+        await phone.pass(2_000)
+        #expect(phone.registry.active.value.id == .first)
+        let recordings = await phone.recordings(.first)
+        #expect(recordings.count == 2)
+        #expect(await phone.stored(in: recordings.last) == 50)
+        #expect(recordings.last.map { $0.receivedAtMs >= worn } == true)
+        #expect(recordings.allSatisfy { $0.gaps.allSatisfy { $0.origin != GapMeta.originSequenceSkip } })
+    }
+
+    @Test("a watch that was never worn leaves no recording by connecting")
+    func neverWorn() async throws {
+        let phone = try TwoWatchPhone()
+        await phone.wearsTheFirst()
+        phone.watch(w2).goesOutOfReach()
+        for _ in 0..<3 {
+            await phone.pass(60_000, step: 5_000)
+            await passesBy(phone, w2, records: 6)
+        }
+        #expect(await phone.recordings(w2).isEmpty)
+    }
+
+    @Test("what a watch still held from before the change arrives, over as many connections as it takes")
+    func heldFromBefore() async throws {
+        let phone = try TwoWatchPhone()
+        for id in [WatchID.first, w2] { phone.watch(id).tellsTheTimeWhenAsked = true }
+        await phone.wearsTheFirst()
+        let first = phone.watch(.first)
+        first.goesOutOfReach()
+        await phone.watches.record(from: w2)
+        await phone.pass(1_000)
+        phone.watch(w2).sends(8)
+        await phone.pass(15 * 60_000, step: 5_000)
+        // It comes back with ten seconds of its own, and is gone before all of it is here.
+        first.comesIntoReach()
+        await phone.pass(100)
+        first.sends(300)
+        first.tellsTheTime(ahead: 200)
+        await phone.pass(1_000)
+        first.goesOutOfReach()
+        await phone.pass(15 * 60_000, step: 5_000)
+        first.comesIntoReach()
+        await phone.pass(100)
+        first.sends(200, afterPause: false)
+        first.sends(4, afterPause: true)
+        await phone.pass(20_000, step: 500)
+        #expect(await phone.stored(.first) == 8 + 300 + 200)
+        first.goesOutOfReach()
+        await phone.pass(60_000, step: 5_000)
+        await passesBy(phone, .first, records: 6)
+        #expect(await phone.stored(.first) == 8 + 300 + 200)
+    }
+
+    @Test("a watch that recorded by itself for minutes may have been worn: that is kept")
+    func recordedByItself() async throws {
+        let phone = try TwoWatchPhone()
+        await wearsTheSecond(phone)
+        let first = phone.watch(.first)
+        let before = await phone.stored(.first)
+        first.beforeItIsPaused = { first.sends(3 * 60 * 50) }
+        first.comesIntoReach()
+        await phone.pass(20_000, step: 500)
+        #expect(await phone.stored(.first) == before + 3 * 60 * 50)
+        // And that does not change what comes after.
+        let recordings = await phone.recordings(.first).count
+        first.goesOutOfReach()
+        await phone.pass(11 * 60_000, step: 5_000)
+        await passesBy(phone, .first, records: 6)
+        #expect(await phone.recordings(.first).count == recordings)
+    }
+
+    @Test("unless it can say that nobody touched it", arguments: [false, true])
+    func recordedByItselfUntouched(isTouched: Bool) async throws {
+        let phone = try TwoWatchPhone()
+        for id in [WatchID.first, w2] {
+            phone.watch(id).tellsTheTimeWhenAsked = true
+            phone.links.link(id).infoBytes = FakeAudioGattLink.defaultInfo(
+                watchCapabilities: ProtocolConstants.capabilityPresence
+                    | ProtocolConstants.capabilityReceiverOptions).encode()
+        }
+        await wearsTheSecond(phone)
+        let first = phone.watch(.first)
+        let before = await phone.stored(.first)
+        await phone.pass(5 * 60_000, step: 5_000)
+        if isTouched { first.isPressed() }
+        await phone.pass(5 * 60_000, step: 5_000)
+        first.beforeItIsPaused = {
+            for _ in 0..<3 { first.sends(60 * 50) }
+        }
+        first.comesIntoReach()
+        await phone.pass(20_000, step: 500)
+        #expect(await phone.stored(.first) == before + (isTouched ? 3 * 60 * 50 : 0))
+    }
+
+    @Test("a stalled link does not make a watch forget what it has not sent")
+    func stalledWithABacklog() async throws {
+        let phone = try TwoWatchPhone()
+        await wearsTheSecond(phone)
+        await phone.pass(11 * 60_000, step: 5_000)
+        let first = phone.watch(.first)
+        let before = first.forgetsBelow
+        first.beforeItIsPaused = {
+            first.sends(10)
+            first.tellsOfAPause(after: 30_000, frames: 4_000)
+        }
+        first.comesIntoReach()
+        await phone.pass(30_000, step: 500)
+        #expect(first.forgetsBelow == before)
+    }
+
+    @Test("a watch put on as it comes back records what it heard from the start")
+    func putOnAsItComesBack() async throws {
+        let phone = try TwoWatchPhone()
+        await wearsTheSecond(phone)
+        await phone.pass(11 * 60_000, step: 5_000)
+        await passesBy(phone, .first, records: 4, staysMs: 3_000)
+        await phone.pass(11 * 60_000, step: 5_000)
+        let first = phone.watch(.first)
+        // It never heard that anyone has the four of the time before, so it sends them again.
+        first.beforeItIsPaused = { first.sends(10) }
+        first.comesIntoReach()
+        await phone.pass(2_000)
+        await phone.watches.record(from: .first)
+        await phone.pass(1_000)
+        first.sends(20)
+        await phone.pass(2_000)
+        let recordings = await phone.recordings(.first)
+        #expect(recordings.count == 2)
+        #expect(await phone.stored(in: recordings.last) == 30, "and not the four of the time before")
+    }
+
+    @Test("the app started again still knows what is not wanted")
+    func edgeOfReachAfterARelaunch() async throws {
+        let store: @Sendable (URL, WatchID) -> any ReceiverResumeStore = {
+            FileReceiverResumeStore(root: $0, watch: $1)
+        }
+        let before = try TwoWatchPhone(resumeStore: store)
+        await wearsTheSecond(before)
+        await before.watches.stop()
+        await before.pass(1_000)
+        let after = try TwoWatchPhone(
+            relaunching: before.defaults, root: before.root, resumeStore: store,
+            startingAtMs: before.clock.nowMs + 60_000)
+        await after.watches.start()
+        let first = after.watch(.first)
+        first.isMidStream(at: 5_000, of: before.watch(.first))
+        await passesBy(after, .first, records: 6)
+        #expect(await after.recordings(.first).count == 1)
+        #expect(await after.stored(.first) == 8)
     }
 
     @Test("a person's own pause still ends the recording as theirs", arguments: [1, 2])

@@ -20,6 +20,8 @@ struct SwapRehearsalTests {
         var both: [VirtualWatch] { [one, two] }
         var now: Int64 { phone.clock.nowMs }
         private var answered: [UInt8: Int] = [:]
+        /// What each watch recorded while it was in reach and not in use, by number.
+        private(set) var unused: [UInt8: Set<UInt32>] = [:]
 
         /// Both watches in reach and set up, the first recording and the second parked.
         init() async throws {
@@ -29,6 +31,7 @@ struct SwapRehearsalTests {
             two = try VirtualWatch(number: 2, link: phone.links.link(w2), clockMs: start)
             await phone.watches.start()
             for watch in both { try watch.comesIntoReach() }
+            unused[2] = Set(0..<two.state.captured)
             try await pass(6_000)
             try #require(one.state.microphoneOn, "the first is not recording: \(one.log.suffix(5))")
             try #require(!two.state.microphoneOn, "the second is not parked: \(two.log.suffix(5))")
@@ -40,6 +43,16 @@ struct SwapRehearsalTests {
             var left = ms
             while left > 0 {
                 let now = min(step, left)
+                let parked = both.filter(isParked)
+                let captured = both.map(\.state.captured)
+                defer {
+                    for (watch, before) in zip(both, captured)
+                    where before < watch.state.captured && isParked(watch)
+                        && parked.contains(where: { $0 === watch })
+                    {
+                        unused[watch.number, default: []].formUnion(before..<watch.state.captured)
+                    }
+                }
                 for watch in both {
                     try watch.takeWrites()
                     if watch.wantsNewLink {
@@ -56,6 +69,10 @@ struct SwapRehearsalTests {
                 await phone.clock.advance(by: now)
                 left -= now
             }
+        }
+
+        private func isParked(_ watch: VirtualWatch) -> Bool {
+            watch.linked && phone.watches.receiver(watch === one ? .first : w2)?.role.value == .parked
         }
 
         /// Passes time until this holds. Returns how long it took.
@@ -105,7 +122,7 @@ struct SwapRehearsalTests {
         try await r.pass(atMost: 15_000) { r.one.state.microphoneOn && !r.two.state.microphoneOn }
         try await r.pass(60_000)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         audio.expectBothMicrophones(from: r.both)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
@@ -124,7 +141,7 @@ struct SwapRehearsalTests {
         try await r.pass(60_000)
         #expect(r.now > changedAt)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         audio.expectBothMicrophones(from: r.both)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
@@ -145,7 +162,7 @@ struct SwapRehearsalTests {
         try await r.pass(30_000)
         #expect(r.inUse == Self.w2)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 
@@ -165,7 +182,7 @@ struct SwapRehearsalTests {
         try await r.pass(8 * 60_000, step: 1_000)
         #expect(r.two.state.microphoneOn)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 
@@ -206,9 +223,45 @@ struct SwapRehearsalTests {
         let stub = r.two.state.captured - before
         #expect(stub <= 150, "it recorded \(stub * 20) ms before it was parked again")
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         // But for the frame it takes the watch in use to start again with both microphones.
         #expect((audio.lostMs[1] ?? 0) <= 20)
+    }
+
+    @Test("a watch put away at the edge of reach leaves no recordings, and is itself again once worn")
+    func edgeOfReach() async throws {
+        let r = try await Rehearsal()
+        try await r.pass(30_000)
+        await r.phone.watches.record(from: Self.w2)
+        try await r.pass(atMost: 15_000) { !r.one.state.microphoneOn && r.two.state.microphoneOn }
+        try await r.pass(20_000)
+        let before = await r.phone.recordings(.first).map(\.frameCount)
+        let capturedBefore = r.one.state.captured
+        for visit in 0..<8 {
+            try r.one.goesOutOfReach()
+            try await r.pass(11 * 60_000, step: 5_000)
+            try r.one.comesIntoReach()
+            // Some connections are gone again before the app has said a word, and then it records
+            // until the next one. A watch that cannot say that nobody touched it would have that kept.
+            try await r.pass([20_000, r.one.tellsWhenUsed ? 1_000 : 3_000, 40_000, 6_000][visit % 4])
+        }
+        #expect(r.one.state.captured > capturedBefore, "nothing was tried")
+        #expect(await r.phone.recordings(.first).map(\.frameCount) == before)
+
+        try await r.pass(2_000)
+        let from = r.now
+        var unused = r.unused
+        unused[1, default: []].formUnion(capturedBefore..<r.one.state.captured)
+        await r.phone.watches.record(from: .first)
+        try await r.pass(atMost: 15_000) { r.one.state.microphoneOn && !r.two.state.microphoneOn }
+        try await r.pass(60_000)
+        #expect(await r.phone.recordings(.first).count == before.count + 1)
+        let audio = await r.audio()
+        audio.expectAll(from: r.both, unused: unused)
+        r.expectNoHole(audio, from: from, to: r.now - 2_500)
+        // From when it was last heard until it was chosen, the other one recorded.
+        #expect((audio.lostMs[1] ?? 0) <= 9_000)
+        #expect(await r.phone.recordings(.first).last.map { r.now - $0.receivedAtMs <= 75_000 } == true)
     }
 
     @Test("a change of mind before the new watch has begun leaves the first one recording")
@@ -226,7 +279,7 @@ struct SwapRehearsalTests {
         #expect(r.one.state.microphoneOn)
         #expect(!r.two.state.microphoneOn)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 
@@ -243,7 +296,7 @@ struct SwapRehearsalTests {
         for watch in r.both { try watch.say("A 500") }
         try await r.pass(30_000)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: spokeAt, to: r.now - 2_500)
     }
 
@@ -269,7 +322,7 @@ struct SwapRehearsalTests {
         }
         try await r.pass(60_000)
         let audio = await r.audio()
-        audio.expectAll(from: r.both)
+        audio.expectAll(from: r.both, unused: r.unused)
         r.expectNoHole(audio, from: from, to: r.now - 2_500)
     }
 }
