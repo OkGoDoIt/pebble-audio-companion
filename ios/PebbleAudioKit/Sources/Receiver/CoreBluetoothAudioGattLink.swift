@@ -196,8 +196,8 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         Int64(ProcessInfo.processInfo.systemUptime * 1000)
     }
 
-    /// Current backoff delay; doubles per failure, reset on Ready and on any explicit user action.
-    private var retryDelayMs: Int64 = CoreBluetoothAudioGattLink.retryBaseDelayMs
+    /// Starts over on Ready and on any explicit user action.
+    private var reconnectWait = ReconnectWait()
 
     /// Made by `WatchCentral.link(for:)`, which outlives it.
     init(central: WatchCentral, watch: WatchID) {
@@ -720,7 +720,15 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     }
 
     public func setIdle(_ isIdle: Bool) {
-        onDelegateQueue { [self] in connectingFloor.setIdle(isIdle) }
+        onDelegateQueue { [self] in
+            let comesIntoUse = reconnectWait.isIdle && !isIdle
+            reconnectWait.isIdle = isIdle
+            connectingFloor.setIdle(isIdle)
+            // Not kept waiting for what is left of the wait of a watch that was not in use.
+            guard comesIntoUse else { return }
+            cancelScheduledRetry()
+            reconnect("in use now")
+        }
     }
 
     /// Reached the fully-subscribed, usable link. Cancels the watchdog and resets retry counters.
@@ -739,7 +747,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
 
     private func cancelScheduledRetry() {
         retryGeneration += 1
-        retryDelayMs = Self.retryBaseDelayMs
+        reconnectWait.startOver()
     }
 
     /// Schedules another connect attempt with exponential backoff.
@@ -753,29 +761,30 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     ///
     /// Honest about its limit: a `DispatchQueue` timer does not fire while iOS has the process
     /// suspended. This recovers an app that is alive (foreground, or awake on a Bluetooth wake);
-    /// the suspension-proof half is the outstanding pending connect in `didDisconnectPeripheral`.
-    private func scheduleReconnect(after failure: ConnectFailureKind) {
+    /// the suspension-proof half is an outstanding pending connect, so `ReconnectWait` keeps the
+    /// wait short enough to get to one.
+    private func scheduleReconnect(after failure: ConnectFailureKind, connected: Bool) {
         guard wantConnected, !awaitingUserRecovery, Self.isRetryable(failure) else { return }
         retryGeneration += 1
         let generation = retryGeneration
-        let delay = retryDelayMs
-        retryDelayMs = min(retryDelayMs * 2, Self.retryMaxDelayMs)
+        let delay = reconnectWait.next(connected: connected)
         log("scheduling automatic reconnect in \(delay)ms")
         delegateQueue.asyncAfter(deadline: .now() + .milliseconds(Int(delay))) { [weak self] in
-            guard let self else { return }
-            guard generation == self.retryGeneration,
-                  self.wantConnected,
-                  !self.awaitingUserRecovery,
-                  self.connectionState.value == .disconnected,
-                  let manager = self.centralManager,
-                  manager.state == .poweredOn
-            else { return }
-            self.connectAttempts = 0
-            // Automatic: no give-up watchdog, so a retry that pends is left pending rather than
-            // being torn down and counted towards another dead end.
-            self.enterConnecting("scheduled reconnect", automatic: true)
-            self.connectWhenPoweredOn(manager)
+            guard let self, generation == self.retryGeneration else { return }
+            self.reconnect("scheduled reconnect")
         }
+    }
+
+    /// Asks for a watch that is disconnected and wanted.
+    private func reconnect(_ reason: String) {
+        guard wantConnected, !awaitingUserRecovery, connectionState.value == .disconnected,
+              let manager = centralManager, manager.state == .poweredOn
+        else { return }
+        connectAttempts = 0
+        // Automatic: no give-up watchdog, so a retry that pends is left pending rather than
+        // being torn down and counted towards another dead end.
+        enterConnecting(reason, automatic: true)
+        connectWhenPoweredOn(manager)
     }
 
     /// Bluetooth-off/unauthorized/unavailable have their own recovery signal (`didUpdateState`),
@@ -845,7 +854,8 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
             log("giving up after \(connectAttempts) attempts")
             failAndReset(
                 .watchUnreachable,
-                "Couldn't reach your Pebble. Make sure it's nearby, then try again."
+                "Couldn't reach your Pebble. Make sure it's nearby, then try again.",
+                connected: false
             )
             return
         }
@@ -855,11 +865,13 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         }
     }
 
-    private func failAndReset(_ kind: ConnectFailureKind, _ detail: String?) {
-        failAndReset(ConnectFailure(kind: kind, detail: detail))
+    private func failAndReset(
+        _ kind: ConnectFailureKind, _ detail: String?, connected: Bool = true
+    ) {
+        failAndReset(ConnectFailure(kind: kind, detail: detail), connected: connected)
     }
 
-    private func failAndReset(_ failure: ConnectFailure) {
+    private func failAndReset(_ failure: ConnectFailure, connected: Bool = true) {
         connectGeneration += 1 // invalidate any pending watchdog
         hasPendingConnect = false
         let message = failure.detail ?? "connection failed"
@@ -880,7 +892,7 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
         if awaitingUserRecovery {
             scheduleStaleCacheRetry()
         } else {
-            scheduleReconnect(after: failure.kind)
+            scheduleReconnect(after: failure.kind, connected: connected)
         }
     }
 
@@ -1026,13 +1038,6 @@ public final class CoreBluetoothAudioGattLink: NSObject, AudioGattLink, @uncheck
     /// still calls connected can leave an operation outstanding for the life of the process.
     private static let operationTimeoutMs: Int64 = 10_000
 
-    /// First automatic-retry delay after a recoverable failure; doubles up to `retryMaxDelayMs`.
-    private static let retryBaseDelayMs: Int64 = 2_000
-
-    /// Backoff ceiling. Two minutes keeps a watch that comes back into range while the app is
-    /// awake picked up quickly, without a hot retry loop when it is genuinely gone.
-    private static let retryMaxDelayMs: Int64 = 120_000
-
     /// How long a `.linkRejected` latch holds before trying once more. See
     /// `scheduleStaleCacheRetry` — long enough not to spin the radio on handles that cannot work,
     /// short enough that a firmware flash does not cost the user their whole day.
@@ -1171,7 +1176,7 @@ extension CoreBluetoothAudioGattLink {
     func failedToConnect(_ peripheral: CBPeripheral, error: Error?) {
         hasPendingConnect = false
         log("didFailToConnectPeripheral error=\(describeError(error))")
-        failAndReset(classifyFailure(error, fallback: .watchUnreachable))
+        failAndReset(classifyFailure(error, fallback: .watchUnreachable), connected: false)
     }
 
     func disconnected(_ peripheral: CBPeripheral, error: Error?) {
