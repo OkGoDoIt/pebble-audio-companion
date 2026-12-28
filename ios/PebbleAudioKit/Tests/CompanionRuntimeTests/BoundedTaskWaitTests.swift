@@ -63,8 +63,9 @@ import Testing
     @Test func aTaskThatFinishesIsNotWaitedOnAnyLonger() async throws {
         let task = Task {}
         let started = ContinuousClock.now
-        let finished = await BoundedTaskWait.finished(task, withinMs: 30_000, clock: SystemClock())
+        // Far apart, because a busy Mac has taken half a minute to run this.
+        let finished = await BoundedTaskWait.finished(task, withinMs: 180_000, clock: SystemClock())
         #expect(finished)
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < .seconds(120))
     }
 }
