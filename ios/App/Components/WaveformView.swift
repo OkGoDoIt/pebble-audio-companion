@@ -69,31 +69,24 @@ struct WaveformView: View {
     }
 
     var body: some View {
+        let window = self.window
+        let transfer = WaveformTransfer(window)
         VStack(alignment: .leading, spacing: 10) {
-            waveform
+            waveform(window, transfer: transfer)
             if showLegend {
-                // Finishing a transfer must not make an orange "Missing" label appear.
-                WaveformLegend(showMissing: slots.contains { $0?.state == .missing })
+                WaveformLegend(
+                    showMissing: window.contains { $0?.state == .missing },
+                    transferLabel: transfer.label)
             }
         }
     }
 
-    private var waveform: some View {
-        let window = self.window
-        // The accent follows the oldest outstanding slot, including when newer sound is
-        // already drawn at the right. No independent animation or synthetic amplitude.
-        let next = window.firstIndex { $0?.pending == true }
-        return HStack(alignment: .bottom, spacing: 1) {
+    private func waveform(_ window: [WaveformBar?], transfer: WaveformTransfer) -> some View {
+        HStack(alignment: .bottom, spacing: 1) {
             ForEach(window.indices, id: \.self) { index in
                 // Each slot flexes, so the row fits any width and never overflows its card.
                 Group {
-                    if window[index]?.pending == true {
-                        let leading = index == next
-                        Circle()
-                            .fill(leading ? Tokens.tint : Tokens.tintBorder)
-                            .frame(width: leading ? 4 : 2.5, height: leading ? 4 : 2.5)
-                            .frame(width: barWidth, height: containerHeight)
-                    } else if let bar = window[index] {
+                    if let bar = window[index] {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(color(for: bar.state))
                             .frame(width: barWidth, height: height(for: bar))
@@ -109,11 +102,17 @@ struct WaveformView: View {
         }
         .frame(height: containerHeight, alignment: .bottom)
         .frame(maxWidth: .infinity)
+        .overlay {
+            if !transfer.ranges.isEmpty {
+                GlideArrows(ranges: transfer.ranges)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipped()
         // One element, never 80 — VoiceOver gets the spoken summary, not the bars (U10).
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Copy.A11y.waveformLabel)
-        .accessibilityValue(accessibilitySummary)
+        .accessibilityValue(accessibilitySummary(window, transfer: transfer))
     }
 
     private func color(for state: WaveformBar.State) -> Color {
@@ -141,7 +140,7 @@ struct WaveformView: View {
     /// "42 seconds recorded, 10 seconds quiet, 8 seconds missing" — read off the SLOTS, which
     /// are the row that is actually drawn. Each slot is one window divided by the slot count, so
     /// the spoken summary shrinks as the window drains rather than describing bars nobody sees.
-    private var accessibilitySummary: String {
+    private func accessibilitySummary(_ window: [WaveformBar?], transfer: WaveformTransfer) -> String {
         let drawn = window.compactMap { $0 }
         guard !drawn.isEmpty else {
             return Copy.A11y.waveformSummary(recordedSec: 0, quietSec: 0, missingSec: 0)
@@ -157,25 +156,114 @@ struct WaveformView: View {
             quietSec: seconds { $0 == .quiet || $0 == .skipped },
             missingSec: seconds { $0 == .missing },
             pendingSec: seconds { if case .pending = $0 { true } else { false } },
-            confirmed: drawn.contains { $0.state == .pending(confirmed: true) }
+            confirmed: transfer.confirmed
         )
+    }
+}
+
+/// A single source for the overlay and its temporary key. A hold or a local decoder
+/// backlog alone doesn't establish that the watch still has all these frames.
+struct WaveformTransfer {
+    private(set) var ranges: [Range<Int>] = []
+    private(set) var confirmed = false
+
+    init(_ window: [WaveformBar?]) {
+        var index = window.startIndex
+        while index < window.endIndex {
+            guard window[index]?.pending == true else { index += 1; continue }
+            let start = index
+            repeat { index += 1 } while index < window.endIndex && window[index]?.pending == true
+            ranges.append(start..<index)
+        }
+        confirmed = !ranges.isEmpty && !window.contains { $0?.state == .pending(confirmed: false) }
+    }
+
+    var label: String? {
+        guard !ranges.isEmpty else { return nil }
+        return confirmed ? Copy.Legend.onWatch : Copy.Legend.syncing
+    }
+}
+
+/// Only the arrows redraw during motion. The receiver owns the start and end of
+/// each range, so an animation can never advance the amount of audio received.
+private struct GlideArrows: View {
+    let ranges: [Range<Int>]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.colorScheme) private var scheme
+    @State private var visible = false
+
+    var body: some View {
+        let paused = reduceMotion || scene != .active || !visible
+        let tint = scheme == .dark ? Tokens.tintOnDark : Tokens.tint
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { tick in
+            let phase = paused ? 0.38 : (tick.date.timeIntervalSinceReferenceDate / 1.04)
+                .truncatingRemainder(dividingBy: 1)
+            Canvas { context, size in
+                let step = size.width / CGFloat(WaveformView.slotCount)
+                for range in ranges {
+                    let end = CGFloat(range.upperBound) * step
+                    let width = CGFloat(range.count) * step
+                    guard width > 0 else { continue }
+                    func arrow(at x: CGFloat, height: CGFloat, stroke: CGFloat, opacity: Double) {
+                        let dx = height * 0.245
+                        let mid = size.height / 2
+                        var path = Path()
+                        path.move(to: CGPoint(x: x - dx, y: mid - height / 2))
+                        path.addLine(to: CGPoint(x: x + dx, y: mid))
+                        path.addLine(to: CGPoint(x: x - dx, y: mid + height / 2))
+                        context.stroke(path, with: .color(tint.opacity(opacity)),
+                                       style: StrokeStyle(lineWidth: stroke, lineCap: .round, lineJoin: .round))
+                    }
+
+                    // Once only a few slots remain, keep one chevron within them.
+                    if width < 28 {
+                        let shift = min(1.6, max(0, (width - 10) / 5)) * sin(2 * .pi * phase)
+                        arrow(at: end - width / 2 + shift, height: min(10, width),
+                              stroke: min(2.1, width * 0.38), opacity: 0.8)
+                        continue
+                    }
+                    // Anchor the pattern at the right edge. As the left fills in, the
+                    // remaining chevrons keep their phase and fade at both boundaries.
+                    let pitch = min(width / 2, end / max(2, (end / 31).rounded()))
+                    for i in 1...Int(ceil(width / pitch)) {
+                        let offset = (CGFloat(i) - phase) * pitch
+                        let edge = min(offset, width - offset)
+                        guard edge > 4 else { continue }
+                        let fade = min(1, (edge - 4) / min(14, pitch * 0.47))
+                        arrow(at: end - offset, height: 11, stroke: 2.25,
+                              opacity: fade * (0.98 - 0.52 * offset / width))
+                    }
+                }
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
     }
 }
 
 // MARK: - Legend
 
-/// The 4-item taxonomy legend (10pt anchor, 7pt dots). Gains a fifth striped "Paused"
-/// item only on days containing a pause (Part 6.2).
+/// Today adds the arrow key only for a pending stretch. Day coverage can add Paused.
 struct WaveformLegend: View {
     var showPaused: Bool = false
     var showMissing = true
+    var transferLabel: String?
+
+    private var compact: Bool { showMissing && transferLabel != nil }
 
     var body: some View {
         // Flows onto extra lines at large Dynamic Type sizes instead of truncating (M10).
-        FlowLayout(horizontalSpacing: 14, verticalSpacing: 6) {
+        FlowLayout(horizontalSpacing: compact ? 6 : 14, verticalSpacing: 6) {
             item(Copy.Legend.transcribed, Tokens.tint)
             item(Copy.Legend.captured, Tokens.captured)
             item(Copy.Legend.quiet, Tokens.quiet)
+            if let transferLabel {
+                HStack(spacing: compact ? 3 : 5) {
+                    Image(systemName: "chevron.right.2")
+                        .font(AppFont.legend.bold()).foregroundStyle(Tokens.tint)
+                    Text(transferLabel).font(AppFont.legend).foregroundStyle(Tokens.meta)
+                }
+            }
             if showMissing { item(Copy.Legend.missing, Tokens.missing) }
             if showPaused { pausedItem }
         }
@@ -183,7 +271,7 @@ struct WaveformLegend: View {
     }
 
     private func item(_ label: String, _ color: Color) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: compact ? 3 : 5) {
             StatusDot(color: color, size: .legend)
             Text(label).font(AppFont.legend).foregroundStyle(Tokens.meta)
                 .fixedSize(horizontal: false, vertical: true)

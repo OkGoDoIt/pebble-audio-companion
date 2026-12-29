@@ -80,8 +80,6 @@ enum Copy {
         /// Recording, with the watch sending its audio in a burst every few minutes while the
         /// phone is in the background on battery (held delivery).
         static func connectedHeld(device: String) -> String { "\(device) · audio every few minutes" }
-        static let syncingFromWatch = "Syncing from watch"
-        static let syncing = "Syncing"
         static let connectedHeldUnnamed = "Audio arrives every few minutes"
 
         // attention dot · bordered [Reconnect] — the `.streaming` latch has outlived its
@@ -513,6 +511,8 @@ enum Copy {
 
     /// The four-state audio taxonomy legend (+ Paused, shown only on days containing a pause).
     enum Legend {
+        static let onWatch = "On watch"
+        static let syncing = "Syncing"
         static let transcribed = "Transcribed"
         static let captured = "Captured"
         static let quiet = "Quiet"

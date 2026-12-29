@@ -342,6 +342,10 @@ Primary action rules:
 
 The waveform should be a real-time visual representation of the last ~60 Seconds of audio, including different colors for successful recording, transcription completed, loss of data due to gaps, and detected silence. This should scroll in a real time from right to left, with new audio waveform being appended to the right and old audio waveform falling off the left.
 
+**Glide (iOS, approved December 28, 2026).** During catch-up, small violet chevrons move toward the right inside each pending stretch. They fade at its edges. Older audio can fill in from the left while newer bars are already visible on the right. Only incoming audio changes the extent of the arrows. Keep the watch details in place and preserve measured quiet and confirmed gaps. Reduce Motion uses stationary chevrons.
+
+Show the double-chevron key only while the minute contains arrows. Use “On watch” for confirmed watch audio and “Syncing” when its location is uncertain. Remove the key along with the last arrow. The live minute shows “Missing” only for a confirmed gap.
+
 ### Today Timeline
 
 The timeline should be a list of today's captured segments. Segment rows should stay compact:

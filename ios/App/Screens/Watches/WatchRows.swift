@@ -187,37 +187,9 @@ struct AddWatchCard: View {
 
 // MARK: - Today
 
-/// Takes the place of the secondary status while a batch arrives. The waveform
-/// provides the same status, including the affected time, to VoiceOver.
-struct WatchSyncLine: View {
-    var battery: Int?
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(AppFont.microBold)
-            ViewThatFits(in: .horizontal) {
-                Text(Copy.Status.syncingFromWatch).fixedSize()
-                Text(Copy.Status.syncing).fixedSize(horizontal: false, vertical: true)
-            }
-            if let battery {
-                Text("· " + Copy.Watches.battery(battery))
-                    .foregroundStyle(Tokens.meta)
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-        }
-        .font(AppFont.footnote)
-        .foregroundStyle(scheme == .dark ? Tokens.tintOnDark : Tokens.tint)
-        .accessibilityHidden(true)
-    }
-}
-
 /// The watch in use, inside Today's Recording card.
 struct WatchInUseLine: View {
     let watch: WatchDisplay
-    var syncing = false
     var now = Date()
 
     var body: some View {
@@ -229,9 +201,7 @@ struct WatchInUseLine: View {
                     .foregroundStyle(Tokens.label)
                     .fixedSize(horizontal: false, vertical: true)
                 let facts = watch.todayFacts(now: now)
-                if syncing {
-                    WatchSyncLine(battery: watch.currentBattery)
-                } else if !facts.isEmpty {
+                if !facts.isEmpty {
                     Text(facts.joined(separator: " · "))
                         .font(AppFont.footnote)
                         .foregroundStyle(Tokens.meta)

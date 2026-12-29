@@ -31,6 +31,10 @@ struct TodayMappingTests {
         #expect(draining[77]?.state == .skipped)
         #expect(draining[78]?.state == .pending(confirmed: true))
         #expect(draining[79]?.state == .pending(confirmed: true))
+        // Keep both kinds of quiet and the loss marker out of the arrow spans.
+        #expect(WaveformTransfer(draining).ranges == [74..<75, 76..<77, 78..<80])
+        #expect(WaveformTransfer(draining).confirmed)
+        #expect(!WaveformTransfer(minute(nil, hold: now - 4_500)).confirmed)
         #expect(minute(nil, hold: now - 4_500)[78]?.state == .pending(confirmed: false))
         #expect(minute(nil)[78]?.state == .skipped)
         #expect(minute(nil)[79] == nil)
@@ -51,15 +55,21 @@ struct TodayMappingTests {
                 bars: bars, transcribed: [:], nowMs: now, pending: waiting, holdingFromMs: nil)
         }
         let opening = minute(0, .durationMs(31 * step))
+        #expect(WaveformTransfer(opening).ranges == [0..<31])
+        #expect(WaveformTransfer(opening).label != nil)
         #expect(opening.prefix(31).allSatisfy { $0?.pending == true })
         #expect(opening.suffix(49).allSatisfy { $0?.state == .captured })
         for i in 1...31 {
             let next = minute(i, i == 31 ? nil : .fromMs(oldest + Int64(i) * step))
+            let transfer = WaveformTransfer(next)
+            #expect(transfer.ranges == (i == 31 ? [] : [i..<31]))
+            #expect((transfer.label != nil) == (i < 31))
             #expect(next.prefix(i).allSatisfy { $0?.state == .captured })
             #expect(next[i..<31].allSatisfy { $0?.pending == true })
             #expect(next.suffix(49) == opening.suffix(49))
         }
         #expect(minute(0, nil).prefix(31).allSatisfy { $0?.state == .skipped })
+        #expect(WaveformTransfer(minute(0, nil)).label == nil)
     }
 
     private func row(
